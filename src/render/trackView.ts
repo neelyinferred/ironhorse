@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { LANE, type TEdge } from '../game/track';
+import { LANE, underground, type TEdge } from '../game/track';
 import type { Heightmap } from '../world/heightmap';
 import { SEA } from '../world/heightmap';
 import { bandGeometry, yawForX, VERTS_PER_BAND_SEGMENT, type Band } from './geom';
@@ -89,6 +89,14 @@ export class TrackView {
       g.add(group);
       return { from: br.from, group };
     });
+    // Tunnel portals: a stone face at each mouth, looking out along the track.
+    for (const t of e.tunnels ?? []) {
+      for (const [i, inward] of [[t.from, 1], [t.to, -1]] as const) {
+        const portal = this.portal(e, i, inward, e.double);
+        g.add(portal);
+        bridges.push({ from: i, group: portal });
+      }
+    }
     this.edges.set(e.id, g);
     this.group.add(g);
 
@@ -99,6 +107,43 @@ export class TrackView {
       this.building.set(e.id, b);
       this.applyProgress(b, 0);
     }
+  }
+
+  private portalMat = new THREE.MeshStandardMaterial({ color: 0x9a8f80, roughness: 0.95, flatShading: true });
+  /** The ground's colour at a spot (set by the game view), for the earth banked round tunnel mouths. */
+  groundColor: (x: number, z: number) => number = () => 0x8f877a;
+  private mouthMat = new THREE.MeshBasicMaterial({ color: 0x14110e });
+
+  /** A tunnel mouth at point i: a masonry face with a dark arch, set into the hillside. */
+  private portal(e: TEdge, i: number, inward: 1 | -1, double: boolean): THREE.Group {
+    const pts = e.pts, p = pts[i];
+    const q = pts[Math.max(0, Math.min(pts.length - 1, i + inward * 2))];
+    const ang = Math.atan2(q.x - p.x, q.z - p.z); // facing into the hill
+    const w = double ? 1.75 : 1.15, h = 1.05, archW = double ? 1.25 : 0.62, archH = 0.62;
+    const g = new THREE.Group();
+    const face = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.32), this.portalMat);
+    face.position.set(0, h / 2 - 0.08, 0.12);
+    face.castShadow = true; face.receiveShadow = true;
+    const coping = new THREE.Mesh(new THREE.BoxGeometry(w + 0.12, 0.08, 0.4), this.portalMat);
+    coping.position.set(0, h - 0.06, 0.12);
+    // The dark opening: a rectangle under a half disc, just proud of the face.
+    const shape = new THREE.Shape();
+    shape.moveTo(-archW / 2, -0.06); shape.lineTo(archW / 2, -0.06); shape.lineTo(archW / 2, archH - archW / 2);
+    shape.absarc(0, archH - archW / 2, archW / 2, 0, Math.PI, false);
+    shape.lineTo(-archW / 2, -0.06);
+    const mouth = new THREE.Mesh(new THREE.ShapeGeometry(shape, 10), this.mouthMat);
+    mouth.position.set(0, 0, -0.045);
+    mouth.rotation.y = Math.PI;
+    // The hillside banked up round and over the mouth, so it looks cut into the slope.
+    const earth = new THREE.MeshStandardMaterial({ color: this.groundColor(q.x, q.z), roughness: 1, flatShading: true });
+    const mound = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 1), earth);
+    mound.scale.set(w * 1.05, h * 1.05, 1.5);
+    mound.position.set(0, h * 0.3, 1.6); // its front just behind the face
+    mound.castShadow = true; mound.receiveShadow = true;
+    g.add(face, coping, mouth, mound);
+    g.position.set(p.x, p.y, p.z);
+    g.rotation.y = ang;
+    return g;
   }
 
   private lag(b: Build) { return Math.min(0.12, 3 / Math.max(1, b.e.pts.length - 1)); }
@@ -127,7 +172,9 @@ export class TrackView {
       if (headIdx > b.head) {
         const p = pts[headIdx], q = pts[Math.max(0, headIdx - 1)];
         const side = new THREE.Vector3(-(p.z - q.z), 0, p.x - q.x).normalize();
-        this.onWork(pts.slice(b.head, headIdx + 1), p, side);
+        const open: THREE.Vector3[] = [];
+        for (let k = b.head; k <= headIdx; k++) if (!underground(b.e, k)) open.push(pts[k]);
+        if (open.length) this.onWork(open, p, side); // (no clearing or dust over a tunnel)
         b.head = headIdx;
       }
       if (f >= total) { this.applyProgress(b, 2); this.building.delete(id); }

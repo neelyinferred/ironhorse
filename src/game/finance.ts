@@ -7,6 +7,7 @@
 export const UPKEEP = {
   track: 'Track maintenance',
   bridges: 'Bridge maintenance',
+  tunnels: 'Tunnel maintenance',
   stations: 'Station upkeep',
   engines: 'Engine running costs',
   cars: 'Car upkeep',
@@ -14,6 +15,7 @@ export const UPKEEP = {
 export const BUILD = {
   track: 'New track',
   bridges: 'Bridges',
+  tunnels: 'Tunnels',
   double: 'Double track',
   stations: 'Stations',
   platforms: 'Platform tracks',

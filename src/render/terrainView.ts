@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { Heightmap, SEA } from '../world/heightmap';
 import { smoothstep } from '../core/util';
+import { LANDS, LAND, type LandMap } from '../world/land';
 
 const col = (hex: number) => new THREE.Color(hex);
 const DEEP = col(0x5d5440), SAND = col(0xd6c594), GRASS_LO = col(0x6f9b45), GRASS_MID = col(0x87a556);
@@ -13,10 +14,31 @@ function hash(x: number, z: number) {
 }
 
 /** Terrain surface, water, and the "model table" base it sits on. */
-export function buildTerrain(hm: Heightmap): THREE.Group {
+export function buildTerrain(hm: Heightmap, land?: LandMap): THREE.Group {
   const n = hm.n, g = new THREE.Group();
   const pos = new Float32Array(n * n * 3), colors = new Float32Array(n * n * 3);
   const c = new THREE.Color();
+  // Each land's colour, softened across its edges (the average of the cell and its neighbours).
+  const landCol = LANDS.map((l) => col(l.color));
+  const landColour = (x: number, z: number, out: THREE.Color) => {
+    out.setRGB(0, 0, 0);
+    let w = 0;
+    for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+      const xx = Math.min(n - 1, Math.max(0, x + dx)), zz = Math.min(n - 1, Math.max(0, z + dz));
+      const k = land!.cells[zz * n + xx];
+      if (k === LAND.water) continue;
+      const wt = dx === 0 && dz === 0 ? 4 : 1;
+      out.r += landCol[k].r * wt; out.g += landCol[k].g * wt; out.b += landCol[k].b * wt; w += wt;
+    }
+    if (w) out.multiplyScalar(1 / w); else out.copy(SAND);
+    // Farmland is a patchwork of fields: each block a slightly different crop or stubble.
+    const k = land!.cells[z * n + x];
+    if (k === LAND.plains || k === LAND.bottomland) {
+      const f = hash(Math.floor(x / 4) * 7.3, Math.floor(z / 3) * 3.1);
+      out.offsetHSL((f - 0.5) * 0.04, (f - 0.5) * 0.12, (f - 0.5) * 0.1);
+    }
+    return out;
+  };
   for (let z = 0; z < n; z++) {
     for (let x = 0; x < n; x++) {
       const i = z * n + x, h = hm.h[i];
@@ -24,8 +46,11 @@ export function buildTerrain(hm: Heightmap): THREE.Group {
       if (h < SEA - 0.05) c.copy(SAND).lerp(DEEP, Math.min(1, (SEA - h) / 1.5));
       else if (h < 0.45) c.copy(SAND);
       else {
-        const t = Math.min(1, (h - 0.45) / 7);
-        if (t < 0.5) c.copy(GRASS_LO).lerp(GRASS_MID, t * 2); else c.copy(GRASS_MID).lerp(GRASS_HI, (t - 0.5) * 2);
+        if (land) landColour(x, z, c);
+        else {
+          const t = Math.min(1, (h - 0.45) / 7);
+          if (t < 0.5) c.copy(GRASS_LO).lerp(GRASS_MID, t * 2); else c.copy(GRASS_MID).lerp(GRASS_HI, (t - 0.5) * 2);
+        }
         c.offsetHSL(0, 0, (hash(x, z) - 0.5) * 0.04);
         c.lerp(ROCK, smoothstep(0.55, 1.15, hm.slope(x, z)));
         c.lerp(ROCK, smoothstep(9, 13, h) * 0.6);

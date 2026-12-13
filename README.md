@@ -40,12 +40,14 @@ is repeatable. Shared setup (demo lines, double track, collision checks) lives i
 | Tools | 1 Inspect, 2 Lay Track (pick a bridge style in the side panel), 3 Station, 4 Double Track, 5 Crossover, 6 Bulldoze, T Trains |
 | Save / load | Save button in the top bar, or Ctrl/Cmd+S. Three slots plus an autosave every month; Continue and Load game on the main menu |
 | Finance report | Click the balance in the top bar, or F. Cash and net worth over time, income and expenses, and earnings by train, station and route for this month, last month, this year, last year or all time. Borrow from or repay the bank here |
+| Land | Click open ground with Inspect to see what it is, what it costs to build on and what raw materials are near. **Map key** (bottom right) explains the colours and markers |
+| Tunnels | In Lay Track, pick **Tunnel through hills**: track then runs through any hill standing well above a straight grade, with a portal at each end |
 | Cancel | Esc or right-click |
 | Pause | Space |
 
 ## Layout
 
-- `src/world`: heightmap, region recipes, towns and forests
+- `src/world`: heightmap, region recipes, towns, land types and raw materials (`land.ts`), forests
 - `src/game`: track network and route-finding (`track.ts`), economy and trains (`game.ts`), tunable numbers (`balance.ts`)
 - `src/render`: Three.js scene: terrain, scatter (trees/houses), track, stations, trains, effects
 - `src/ui`: main menu, HUD, and the input controller

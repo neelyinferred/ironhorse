@@ -97,6 +97,18 @@ function start(cfg: MapConfig, company: string, save?: SaveData | string) {
       game.money -= 1e6;
     }
     let st: { x: number; y: number; z: number } | undefined = [...game.stations.values()][0];
+    // ?lay=x1,z1,x2,z2 lays a stretch of track there (with &tunnel=1, through hills); ?focus=tunnel aims at its first portal.
+    const lay = new URLSearchParams(location.search).get('lay')?.split(',').map(Number);
+    if (lay?.length === 4) {
+      game.money += 1e6;
+      const a = { kind: 'free' as const, x: lay[0], z: lay[1] }, b = { kind: 'free' as const, x: lay[2], z: lay[3] };
+      game.buildTrack(a, b, game.net.plan(a, b, 'truss', !!new URLSearchParams(location.search).get('tunnel')));
+      game.money -= 1e6;
+    }
+    if (new URLSearchParams(location.search).get('focus') === 'tunnel') {
+      const e = [...game.net.edges.values()].find((x) => x.tunnels.length);
+      if (e) st = e.pts[e.tunnels[0].from];
+    }
     // ?focus=bridge aims the camera at the first bridge instead of the first station.
     if (new URLSearchParams(location.search).get('focus') === 'bridge') {
       const e = [...game.net.edges.values()].sort((a, b) => b.bridges.reduce((s, x) => s + x.to - x.from, 0) - a.bridges.reduce((s, x) => s + x.to - x.from, 0))[0];
@@ -147,7 +159,10 @@ function start(cfg: MapConfig, company: string, save?: SaveData | string) {
   const c = ctrl as unknown as { selection: unknown; chartHover: number | null; renderPanel(force: boolean): void };
   if (selT) c.selection = { kind: 'train', id: selT.id };
   if (town) { c.selection = { kind: 'town', id: town }; c.chartHover = Number(new URLSearchParams(location.search).get('hover')) || null; }
-  if (selT || town) c.renderPanel(true);
+  // ?land=x,z shows what the ground is like there.
+  const landAtParam = new URLSearchParams(location.search).get('land')?.split(',').map(Number);
+  if (landAtParam?.length === 2) c.selection = { kind: 'land', x: landAtParam[0], z: landAtParam[1] };
+  if (selT || town || landAtParam) c.renderPanel(true);
   if (new URLSearchParams(location.search).get('saves')) openSaves();
   // ?finance=year (or month, lastMonth, lastYear, all) opens the report there; &finhover=N points at month N.
   const fin = new URLSearchParams(location.search).get('finance');

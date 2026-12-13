@@ -5,9 +5,10 @@ import type { GameView } from '../render/gameView';
 import { Hud, escapeHtml, type Tool } from './hud';
 import { GRADE_DISPLAY, bridgeLength, type Endpoint, type Plan } from '../game/track';
 import * as B from '../game/balance';
+import { landAt, landInfo, RESOURCES } from '../world/land';
 import { fmtMoney } from '../core/util';
 
-type Selection = { kind: 'train' | 'station' | 'town' | 'consist'; id: number } | { kind: 'bridge'; id: number; idx: number } | { kind: 'trains' } | null;
+type Selection = { kind: 'train' | 'station' | 'town' | 'consist'; id: number } | { kind: 'bridge'; id: number; idx: number } | { kind: 'land'; x: number; z: number } | { kind: 'trains' } | null;
 
 /** Turns mouse/keyboard input into game actions for the active tool. */
 export class Controller {
@@ -27,6 +28,8 @@ export class Controller {
   private consistNote = '';
   /** Bridge style used when new track needs a bridge. */
   private bridgeType = 'trestle';
+  /** Lay Track: go through big hills instead of over them. */
+  private tunnels = false;
   private selection: Selection = null;
   private follow: number | null = null;
   private down: { x: number; y: number; button: number } | null = null;
@@ -252,7 +255,7 @@ export class Controller {
         hud.tooltip(snapped ? 'Click to start from this track' : 'Click to start laying track', x, y);
         return;
       }
-      const plan = game.net.plan(this.trackStart, ep, this.bridgeType);
+      const plan = game.net.plan(this.trackStart, ep, this.bridgeType, this.tunnels);
       this.plan = plan;
       const afford = plan.cost <= game.money;
       const ok = plan.valid && afford;
@@ -261,6 +264,8 @@ export class Controller {
       const lines = [
         `<b>${fmtMoney(plan.cost)}</b> &middot; ${(plan.len).toFixed(1)} mi &middot; grade ${grade}%`,
         plan.bridgeLen > 0 ? `Includes ${plan.bridgeLen.toFixed(1)} mi of ${B.bridgeById(this.bridgeType).name.toLowerCase()}` : '',
+        plan.tunnelLen > 0 ? `Includes ${plan.tunnelLen.toFixed(1)} mi of tunnel (${fmtMoney(plan.tunnelLen * B.TUNNEL_PER_UNIT)})` : '',
+        plan.landExtra >= 500 ? `${fmtMoney(plan.landExtra)} extra for the ground${plan.landWhy ? ` (mostly ${plan.landWhy.toLowerCase()})` : ''}` : '',
         !plan.valid ? `<span class="err">${escapeHtml(plan.reason ?? '')}</span>` : !afford ? '<span class="err">Not enough money</span>' : '',
       ].filter(Boolean);
       hud.tooltip(lines.join('<br>'), x, y, !ok);
@@ -323,7 +328,7 @@ export class Controller {
         if (bridge) { this.selection = { kind: 'bridge', id: bridge.edge.id, idx: bridge.idx }; break; }
         const p = gv.pickGround(x, y);
         const town = p && game.world.towns.find((t) => Math.hypot(t.x - p.x, t.z - p.z) < t.radius + 0.5);
-        this.selection = town ? { kind: 'town', id: town.id } : null;
+        this.selection = town ? { kind: 'town', id: town.id } : p ? { kind: 'land', x: p.x, z: p.z } : null;
         if (!town) this.follow = null;
         break;
       }
@@ -343,7 +348,7 @@ export class Controller {
         const ep = this.hoverEp;
         if (!ep) break;
         if (!this.trackStart) { this.trackStart = ep; this.hoverDirty = true; break; }
-        const plan = game.net.plan(this.trackStart, ep, this.bridgeType);
+        const plan = game.net.plan(this.trackStart, ep, this.bridgeType, this.tunnels);
         const end = game.buildTrack(this.trackStart, ep, plan);
         if (end !== null) {
           const n = game.net.nodes.get(end)!;
@@ -440,6 +445,7 @@ export class Controller {
         if (game.changeConsist(id, this.draftEngine, this.draftList())) this.selection = { kind: 'train', id };
         break;
       }
+      case 'pick-tunnel': { this.tunnels = id === 1; this.hoverDirty = true; break; }
       case 'pick-bridge': { const bt = B.BRIDGE_TYPES[id]; if (bt) this.bridgeType = bt.id; this.hoverDirty = true; break; }
       case 'upgrade-bridge': {
         const bt = B.BRIDGE_TYPES[Number(btn.dataset.bt)];
@@ -651,10 +657,31 @@ export class Controller {
     if (this.tool === 'track') {
       const rows = B.BRIDGE_TYPES.map((bt, i) => `<li class="opt ${this.bridgeType === bt.id ? 'on' : ''}" data-act="pick-bridge" data-id="${i}">
         <div><b>${bt.name}</b><small>${fmtMoney(bt.costPerUnit)}/mi &middot; ${bt.speedCap === Infinity ? 'full speed' : 'limit ' + Math.round(bt.speedCap * B.DISPLAY_MPH) + ' mph'} &middot; ${bt.maxLen === Infinity ? 'any length' : 'max ' + bt.maxLen + ' mi'}</small><small>${bt.blurb}</small></div></li>`).join('');
+      const hills = [
+        { name: 'Climb over hills', sub: 'Track follows the ground, within the grade limit' },
+        { name: 'Tunnel through hills', sub: `${fmtMoney(B.TUNNEL_PER_UNIT)}/mi &middot; full speed &middot; ${fmtMoney(B.TUNNEL_UPKEEP)}/mi a month. Used where a hill stands well above a straight grade` },
+      ].map((h, i) => `<li class="opt ${this.tunnels === (i === 1) ? 'on' : ''}" data-act="pick-tunnel" data-id="${i}"><div><b>${h.name}</b><small>${h.sub}</small></div></li>`).join('');
       return `<h3>Bridge style</h3><p class="muted">Used wherever new track crosses water or a deep gap. You can upgrade bridges later: click one with Inspect.</p>
-        <ul class="list picks">${rows}</ul>`;
+        <ul class="list picks">${rows}</ul>
+        <h3>Hills</h3><ul class="list picks">${hills}</ul>
+        <p class="muted small">Track costs more to lay through forest (clearing), rock (cuttings) and marsh (fill) than across open farmland.</p>`;
     }
     if (!sel) return null;
+
+    if (sel.kind === 'land') {
+      const li = landInfo(landAt(g.world.land, sel.x, sel.z));
+      const near = g.knownDeposits().map((d) => ({ d, dist: Math.hypot(d.x - sel.x, d.z - sel.z) })).filter((o) => o.dist < 8).sort((a, b) => a.dist - b.dist);
+      const town = g.nearestTown(sel.x, sel.z);
+      const td = town ? Math.hypot(town.x - sel.x, town.z - sel.z) : 0;
+      const rich = (r: number) => (r > 1.15 ? 'rich' : r < 0.8 ? 'poor' : 'fair');
+      const cost = li.trackCost === 1 ? 'standard' : `${li.trackCost > 1 ? '+' : ''}${Math.round((li.trackCost - 1) * 100)}%`;
+      return `${close}<h3><span class="swatch" style="background:#${li.color.toString(16).padStart(6, '0')}"></span>${li.name}</h3>
+        <p>${li.use}.</p>
+        <dl><dt>Track cost here</dt><dd>${cost}</dd>
+        ${town ? `<dt>Nearest town</dt><dd>${escapeHtml(town.name)}${town.port ? ' ⚓' : ''}, ${td.toFixed(0)} mi</dd>` : ''}</dl>
+        ${near.length ? `<h4>Nearby</h4><ul class="deposits">${near.map(({ d, dist }) => `<li>${RESOURCES[d.kind].icon} <b>${RESOURCES[d.kind].name}</b> <small>${rich(d.richness)}, ${dist.toFixed(0)} mi</small></li>`).join('')}</ul>` : ''}
+        <p class="muted small">Industries will come to work these once cargo arrives.</p>`;
+    }
 
     if (sel.kind === 'bridge') {
       const e = g.net.edges.get(sel.id);

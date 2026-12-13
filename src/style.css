@@ -159,6 +159,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #1d1a16; fon
   font: 700 12px var(--serif); color: #2b2116; background: rgba(243, 234, 214, 0.85); padding: 2px 7px; border-radius: 3px;
   text-align: center; line-height: 1.15; border: 1px solid rgba(120, 100, 60, 0.4); white-space: nowrap;
 }
+.town-label i { font-style: normal; font-size: 11px; }
+.deposit-label { font-size: 13px; line-height: 1; width: 20px; height: 20px; display: grid; place-items: center; border-radius: 50%; background: rgba(243, 234, 214, 0.78); border: 1px solid rgba(120, 100, 60, 0.45); box-shadow: 0 1px 2px rgba(0,0,0,0.25); }
 .town-label span { display: block; font: 10px var(--sans); color: #6b5a40; }
 .town-label.highlight { background: #fff3c4; border-color: var(--brass); box-shadow: 0 0 0 2px rgba(201, 163, 71, 0.6); }
 .station-label {
@@ -326,3 +328,16 @@ button.sort:focus-visible { outline: 2px solid var(--brass); outline-offset: 1px
 .fin-bank-btns { margin-left: auto; display: flex; gap: 6px; }
 .fin-bank .btn[disabled] { opacity: 0.45; cursor: default; }
 .finchart .worth { fill: none; stroke: #3d3020; stroke-width: 1.5; stroke-dasharray: 5 4; }
+
+/* ---------- map key ---------- */
+.map-key { position: absolute; right: 14px; bottom: 14px; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.map-key-body { background: var(--paper); border: 1px solid #b9a77e; border-radius: 6px; padding: 8px 12px; box-shadow: 0 3px 10px rgba(0,0,0,0.3); font-size: 12px; display: flex; gap: 16px; }
+.map-key-body ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+.map-key-body li { display: flex; align-items: center; gap: 7px; white-space: nowrap; }
+.map-key-body li i { width: 14px; height: 14px; border-radius: 3px; border: 1px solid rgba(0,0,0,0.2); display: inline-block; }
+.map-key-body li small { color: #7a6a50; margin-left: auto; padding-left: 8px; }
+.map-key-body .res span { width: 16px; text-align: center; }
+.panel ul.deposits { list-style: none; padding: 0; margin: 4px 0; }
+.panel ul.deposits li { padding: 2px 0; }
+.panel ul.deposits small { color: #7a6a50; }
+.map-key-body[hidden] { display: none; }

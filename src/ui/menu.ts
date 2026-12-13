@@ -6,6 +6,7 @@ import { generateWorld, type World } from '../world/worldgen';
 import { SEA } from '../world/heightmap';
 import { randomSeed } from '../core/rng';
 import { el, fmtMoney } from '../core/util';
+import { landInfo } from '../world/land';
 import { STARTS } from '../game/balance';
 
 /** Draw a top-down color preview of a generated world. */
@@ -20,16 +21,13 @@ function drawPreview(canvas: HTMLCanvasElement, world: World) {
       const shade = 1 + (hm.at(x - 1, z - 1) - h) * -0.25;
       let r: number, g: number, b: number;
       if (h < SEA) { const d = Math.min(1, -h / 2); r = 70 - 30 * d; g = 130 - 40 * d; b = 175 - 30 * d; }
-      else if (h < 0.45) { r = 214; g = 197; b = 148; }
-      else if (h > 14.5) { r = 235; g = 235; b = 230; }
-      else if (hm.slope(x, z) > 0.8) { r = 140; g = 134; b = 123; }
-      else { const t = Math.min(1, h / 8); r = 110 + 20 * t; g = 155 - 15 * t; b = 70 + 15 * t; }
+      else { const c = landInfo(world.land.cells[z * n + x]).color; r = c >> 16; g = (c >> 8) & 255; b = c & 255; }
       img.data[i] = r * shade; img.data[i + 1] = g * shade; img.data[i + 2] = b * shade; img.data[i + 3] = 255;
     }
   }
   ctx.putImageData(img, 0, 0);
-  ctx.fillStyle = 'rgba(40,90,40,0.35)';
-  for (const t of world.trees) if (Math.random() < 0.5) ctx.fillRect(t.x, t.z, 1, 1);
+  ctx.fillStyle = 'rgba(30,60,30,0.25)';
+  for (const t of world.trees) if (Math.random() < 0.35) ctx.fillRect(t.x, t.z, 1, 1);
   for (const t of world.towns) {
     const r = 1.5 + Math.sqrt(t.pop) / 30;
     ctx.fillStyle = '#7a2e22';

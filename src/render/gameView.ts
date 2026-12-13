@@ -1,3 +1,5 @@
+import { openPts } from '../game/track';
+import { RESOURCES, landAt, landInfo } from '../world/land';
 import * as THREE from 'three';
 import { CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
 import type { Game, Train, Station } from '../game/game';
@@ -28,6 +30,8 @@ export class GameView {
   private stations = new Map<number, StationView>();
   private trains = new Map<number, TrainView>();
   private townLabels = new Map<number, CSS2DObject>();
+  private depositLabels = new Map<number, CSS2DObject>();
+  private depositLayer = new THREE.Group();
   private fx = new Effects();
   route: RouteView;
   private signals: SignalView;
@@ -53,10 +57,11 @@ export class GameView {
     const world = game.world, hm = world.hm;
     this.view = new View(container, hm.n - 1);
     const scene = this.view.scene;
-    scene.add(buildTerrain(hm));
+    scene.add(buildTerrain(hm, world.land));
     this.forest = buildForest(world);
     this.houses = buildTowns(world, hm);
     this.track = new TrackView(hm);
+    this.track.groundColor = (x, z) => landInfo(landAt(world.land, x, z)).color;
     scene.add(this.forest.group, this.houses.group, this.track.group, this.fx.group, this.floaters.group, this.walkers.mesh);
     this.route = new RouteView(game);
     this.signals = new SignalView(game);
@@ -81,6 +86,8 @@ export class GameView {
       this.townLabels.set(t.id, obj);
     }
     this.refreshTownLabels();
+    scene.add(this.depositLayer);
+    this.refreshDeposits();
 
     this.cursor = new THREE.Mesh(
       new THREE.TorusGeometry(0.45, 0.06, 6, 24).rotateX(Math.PI / 2),
@@ -99,7 +106,7 @@ export class GameView {
         case 'edgeAdded':
           this.track.addEdge(e.edge, e.built ? 'full' : 'none');
           // Restored, or a piece of split track (its construction may have been cut short): clear it now.
-          if (!e.built) { this.forest.clearNear(e.edge.pts, e.edge.double ? 0.9 : 0.6); this.houses.clearNear(e.edge.pts, 0.55); }
+          if (!e.built) { const open = openPts(e.edge); this.forest.clearNear(open, e.edge.double ? 0.9 : 0.6); this.houses.clearNear(open, 0.55); }
           if (e.built) this.fx.dustBurst(e.edge.pts[0], 0.4, 6, 0.7);
           break;
         case 'edgeUpgraded': {
@@ -191,14 +198,32 @@ export class GameView {
         }
         case 'revenue': this.floaters.add(e.pos, '+' + fmtMoney(e.amount)); break;
         case 'towns': this.refreshTownLabels(); break;
+        case 'deposits': this.refreshDeposits(); break;
       }
     });
+  }
+
+  /** A small marker on each known source of a raw material. */
+  refreshDeposits() {
+    const hm = this.game.world.hm;
+    for (const d of this.game.knownDeposits()) {
+      if (this.depositLabels.has(d.id)) continue;
+      const r = RESOURCES[d.kind];
+      const div = document.createElement('div');
+      div.className = `deposit-label dep-${d.kind}`;
+      div.textContent = r.icon;
+      div.title = `${r.name}${d.richness > 1.15 ? ' (rich)' : d.richness < 0.8 ? ' (poor)' : ''}`;
+      const obj = new CSS2DObject(div);
+      obj.position.set(d.x, Math.max(hm.get(d.x, d.z), SEA) + 0.9, d.z);
+      this.depositLayer.add(obj);
+      this.depositLabels.set(d.id, obj);
+    }
   }
 
   refreshTownLabels(highlight: Set<number> = new Set()) {
     for (const t of this.game.world.towns) {
       const el = this.townLabels.get(t.id)!.element;
-      el.innerHTML = `<b>${t.name}</b><span>${t.pop.toLocaleString('en-US')}</span>`;
+      el.innerHTML = `<b>${t.name}${t.port ? ' <i title="Harbour">⚓</i>' : ''}</b><span>${t.pop.toLocaleString('en-US')}</span>`;
       el.classList.toggle('highlight', highlight.has(t.id));
     }
   }

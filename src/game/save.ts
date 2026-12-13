@@ -38,7 +38,7 @@ export interface SaveData {
   trains: (Omit<Train, 'leg' | 'runs' | 'held' | 'gates'> & { leg: SavedLeg | null })[];
 }
 
-type SavedEdge = Omit<TEdge, 'pts' | 'len' | 'maxSlope'> & { pts: number[] };
+type SavedEdge = Omit<TEdge, 'pts' | 'len' | 'maxSlope' | 'tunnels'> & { pts: number[]; tunnels?: TEdge['tunnels'] };
 type SavedLeg = Omit<Leg, 'pts' | 'limit'> & { pts: number[]; limit: (number | null)[] };
 
 // Points are stored as flat, rounded number lists to keep saves small.
@@ -68,7 +68,7 @@ export function serialize(game: Game, slot: Slot): SaveData {
       nextId: game.net.nextId,
       nodes: [...game.net.nodes.values()].map((n) => ({ ...n, edges: n.edges.slice() })),
       edges: [...game.net.edges.values()].map((e) => ({
-        id: e.id, a: e.a, b: e.b, cost: e.cost, double: e.double, bridges: e.bridges.map((b) => ({ ...b })), pts: packPts(e.pts),
+        id: e.id, a: e.a, b: e.b, cost: e.cost, double: e.double, bridges: e.bridges.map((b) => ({ ...b })), tunnels: (e.tunnels ?? []).map((t) => ({ ...t })), pts: packPts(e.pts),
       })),
       splitFrom: [...game.net.splitFrom.entries()],
     },
@@ -100,7 +100,7 @@ export function restore(game: Game, d: SaveData) {
   for (const n of d.net.nodes) net.nodes.set(n.id, { ...n, edges: [] });
   net.nextId = d.net.nextId; // temporary ids from addEdge must not collide with saved ones
   for (const e of d.net.edges) {
-    const made = net.addEdge(e.a, e.b, unpackPts(e.pts), e.cost, e.bridges.map((b) => ({ ...b })));
+    const made = net.addEdge(e.a, e.b, unpackPts(e.pts), e.cost, e.bridges.map((b) => ({ ...b })), (e.tunnels ?? []).map((t) => ({ ...t })));
     // addEdge hands out a fresh id: put the saved one back.
     net.edges.delete(made.id);
     made.id = e.id;

@@ -132,6 +132,12 @@ export const XO_END = 1.9;
 /** Stations closer than this would share passengers and have no room for platforms and crossovers between them. */
 export const MIN_STATION_GAP = 2 * CATCHMENT;
 
+// Tunnels: offered in the Lay Track panel. Where a hill stands at least TUNNEL_MIN_COVER above a
+// straight grade from one end of new track to the other, the track goes through it instead of over.
+export const TUNNEL_PER_UNIT = 14_000;
+export const TUNNEL_UPKEEP = 40; // per unit per month
+export const TUNNEL_MIN_COVER = 1;
+
 // Bridges: any water crossing or tall gap needs one.
 export interface BridgeType {
   id: string;

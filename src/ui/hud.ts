@@ -1,4 +1,5 @@
 import * as B from '../game/balance';
+import { LANDS, RESOURCES } from '../world/land';
 import type { Game } from '../game/game';
 import { el, fmtMoney } from '../core/util';
 
@@ -73,7 +74,18 @@ export class Hud {
     this.panel.addEventListener('pointerdown', () => (this.panelPressed = true));
     window.addEventListener('pointerup', () => setTimeout(() => (this.panelPressed = false), 0));
 
-    this.root.append(bar, toolbar, this.panel, this.hint, this.toasts, this.tip);
+    // Map key: what the colours and markers mean. Collapsed to a button until asked for.
+    const key = el('div', 'map-key');
+    const keyBtn = el('button', 'btn small', 'Map key');
+    keyBtn.setAttribute('aria-expanded', 'false');
+    const keyBody = el('div', 'map-key-body');
+    keyBody.hidden = true;
+    keyBody.innerHTML = `<ul>${LANDS.filter((l) => l.key !== 'water').map((l) => `<li><i style="background:#${l.color.toString(16).padStart(6, '0')}"></i>${l.name}<small>${l.trackCost === 1 ? '' : `track +${Math.round((l.trackCost - 1) * 100)}%`}</small></li>`).join('')}</ul>
+      <ul class="res">${Object.values(RESOURCES).map((r) => `<li><span>${r.icon}</span>${r.name}</li>`).join('')}<li><span>⚓</span>Harbour town</li></ul>`;
+    keyBtn.onclick = () => { keyBody.hidden = !keyBody.hidden; keyBtn.setAttribute('aria-expanded', String(!keyBody.hidden)); };
+    key.append(keyBody, keyBtn);
+
+    this.root.append(bar, toolbar, this.panel, this.hint, this.toasts, this.tip, key);
     parent.appendChild(this.root);
     this.setSpeed(1);
   }

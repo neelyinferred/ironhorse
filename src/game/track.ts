@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { Heightmap, SEA } from '../world/heightmap';
 import * as B from './balance';
+import { landAt, landInfo, type LandMap } from '../world/land';
 
 export const STEP = 0.25; // spacing of points along track
 export const DECK = SEA + 0.55; // bridge deck height over water
@@ -30,6 +31,8 @@ export interface TEdge {
   cost: number;
   double: boolean;
   bridges: Bridge[];
+  /** Tunnels through hills, over point indices [from, to]. */
+  tunnels: Tunnel[];
 }
 
 /** A bridge over point indices [from, to] of an edge. */
@@ -40,6 +43,17 @@ export interface Bridge {
 }
 
 export const bridgeLength = (b: Bridge) => (b.to - b.from) * STEP;
+
+/** A tunnel over point indices [from, to] of an edge. */
+export interface Tunnel {
+  from: number;
+  to: number;
+}
+export const tunnelLength = (t: Tunnel) => (t.to - t.from) * STEP;
+/** Is point `i` of the edge underground (well inside a tunnel, away from its portals)? */
+export const underground = (e: { tunnels?: Tunnel[] }, i: number) => (e.tunnels ?? []).some((t) => i > t.from + 2 && i < t.to - 2);
+/** The edge's points out in the open (not underground). */
+export const openPts = (e: { pts: THREE.Vector3[]; tunnels?: Tunnel[] }) => e.pts.filter((_, i) => !underground(e, i));
 
 export type Endpoint =
   | { kind: 'node'; nodeId: number; x: number; z: number }
@@ -55,6 +69,11 @@ export interface Plan {
   valid: boolean;
   reason?: string;
   bridges: Bridge[];
+  tunnels: Tunnel[];
+  tunnelLen: number;
+  /** What the ground added to the cost (clearing forest, cutting rock, filling marsh), and the land that added most. */
+  landExtra: number;
+  landWhy?: string;
 }
 
 export interface Leg {
@@ -94,6 +113,9 @@ export class TrackNet {
   splitFrom = new Map<number, [number, number]>();
   nextId = 1;
 
+  /** What the land is like: sets what track costs to lay across it. */
+  land?: LandMap;
+
   constructor(public hm: Heightmap) {}
 
   addNode(x: number, y: number, z: number): TNode {
@@ -102,8 +124,8 @@ export class TrackNet {
     return node;
   }
 
-  addEdge(a: number, b: number, pts: THREE.Vector3[], cost: number, bridges: Bridge[] = []): TEdge {
-    const e: TEdge = { id: this.nextId++, a, b, pts, len: pathLength(pts), maxSlope: maxSlopeOf(pts), cost, double: false, bridges };
+  addEdge(a: number, b: number, pts: THREE.Vector3[], cost: number, bridges: Bridge[] = [], tunnels: Tunnel[] = []): TEdge {
+    const e: TEdge = { id: this.nextId++, a, b, pts, len: pathLength(pts), maxSlope: maxSlopeOf(pts), cost, double: false, bridges, tunnels };
     this.edges.set(e.id, e);
     this.nodes.get(a)!.edges.push(e.id);
     this.nodes.get(b)!.edges.push(e.id);
@@ -129,11 +151,12 @@ export class TrackNet {
     const node = this.addNode(p.x, p.y, p.z);
     const f = index / (e.pts.length - 1);
     this.removeEdge(edgeId);
-    const clip = (lo: number, hi: number, shift: number) => e.bridges
+    const clip = <T extends { from: number; to: number }>(spans: T[], lo: number, hi: number, shift: number) => spans
       .map((br) => ({ ...br, from: Math.max(br.from, lo) - shift, to: Math.min(br.to, hi) - shift }))
       .filter((br) => br.to - br.from >= 1);
-    const e1 = this.addEdge(e.a, node.id, e.pts.slice(0, index + 1), e.cost * f, clip(0, index, 0));
-    const e2 = this.addEdge(node.id, e.b, e.pts.slice(index), e.cost * (1 - f), clip(index, e.pts.length - 1, index));
+    const last = e.pts.length - 1;
+    const e1 = this.addEdge(e.a, node.id, e.pts.slice(0, index + 1), e.cost * f, clip(e.bridges, 0, index, 0), clip(e.tunnels ?? [], 0, index, 0));
+    const e2 = this.addEdge(node.id, e.b, e.pts.slice(index), e.cost * (1 - f), clip(e.bridges, index, last, index), clip(e.tunnels ?? [], index, last, index));
     e1.double = e2.double = e.double;
     this.splitFrom.set(e.id, [e1.id, e2.id]);
     return { node, e1, e2, removed: e };
@@ -212,12 +235,12 @@ export class TrackNet {
     return best ?? 'sharp';
   }
 
-  plan(start: Endpoint, end: Endpoint, bridgeType = 'trestle'): Plan {
+  plan(start: Endpoint, end: Endpoint, bridgeType = 'trestle', tunnelsOk = false): Plan {
     const hm = this.hm;
     const A = this.endpointXZ(start), Bp = this.endpointXZ(end);
     const D = Bp.clone().sub(A), L = D.length();
     const fail = (reason: string, pts: THREE.Vector3[] = []): Plan =>
-      ({ pts, len: L, maxSlope: 0, bridgeLen: 0, cost: 0, valid: false, reason, bridges: [] });
+      ({ pts, len: L, maxSlope: 0, bridgeLen: 0, cost: 0, valid: false, reason, bridges: [], tunnels: [], tunnelLen: 0, landExtra: 0 });
     if (L < 0.5) return fail('Too short');
     const dir = D.clone().normalize();
 
@@ -300,8 +323,38 @@ export class TrackNet {
       }
       i = j;
     }
+    // Tunnels: where a hill stands well above a straight grade between the two ends, run at
+    // that grade through it rather than climbing over.
+    if (tunnelsOk) {
+      const line = (i: number) => floor[0] + ((floor[N - 1] - floor[0]) * i) / (N - 1);
+      for (let i = 1; i < N - 1; i++) {
+        if (wet[i] || floor[i] <= line(i)) continue;
+        let j = i, peak = 0;
+        while (j + 1 < N - 1 && !wet[j + 1] && floor[j + 1] > line(j + 1)) j++;
+        for (let k = i; k <= j; k++) peak = Math.max(peak, ground[k] - line(k));
+        if (peak >= B.TUNNEL_MIN_COVER) for (let k = i; k <= j; k++) floor[k] = line(k);
+        i = j;
+      }
+    }
     const s = smooth(floor);
     const pts = flat.map((p, i) => new THREE.Vector3(p.x, s[i], p.y));
+    // Under cover: tunnel, portal to portal.
+    const tunnels: Tunnel[] = [];
+    if (tunnelsOk) {
+      for (let i = 0; i < N; i++) {
+        if (ground[i] - s[i] < 0.3) continue;
+        let j = i, peak = 0;
+        while (j + 1 < N && ground[j + 1] - s[j + 1] >= 0.3) j++;
+        for (let k = i; k <= j; k++) peak = Math.max(peak, ground[k] - s[k]);
+        // Portals where the track meets the hillside.
+        let from = Math.max(0, i - 1), to = Math.min(N - 1, j + 1);
+        while (from > 0 && ground[from] - s[from] > 0.05) from--;
+        while (to < N - 1 && ground[to] - s[to] > 0.05) to++;
+        const last = tunnels[tunnels.length - 1];
+        if (peak >= B.TUNNEL_MIN_COVER * 0.6) { if (last && from - last.to <= 3) last.to = to; else tunnels.push({ from, to }); }
+        i = j;
+      }
+    }
 
     // Bridges wherever we cross water or run high above the ground.
     const over = ground.map((g, i) => g < SEA || s[i] - g > 0.45);
@@ -325,14 +378,27 @@ export class TrackNet {
         pts[k].y = s[k];
       }
     }
-    let rise = 0;
-    for (let i = 1; i < N; i++) rise += Math.abs(s[i] - s[i - 1]);
+    // Plain track and earthworks cost what the ground makes them: more through forest, rock and marsh.
+    const spanned = new Uint8Array(N);
+    for (const sp of [...bridges, ...tunnels]) for (let k = sp.from + 1; k <= sp.to; k++) spanned[k] = 1;
+    let ground$ = 0, landExtra = 0;
+    const extraBy = new Map<string, number>();
+    for (let i = 1; i < N; i++) {
+      if (spanned[i]) continue;
+      const base = pts[i].distanceTo(pts[i - 1]) * B.TRACK_PER_UNIT + Math.abs(s[i] - s[i - 1]) * B.EARTHWORK_PER_UNIT_RISE;
+      const li = this.land ? landInfo(landAt(this.land, pts[i].x, pts[i].z)) : null;
+      const m = li?.trackCost ?? 1;
+      ground$ += base * m;
+      if (li && m > 1) { landExtra += base * (m - 1); extraBy.set(li.name, (extraBy.get(li.name) ?? 0) + base * (m - 1)); }
+    }
     const bt = B.bridgeById(bridgeType);
     const bridgeLen = bridges.reduce((a, br) => a + bridgeLength(br), 0);
+    const tunnelLen = tunnels.reduce((a, t) => a + tunnelLength(t), 0);
     const len = pathLength(pts);
     const maxSlope = maxSlopeOf(pts);
-    const cost = Math.round((len * B.TRACK_PER_UNIT + rise * B.EARTHWORK_PER_UNIT_RISE + bridgeLen * bt.costPerUnit) / 100) * 100;
-    const plan: Plan = { pts, len, maxSlope, bridgeLen, cost, valid: true, bridges };
+    const cost = Math.round((ground$ + bridgeLen * bt.costPerUnit + tunnelLen * B.TUNNEL_PER_UNIT) / 100) * 100;
+    const landWhy = [...extraBy].sort((a, b) => b[1] - a[1])[0]?.[0];
+    const plan: Plan = { pts, len, maxSlope, bridgeLen, cost, valid: true, bridges, tunnels, tunnelLen, landExtra: Math.round(landExtra / 100) * 100, landWhy };
     const bad = (reason: string) => ({ ...plan, valid: false, reason });
 
     if (start.kind === 'node' && end.kind === 'node' && start.nodeId === end.nodeId) return bad('Pick a different end point');

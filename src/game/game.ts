@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import type { World, Town } from '../world/worldgen';
+import { RESOURCES, type Deposit } from '../world/land';
 import { townRadius } from '../world/worldgen';
-import { TrackNet, legSlope, legSpeedCap, bridgeLength, LANE, type Endpoint, type Leg, type Plan, type TEdge } from './track';
+import { TrackNet, legSlope, legSpeedCap, bridgeLength, tunnelLength, LANE, type Endpoint, type Leg, type Plan, type TEdge } from './track';
 import { BlockSystem, throatKey, type Run } from './blocks';
 import * as B from './balance';
 import { runAroundDays, runAroundGate, planOf } from './runaround';
@@ -181,6 +182,7 @@ export type GameEvent =
   | { type: 'trainChanged'; train: Train } // engine or cars changed
   | { type: 'revenue'; pos: THREE.Vector3; amount: number }
   | { type: 'towns' }
+  | { type: 'deposits' } // a resource was discovered (oil)
   | { type: 'monthEnd' }
   | { type: 'edgeUpgraded'; edge: TEdge }
   | { type: 'bridgeChanged'; edge: TEdge; index: number }
@@ -222,6 +224,7 @@ export class Game {
     const kind = B.startById(start);
     if (kind) { this.start = kind.id; this.money = kind.cash; }
     this.net = new TrackNet(world.hm);
+    this.net.land = world.land;
     this.blocks = new BlockSystem(this.net, (nid) => this.net.nodes.get(nid)?.stationId, (sid) => this.platformLen(sid) + B.XO_END);
     this.blocks.homeGreen = (sig) => this.throatClear(sig.throat ?? '');
     for (const t of world.towns) { t.base = t.pop; t.drift = 0; t.history = [t.pop]; }
@@ -420,7 +423,7 @@ export class Game {
 
   private spend(amount: number, kind: BuildKey) {
     this.money -= amount; this.month.build += amount;
-    this.books.open.build[kind] += amount;
+    this.books.open.build[kind] = (this.books.open.build[kind] ?? 0) + amount;
   }
 
   /** Money back from selling or demolishing. */
@@ -451,11 +454,13 @@ export class Game {
     const na = this.net.nodes.get(a)!, nb = this.net.nodes.get(b)!;
     pts[0] = new THREE.Vector3(na.x, na.y, na.z);
     pts[pts.length - 1] = new THREE.Vector3(nb.x, nb.y, nb.z);
-    const edge = this.net.addEdge(a, b, pts, plan.cost, plan.bridges.map((br) => ({ ...br })));
-    // The bridges' share of the bill goes down as bridges.
+    const edge = this.net.addEdge(a, b, pts, plan.cost, plan.bridges.map((br) => ({ ...br })), plan.tunnels.map((t) => ({ ...t })));
+    // The bridges' and tunnels' shares of the bill go down as such.
     const bridges = Math.min(plan.cost, plan.bridges.reduce((sum, br) => sum + bridgeLength(br) * B.bridgeById(br.type).costPerUnit, 0));
+    const tunnels = Math.min(plan.cost - bridges, plan.tunnelLen * B.TUNNEL_PER_UNIT);
     if (bridges > 0) this.spend(bridges, 'bridges');
-    this.spend(plan.cost - bridges, 'track');
+    if (tunnels > 0) this.spend(tunnels, 'tunnels');
+    this.spend(plan.cost - bridges - tunnels, 'track');
     this.emit({ type: 'edgeAdded', edge, built: true });
     this.netChanged();
     return b;
@@ -1731,6 +1736,23 @@ export class Game {
   }
 
   /** A year closed: what it made, against the year before, and the train that did best. */
+  /** Raw materials known so far (oil turns up partway through the century). */
+  knownDeposits(): Deposit[] {
+    const year = this.date().getUTCFullYear();
+    return this.world.deposits.filter((d) => !d.foundYear || d.foundYear <= year);
+  }
+
+  /** The nearest town to a spot. */
+  nearestTown(x: number, z: number): Town | undefined {
+    return [...this.world.towns].sort((a, b) => Math.hypot(a.x - x, a.z - z) - Math.hypot(b.x - x, b.z - z))[0];
+  }
+
+  private discover(year: number) {
+    const found = this.world.deposits.filter((d) => d.foundYear === year);
+    for (const d of found) this.message(`${RESOURCES[d.kind].name} struck near ${this.nearestTown(d.x, d.z)?.name ?? 'the frontier'}! It will be worth carrying once industry needs it.`, 'good');
+    if (found.length) this.emit({ type: 'deposits' });
+  }
+
   private yearEnd(year: number) {
     const of = (y: number) => this.books.months.filter((m) => Math.floor(m.i / 12) === y);
     const now = addUp(of(year));
@@ -1753,6 +1775,12 @@ export class Game {
     return u;
   }
 
+  tunnelUpkeep(): number {
+    let u = 0;
+    for (const e of this.net.edges.values()) for (const t of e.tunnels ?? []) u += tunnelLength(t) * B.TUNNEL_UPKEEP * (e.double ? 1.6 : 1);
+    return u;
+  }
+
   trackLength(): number {
     let l = 0;
     for (const e of this.net.edges.values()) l += e.len;
@@ -1765,8 +1793,9 @@ export class Game {
     const u = page.upkeep;
     u.track += Math.round(this.trackLength() * B.TRACK_MAINT);
     u.bridges += Math.round(this.bridgeUpkeep());
+    u.tunnels = (u.tunnels ?? 0) + Math.round(this.tunnelUpkeep());
     u.stations += Math.round(this.stations.size * B.STATION_MAINT);
-    let upkeep = u.track + u.bridges + u.stations;
+    let upkeep = u.track + u.bridges + u.tunnels + u.stations;
     for (const t of this.trains.values()) {
       const eng = B.engineById(t.engine).upkeep, cars = t.consist.reduce((a, c) => a + B.carById(c).upkeep, 0);
       u.engines += eng; u.cars += cars; upkeep += eng + cars;
@@ -1787,7 +1816,10 @@ export class Game {
       : `${this.company} is overdrawn and the bank will lend no more: sell trains or track you can spare`, 'bad');
     this.books.months.push(page);
     this.books.open = newMonth(page.i + 1, this.money);
-    if (this.books.open.i % 12 === 0) this.yearEnd(Math.floor(page.i / 12));
+    if (this.books.open.i % 12 === 0) {
+      this.yearEnd(Math.floor(page.i / 12));
+      this.discover(B.START_YEAR + this.books.open.i / 12);
+    }
     this.lastMonth = this.month;
     this.month = { income: 0, upkeep: 0, build: 0 };
 
