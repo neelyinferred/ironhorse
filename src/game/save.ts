@@ -75,7 +75,8 @@ export function serialize(game: Game, slot: Slot): SaveData {
     stations: [...game.stations.values()].map((s) => ({ ...s, dir: [s.dir.x, s.dir.y] as [number, number], towns: s.towns.slice() })),
     trains: [...game.trains.values()].map((t) => {
       const { leg, runs: _runs, held: _held, gates: _gates, ...rest } = t;
-      return { ...structuredClone(rest), leg: leg ? packLeg(leg) : null };
+      const reach = _held.length ? Math.max(..._held.map((h) => h.sEnd)) : undefined;
+      return { ...structuredClone(rest), reach, leg: leg ? packLeg(leg) : null };
     }),
   };
 }

@@ -15,6 +15,18 @@ Then open the URL Vite prints (usually http://localhost:5173).
 Dev shortcuts: `?map=valley&seed=42` skips the menu (maps: valley, ridge,
 coast, lakes); add `&demo=1` to start with a line and a train already running.
 
+## Tests
+
+```sh
+npm test            # everything, a few seconds
+npm run test:watch  # re-run on change
+npx vitest run test/sim   # just the long busy-line runs: no collisions, no deadlocks
+```
+
+The tests drive the game headless (no browser) on fixed random seeds, so a run
+is repeatable. Shared setup (demo lines, double track, collision checks) lives in
+`test/helpers.ts`.
+
 ## Controls
 
 | Action | Input |
@@ -32,6 +44,7 @@ coast, lakes); add `&demo=1` to start with a line and a train already running.
 - `src/game`: track network and route-finding (`track.ts`), economy and trains (`game.ts`), tunable numbers (`balance.ts`)
 - `src/render`: Three.js scene: terrain, scatter (trees/houses), track, stations, trains, effects
 - `src/ui`: main menu, HUD, and the input controller
+- `test`: headless game tests (Vitest); `test/sim` holds the slow simulations
 
 ## Roadmap
 

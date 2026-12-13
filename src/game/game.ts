@@ -111,6 +111,8 @@ export interface Train {
   runs: Run[]; // single-track runs on the current leg
   runIdx: number; // next run to reserve
   held: { block: number; sEnd: number }[];
+  /** How far along the leg its reservations reached when last saved (blocks are renumbered on load). */
+  reach?: number;
   gates: Gate[]; // double-track stations on the current leg
   gateIdx: number; // next gate to claim
   holds: GateHold[]; // platform tracks and crossovers claimed
@@ -315,11 +317,16 @@ export class Game {
         }
       }
     }
+    const reach0 = new Map([...this.trains.values()].map((t) => [t.id, t.held.length ? Math.max(...t.held.map((h) => h.sEnd)) : t.reach ?? -Infinity]));
     for (const t of this.trains.values()) {
-      t.held = [];
+      t.held = []; t.reach = undefined;
       const old = t.holds ?? [];
       t.gates = []; t.gateIdx = 0; t.holds = [];
-      if (t.state !== 'running' || !t.leg) { t.runs = []; t.runIdx = 0; continue; }
+      if (t.state !== 'running' || !t.leg) {
+        t.runs = []; t.runIdx = 0;
+        if (t.turn?.holding) this.claimTurnZone(t, true); // an engine running round keeps the line beyond
+        continue;
+      }
       const L = this.trainLen(t);
       // Platform tracks and crossovers it had claimed (or is already on) stay claimed.
       t.gates = this.gatesFor(t, t.leg);
@@ -334,6 +341,9 @@ export class Game {
       t.runs = this.blocks.runs(t.leg);
       t.runIdx = t.runs.findIndex((r) => r.sStart > t.d + 0.01);
       if (t.runIdx < 0) t.runIdx = t.runs.length;
+      // Runs it had already been cleared into ahead stay cleared, if the line is still free.
+      const reach = reach0.get(t.id) ?? -Infinity;
+      while (t.runIdx < t.runs.length && t.runs[t.runIdx].sStart < reach - 0.01 && this.blocks.canReserve(t.id, t.runs[t.runIdx])) t.runIdx++;
       for (const r of t.runs.slice(0, t.runIdx)) {
         for (const seg of r.blocks) {
           if (seg.sEnd > t.d - L - 0.05) { this.blocks.reserve(t.id, seg); t.held.push({ block: seg.block, sEnd: seg.sEnd }); }
