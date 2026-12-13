@@ -3,66 +3,7 @@ import type { Train } from '../game/game';
 import { legPos, legLane } from '../game/track';
 import { smoothstep } from '../core/util';
 import * as B from '../game/balance';
-
-const mats = new Map<number, THREE.MeshStandardMaterial>();
-function mat(color: number, metal = 0.2) {
-  const key = color * 10 + metal * 10;
-  let m = mats.get(key);
-  if (!m) { m = new THREE.MeshStandardMaterial({ color, roughness: 0.55, metalness: metal }); mats.set(key, m); }
-  return m;
-}
-const DARK = 0x23262a, IRON = 0x2a2a2a, BRASS = 0xc9a347, RED = 0x8a2b20, WINDOW = 0xf3e3b0;
-
-function box(g: THREE.Group, w: number, h: number, l: number, color: number, x: number, y: number, z: number, metal = 0.2) {
-  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, l), mat(color, metal));
-  m.position.set(x, y, z);
-  m.castShadow = true;
-  g.add(m);
-  return m;
-}
-function cyl(g: THREE.Group, r1: number, r2: number, len: number, color: number, x: number, y: number, z: number, axis: 'x' | 'y' | 'z', metal = 0.3) {
-  const geo = new THREE.CylinderGeometry(r1, r2, len, 12);
-  if (axis === 'z') geo.rotateX(Math.PI / 2);
-  if (axis === 'x') geo.rotateZ(Math.PI / 2);
-  const m = new THREE.Mesh(geo, mat(color, metal));
-  m.position.set(x, y, z);
-  m.castShadow = true;
-  g.add(m);
-  return m;
-}
-
-/** Vehicles are built facing +Z (forward), wheels on y=0 at rail height. */
-function buildLoco(livery: number): THREE.Group {
-  const g = new THREE.Group();
-  box(g, 0.28, 0.08, 0.95, DARK, 0, 0.15, 0);
-  cyl(g, 0.15, 0.15, 0.6, DARK, 0, 0.34, 0.12, 'z', 0.4);
-  cyl(g, 0.155, 0.155, 0.08, IRON, 0, 0.34, 0.44, 'z');
-  cyl(g, 0.045, 0.07, 0.2, IRON, 0, 0.56, 0.36, 'y');
-  const dome = new THREE.Mesh(new THREE.SphereGeometry(0.065, 10, 8), mat(BRASS, 0.7));
-  dome.position.set(0, 0.49, 0.08); g.add(dome);
-  box(g, 0.34, 0.36, 0.32, livery, 0, 0.4, -0.3);
-  box(g, 0.4, 0.04, 0.4, DARK, 0, 0.6, -0.3);
-  box(g, 0.35, 0.08, 0.2, WINDOW, 0, 0.47, -0.3);
-  const cow = new THREE.Mesh(new THREE.ConeGeometry(0.15, 0.16, 4).rotateX(Math.PI / 2).rotateZ(Math.PI / 4), mat(RED));
-  cow.position.set(0, 0.12, 0.52); cow.scale.set(1, 0.6, 1); g.add(cow);
-  for (const z of [0.28, 0.02, -0.24]) for (const x of [-0.15, 0.15]) cyl(g, 0.1, 0.1, 0.04, z > 0.2 ? IRON : RED, x, 0.1, z, 'x');
-  return g;
-}
-function buildTender(livery: number): THREE.Group {
-  const g = new THREE.Group();
-  box(g, 0.3, 0.26, 0.55, livery, 0, 0.27, 0);
-  box(g, 0.26, 0.06, 0.45, 0x111111, 0, 0.42, 0);
-  for (const z of [0.17, -0.17]) for (const x of [-0.14, 0.14]) cyl(g, 0.08, 0.08, 0.04, IRON, x, 0.08, z, 'x');
-  return g;
-}
-function buildCar(livery: number): THREE.Group {
-  const g = new THREE.Group();
-  box(g, 0.32, 0.28, 0.82, livery, 0, 0.31, 0);
-  box(g, 0.33, 0.07, 0.7, WINDOW, 0, 0.35, 0);
-  box(g, 0.36, 0.05, 0.86, 0x3a3a3a, 0, 0.47, 0);
-  for (const z of [0.28, -0.28]) box(g, 0.26, 0.1, 0.2, IRON, 0, 0.11, z);
-  return g;
-}
+import { buildEngine, buildCoach, type Spinner, type Rod } from './rollingStock';
 
 // Load gauges floating over each car while a train stands at a station.
 const BAR_BG = new THREE.MeshBasicMaterial({ color: 0xf6edd6, transparent: true, opacity: 0.55, depthWrite: false });
@@ -78,19 +19,25 @@ const p = new THREE.Vector3(), ahead = new THREE.Vector3(), ta = new THREE.Vecto
 export class TrainView {
   group = new THREE.Group();
   private vehicles: { obj: THREE.Group; half: number; offset: number }[] = [];
-  private stack = new THREE.Vector3(0, 0.68, 0.36);
+  private stack = new THREE.Vector3();
+  private spinners: Spinner[] = [];
+  private rods: Rod[] = [];
+  private lastD: number | null = null;
+  private lastLeg: Train['leg'] = null;
+  private angle = 0;
   private bars: { root: THREE.Group; fill: THREE.Mesh; cap: number }[] = [];
   private barK = 0;
 
   constructor(train: Train) {
     this.group.userData.trainId = train.id;
     const k = B.engineById(train.engine).scale;
-    const loco = buildLoco(train.livery), tender = buildTender(train.livery);
-    loco.scale.setScalar(k); tender.scale.setScalar(k);
-    this.stack.multiplyScalar(k);
-    const parts: [THREE.Group, number][] = [[loco, B.LOCO_LEN * k], [tender, B.TENDER_LEN * k]];
+    const len = B.LOCO_LEN * k, tlen = B.TENDER_LEN * k;
+    const built = buildEngine(train.engine, train.livery, len, tlen);
+    this.stack.copy(built.stack);
+    this.spinners = built.wheels; this.rods = built.rods;
+    const parts: [THREE.Group, number][] = [[built.loco, len], [built.tender, tlen]];
     for (const c of train.consist) {
-      const car = buildCar(train.livery);
+      const car = buildCoach(train.livery, B.CAR_LEN, this.spinners);
       const root = new THREE.Group();
       root.position.y = 0.95;
       // Thin posts tie the floating gauge to its car.
@@ -118,6 +65,16 @@ export class TrainView {
     const leg = train.leg;
     this.group.visible = !!leg;
     if (!leg) return;
+    // Turn the wheels by the distance travelled; side rods ride round on the crank pins.
+    const moved = this.lastLeg === leg && this.lastD !== null ? train.d - this.lastD : 0;
+    this.lastLeg = leg; this.lastD = train.d;
+    this.angle = (this.angle + moved) % (Math.PI * 2000);
+    for (const w of this.spinners) w.obj.rotation.x = this.angle / w.r;
+    for (const r of this.rods) {
+      const a = this.angle / r.y;
+      r.obj.position.y = r.y + r.crank * Math.cos(a);
+      r.obj.position.z = r.z + r.crank * Math.sin(a);
+    }
     // Gauges pop up while standing at a station and fill car by car, front to back.
     const show = train.state === 'loading';
     this.barK = dt > 0 ? THREE.MathUtils.clamp(this.barK + (show ? dt : -dt) * 5, 0, 1) : show ? 1 : 0;
@@ -146,17 +103,45 @@ export class TrainView {
   private place(t: Train, s: number, out: THREE.Vector3) {
     const leg = t.leg!;
     legPos(leg, s, out);
+    const n = this.normal(leg, s);
+    if (this.legRef !== leg || this.offRef[0] !== t.startOff || this.offRef[1] !== t.endOff || this.offRef[2] !== t.waitOff) {
+      // Siding offsets as signed distances across the track where they apply, so they follow curves.
+      this.legRef = leg; this.offRef = [t.startOff, t.endOff, t.waitOff];
+      const n0 = this.normal(leg, 0), n1 = this.normal(leg, leg.len), nw = this.normal(leg, t.waitAt);
+      this.sS = t.startOff ? t.startOff.x * n0.x + t.startOff.z * n0.y : 0;
+      this.sE = t.endOff ? t.endOff.x * n1.x + t.endOff.z * n1.y : 0;
+      this.sW = t.waitOff ? t.waitOff.x * nw.x + t.waitOff.z * nw.y : 0;
+    }
+    let side: number, w: number;
+    if (t.mergedLeg && t.startOff && t.endOff) {
+      // Loop to loop between stations whose loops are joined: stay on that second track all the way.
+      side = this.sS + (this.sE - this.sS) * smoothstep(0, leg.len, s);
+      w = 1;
+    } else {
+      const L = Math.max(B.trainLength(t.cars, t.engine), B.SIDING_LEN); // swerve where the siding is
+      const ws = t.startOff ? 1 - smoothstep(L + 0.2, L + 2.7, s) : 0;
+      const we = t.endOff ? smoothstep(leg.len - L - 2.7, leg.len - L - 0.2, s) : 0;
+      const ww = t.waitOff ? t.waitBlend * (1 - smoothstep(0.2, 2.7, s - t.waitAt)) : 0;
+      side = this.sS * ws + this.sE * we + this.sW * ww;
+      w = Math.max(ws, we, ww);
+    }
+    const lateral = legLane(leg, s) * (1 - w) + side;
+    out.x += n.x * lateral;
+    out.z += n.y * lateral;
+    return out;
+  }
+
+  private legRef: Train['leg'] = null;
+  private offRef: unknown[] = [];
+  private sS = 0; private sE = 0; private sW = 0;
+  private nrm = new THREE.Vector2();
+
+  /** Unit vector across the track at distance s (the direction legLane offsets toward). */
+  private normal(leg: NonNullable<Train['leg']>, s: number) {
     legPos(leg, s - 0.15, ta); legPos(leg, s + 0.15, tb);
     let dx = tb.x - ta.x, dz = tb.z - ta.z;
     const l = Math.hypot(dx, dz) || 1; dx /= l; dz /= l;
-    const L = Math.max(B.trainLength(t.cars, t.engine), B.SIDING_LEN); // swerve where the siding is
-    const ws = t.startOff ? 1 - smoothstep(L + 0.2, L + 2.7, s) : 0;
-    const we = t.endOff ? smoothstep(leg.len - L - 2.7, leg.len - L - 0.2, s) : 0;
-    const ww = t.waitOff ? t.waitBlend * (1 - smoothstep(0.2, 2.7, s - t.waitAt)) : 0;
-    const lane = legLane(leg, s) * (1 - Math.max(ws, we, ww));
-    out.x += -dz * lane + (t.startOff?.x ?? 0) * ws + (t.endOff?.x ?? 0) * we + (t.waitOff?.x ?? 0) * ww;
-    out.z += dx * lane + (t.startOff?.z ?? 0) * ws + (t.endOff?.z ?? 0) * we + (t.waitOff?.z ?? 0) * ww;
-    return out;
+    return this.nrm.set(-dz, dx).clone();
   }
 
   /** World position of car i (0 = first car behind the tender). */

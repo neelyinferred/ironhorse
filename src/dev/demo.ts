@@ -2,7 +2,7 @@ import type { Game } from '../game/game';
 import type { Endpoint } from '../game/track';
 
 /** Dev helper (?demo=1): lays a line between the two closest towns and starts a train. */
-export function buildDemo(game: Game, level = 1, bridge = 'trestle') {
+export function buildDemo(game: Game, level = 1, bridge = 'trestle', engine = 'light') {
   const towns = game.world.towns;
   let best: { a: (typeof towns)[0]; b: (typeof towns)[0]; d: number } | null = null;
   for (const a of towns) for (const b of towns) {
@@ -28,7 +28,10 @@ export function buildDemo(game: Game, level = 1, bridge = 'trestle') {
   const s1 = game.buildStation({ kind: 'node', nodeId: first.id, x: first.x, z: first.z });
   const s2 = game.buildStation({ kind: 'node', nodeId: last.id, x: last.x, z: last.z });
   if (!s1 || !s2) return;
-  game.buyTrain([s1.id, s2.id]);
+  const cars = engine === 'consolidation' ? 6 : engine === 'mogul' ? 4 : 3;
+  game.money += 200_000;
+  game.buyTrain([s1.id, s2.id], engine, Array(cars).fill('pax'));
+  game.money -= 200_000;
   if (level >= 2) {
     // Two trains head-on, with a passing station halfway.
     game.money += 200_000;

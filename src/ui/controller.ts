@@ -1,5 +1,6 @@
+import { popChartHtml, chartIndexAt } from './popChart';
 import * as THREE from 'three';
-import type { Game } from '../game/game';
+import type { Game, Train } from '../game/game';
 import type { GameView } from '../render/gameView';
 import { Hud, escapeHtml, type Tool } from './hud';
 import { GRADE_DISPLAY, bridgeLength, type Endpoint, type Plan } from '../game/track';
@@ -31,6 +32,7 @@ export class Controller {
   private down: { x: number; y: number; button: number } | null = null;
   private mouse = { x: 0, y: 0, inside: false };
   private panelTimer = 0;
+  private chartHover: number | null = null;
   private hoverDirty = true;
 
   constructor(private game: Game, private gv: GameView, private hud: Hud) {
@@ -64,9 +66,16 @@ export class Controller {
     hud.onTool = (t) => this.setTool(t);
     hud.onTrains = () => this.openTrains();
     hud.panel.addEventListener('click', (e) => this.panelAction(e));
+    // Hover readout on the town population chart.
+    hud.panel.addEventListener('pointermove', (e) => {
+      const svg = (e.target as Element).closest?.('svg.popchart') as SVGSVGElement | null;
+      const i = svg ? chartIndexAt(svg, e.clientX) : null;
+      if (i !== this.chartHover) { this.chartHover = i; this.renderPanel(true); }
+    });
+    hud.panel.addEventListener('pointerleave', () => { if (this.chartHover !== null) { this.chartHover = null; this.renderPanel(true); } });
     game.on((e) => { if (e.type === 'message') hud.toast(e.text, e.kind); });
     this.setTool('inspect');
-    hud.toast('Welcome! Lay track (2) between two towns, add a station (3) at each, then buy a train (T).', 'info');
+    if (game.trains.size === 0 && game.net.edges.size === 0) hud.toast('Welcome! Lay track (2) between two towns, add a station (3) at each, then buy a train (T).', 'info');
   }
 
   setTool(t: Tool) {
@@ -524,6 +533,16 @@ export class Controller {
     } else this.gv.route.show(null);
   }
 
+  /** Who is aboard, by where they are going (in the order the train gets there). */
+  private boundFor(t: Train): string {
+    const by = new Map<number, number>();
+    for (const r of t.riders) by.set(r.to, (by.get(r.to) ?? 0) + r.n);
+    const order = (sid: number) => { const n = t.stops.length; for (let k = 0; k < n; k++) if (t.stops[(t.next + k) % n] === sid) return k; return n; };
+    const rows = [...by.entries()].filter(([, n]) => n >= 0.5).sort((a, b) => order(a[0]) - order(b[0]))
+      .map(([sid, n]) => `${escapeHtml(this.game.stations.get(sid)?.name ?? '?')} <b>${Math.round(n)}</b>`);
+    return rows.length ? `<dt>Bound for</dt><dd class="bound">${rows.join('<br>')}</dd>` : '';
+  }
+
   /** Clickable tag for a stop: wait for a full load, or leave once boarded. */
   private modePill(full: boolean, attrs: string): string {
     return full
@@ -625,7 +644,8 @@ export class Controller {
         <p><b>${escapeHtml(t.status)}</b></p>
         <dl><dt>Speed</dt><dd>${mph} mph</dd>
         <dt>Passengers</dt><dd>${Math.floor(t.pax)} / ${t.capacity}<span class="gauge"><i style="width:${(fill * 100).toFixed(0)}%" class="${fill >= 1 ? 'full' : ''}"></i></span></dd>
-        <dt>Last trip</dt><dd>${fmtMoney(t.lastTrip)}</dd>
+        ${this.boundFor(t)}
+        <dt>Last stop</dt><dd>${fmtMoney(t.lastTrip)}</dd>
         <dt>Total earned</dt><dd>${fmtMoney(t.earnings)}</dd>
         <dt>Engine</dt><dd>${B.engineById(t.engine).name}</dd>
         <dt>Cars</dt><dd>${this.carsLabel(t.consist)}</dd>
@@ -660,7 +680,9 @@ export class Controller {
         .map((t) => `<li class="clickable" data-act="select-train" data-id="${t.id}">${escapeHtml(t.name)}</li>`).join('');
       return `${close}<h3>${escapeHtml(st.name)}</h3>
         <dl><dt>Waiting</dt><dd>${Math.floor(st.waiting)} / ${Math.floor(g.stationCap(st))} passengers</dd>
-        <dt>New travellers</dt><dd>~${(g.stationRate(st) * 30).toFixed(0)} a month</dd></dl>
+        <dt>New travellers</dt><dd>~${(g.stationRate(st) * 30).toFixed(0)} a month</dd>
+        <dt>Past year</dt><dd>${(() => { const gr = g.stationGrowth(st); return `${gr.rate >= 0 ? '+' : '\u2212'}${Math.abs(gr.rate * 100).toFixed(1)}% &middot; pull &times;${gr.factor.toFixed(2)}`; })()}</dd></dl>
+        <p class="muted small">Riders choose where to go by each station's size and growth: a big or growing town draws more of them.</p>
         <h4>Towns served</h4><ul class="list plain">${towns || '<li class="muted">None, so no passengers</li>'}</ul>
         <h4>Trains stopping</h4><ul class="list plain">${trains || '<li class="muted">None</li>'}</ul>
         <div class="row"><button class="btn danger" data-act="demolish-station" data-id="${st.id}">Demolish</button></div>`;
@@ -671,9 +693,10 @@ export class Controller {
       const by = [...g.stations.values()].filter((s) => s.towns.includes(t.id))
         .map((s) => `<li class="clickable" data-act="select-station" data-id="${s.id}">${escapeHtml(s.name)}</li>`).join('');
       return `${close}<h3>${escapeHtml(t.name)}</h3>
-        <dl><dt>Population</dt><dd>${t.pop.toLocaleString('en-US')}</dd>
-        <dt>Passengers/month</dt><dd>~${Math.round(t.pop * B.PAX_PER_POP_PER_DAY * 30)} (when served)</dd></dl>
-        <h4>Rail service</h4><ul class="list plain">${by || '<li class="muted">None yet. Towns with a station grow faster.</li>'}</ul>`;
+        <h4>Population</h4>
+        ${popChartHtml(t.history ?? [t.pop], t.base ?? t.pop, this.chartHover)}
+        <dl><dt>Passengers/month</dt><dd>~${Math.round(t.pop * B.PAX_PER_POP_PER_DAY * 30)} (when served)</dd></dl>
+        <h4>Rail service</h4><ul class="list plain">${by || '<li class="muted">None yet. Build a station nearby to carry its passengers.</li>'}</ul>`;
     }
     return null;
   }

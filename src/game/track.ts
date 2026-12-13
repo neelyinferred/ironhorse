@@ -90,7 +90,7 @@ export class TrackNet {
   edges = new Map<number, TEdge>();
   /** Edges that were split, so stale references (e.g. in a running train's leg) can be resolved. */
   splitFrom = new Map<number, [number, number]>();
-  private nextId = 1;
+  nextId = 1;
 
   constructor(public hm: Heightmap) {}
 

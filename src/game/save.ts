@@ -1,0 +1,177 @@
+import * as THREE from 'three';
+import type { MapConfig } from '../world/regions';
+import { townRadius } from '../world/worldgen';
+import type { Game, Station, Train } from './game';
+import type { Leg, TEdge, TNode } from './track';
+
+/**
+ * Saved games. The map itself is not stored: it is regenerated from its config (seed and
+ * settings), and only what the player changed is saved on top: track, stations, trains,
+ * money, the date and town populations.
+ */
+
+const VERSION = 1;
+const PREFIX = 'ironhorse.';
+export const SLOTS = ['auto', '1', '2', '3'] as const;
+export type Slot = (typeof SLOTS)[number];
+
+export interface SaveMeta {
+  slot: Slot;
+  company: string;
+  map: string;
+  date: string;
+  money: number;
+  trains: number;
+  savedAt: number; // ms since epoch
+}
+
+export interface SaveData {
+  v: number;
+  meta: SaveMeta;
+  config: MapConfig;
+  company: string;
+  game: { money: number; day: number; speed: number; month: Game['month']; lastMonth: Game['month']; nextId: number; trainNo: number };
+  towns: { pop: number; base: number; drift: number; history: number[] }[];
+  net: { nextId: number; nodes: TNode[]; edges: SavedEdge[]; splitFrom: [number, [number, number]][] };
+  stations: (Omit<Station, 'dir'> & { dir: [number, number] })[];
+  trains: (Omit<Train, 'leg' | 'runs' | 'held'> & { leg: SavedLeg | null })[];
+}
+
+type SavedEdge = Omit<TEdge, 'pts' | 'len' | 'maxSlope'> & { pts: number[] };
+type SavedLeg = Omit<Leg, 'pts' | 'limit'> & { pts: number[]; limit: (number | null)[] };
+
+// Points are stored as flat, rounded number lists to keep saves small.
+const r4 = (v: number) => Math.round(v * 1e4) / 1e4;
+const packPts = (pts: THREE.Vector3[]) => pts.flatMap((p) => [r4(p.x), r4(p.y), r4(p.z)]);
+const unpackPts = (a: number[]) => {
+  const out: THREE.Vector3[] = [];
+  for (let i = 0; i + 2 < a.length; i += 3) out.push(new THREE.Vector3(a[i], a[i + 1], a[i + 2]));
+  return out;
+};
+const packLeg = (l: Leg): SavedLeg => ({ ...l, pts: packPts(l.pts), limit: l.limit.map((v) => (Number.isFinite(v) ? v : null)) });
+const unpackLeg = (l: SavedLeg): Leg => ({ ...l, pts: unpackPts(l.pts), limit: l.limit.map((v) => v ?? Infinity) });
+
+export function serialize(game: Game, slot: Slot): SaveData {
+  const meta: SaveMeta = {
+    slot, company: game.company, map: game.world.name, date: game.dateLabel(),
+    money: Math.round(game.money), trains: game.trains.size, savedAt: Date.now(),
+  };
+  return {
+    v: VERSION,
+    meta,
+    config: game.world.config,
+    company: game.company,
+    game: { money: game.money, day: game.day, speed: game.speed, month: { ...game.month }, lastMonth: { ...game.lastMonth }, nextId: game.nextId, trainNo: game.trainNo },
+    towns: game.world.towns.map((t) => ({ pop: t.pop, base: t.base ?? t.pop, drift: t.drift ?? 0, history: t.history ?? [t.pop] })),
+    net: {
+      nextId: game.net.nextId,
+      nodes: [...game.net.nodes.values()].map((n) => ({ ...n, edges: n.edges.slice() })),
+      edges: [...game.net.edges.values()].map((e) => ({
+        id: e.id, a: e.a, b: e.b, cost: e.cost, double: e.double, bridges: e.bridges.map((b) => ({ ...b })), pts: packPts(e.pts),
+      })),
+      splitFrom: [...game.net.splitFrom.entries()],
+    },
+    stations: [...game.stations.values()].map((s) => ({ ...s, dir: [s.dir.x, s.dir.y] as [number, number], towns: s.towns.slice() })),
+    trains: [...game.trains.values()].map((t) => {
+      const { leg, runs: _runs, held: _held, ...rest } = t;
+      return { ...structuredClone(rest), leg: leg ? packLeg(leg) : null };
+    }),
+  };
+}
+
+/** Load a save into a freshly made Game (built from the save's config), before the view exists. */
+export function restore(game: Game, d: SaveData) {
+  const g = d.game;
+  game.money = g.money; game.day = g.day; game.speed = g.speed;
+  game.month = { ...g.month }; game.lastMonth = { ...g.lastMonth };
+  game.nextId = g.nextId; game.trainNo = g.trainNo;
+
+  d.towns.forEach((s, i) => {
+    const t = game.world.towns[i];
+    if (!t) return;
+    t.pop = s.pop; t.base = s.base; t.drift = s.drift; t.history = s.history.slice();
+    t.radius = townRadius(t.pop);
+  });
+
+  const net = game.net;
+  net.nodes.clear(); net.edges.clear(); net.splitFrom.clear();
+  for (const n of d.net.nodes) net.nodes.set(n.id, { ...n, edges: [] });
+  for (const e of d.net.edges) {
+    const made = net.addEdge(e.a, e.b, unpackPts(e.pts), e.cost, e.bridges.map((b) => ({ ...b })));
+    // addEdge hands out a fresh id: put the saved one back.
+    net.edges.delete(made.id);
+    made.id = e.id;
+    made.double = e.double;
+    net.edges.set(e.id, made);
+  }
+  // Rebuild node edge lists in the saved order (addEdge filled them with the temporary ids).
+  for (const n of d.net.nodes) net.nodes.get(n.id)!.edges = n.edges.slice();
+  for (const [k, v] of d.net.splitFrom) net.splitFrom.set(k, v);
+  net.nextId = d.net.nextId;
+
+  game.stations.clear();
+  for (const s of d.stations) game.stations.set(s.id, { ...s, dir: new THREE.Vector2(s.dir[0], s.dir[1]), towns: s.towns.slice() });
+
+  game.trains.clear();
+  for (const s of d.trains) {
+    const t: Train = { ...structuredClone({ ...s, leg: null }), leg: s.leg ? unpackLeg(s.leg) : null, runs: [], runIdx: 0, held: [] };
+    // Saves from before passengers had destinations: everyone aboard rides to the next stop.
+    if (!t.riders) t.riders = t.pax > 0 ? [{ to: t.target ?? t.stops[t.next % t.stops.length], n: t.pax, ride: 0 }] : [];
+    t.alighting ??= 0;
+    game.trains.set(t.id, t);
+  }
+  // The caller runs game.restored() once the view is listening, to rebuild signals and draw it all.
+}
+
+// --------------------------------------------------------------- storage
+
+export function writeSlot(game: Game, slot: Slot): boolean {
+  const data = serialize(game, slot);
+  try {
+    localStorage.setItem(PREFIX + 'save.' + slot, JSON.stringify(data));
+    localStorage.setItem(PREFIX + 'meta.' + slot, JSON.stringify(data.meta));
+    return true;
+  } catch {
+    return false; // storage full or unavailable
+  }
+}
+
+export function readSlot(slot: Slot): SaveData | null {
+  try {
+    const raw = localStorage.getItem(PREFIX + 'save.' + slot);
+    if (!raw) return null;
+    const d = JSON.parse(raw) as SaveData;
+    return d.v === VERSION ? d : null;
+  } catch {
+    return null;
+  }
+}
+
+export function slotMeta(slot: Slot): SaveMeta | null {
+  try {
+    const raw = localStorage.getItem(PREFIX + 'meta.' + slot);
+    return raw ? (JSON.parse(raw) as SaveMeta) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function deleteSlot(slot: Slot) {
+  localStorage.removeItem(PREFIX + 'save.' + slot);
+  localStorage.removeItem(PREFIX + 'meta.' + slot);
+}
+
+/** The most recently saved slot, for "Continue". */
+export function latestSlot(): SaveMeta | null {
+  let best: SaveMeta | null = null;
+  for (const s of SLOTS) { const m = slotMeta(s); if (m && (!best || m.savedAt > best.savedAt)) best = m; }
+  return best;
+}
+
+/** Ask the next page load to open a save (loading in-game reloads the page for a clean start). */
+export function queueLoad(slot: Slot) { sessionStorage.setItem(PREFIX + 'load', slot); }
+export function takeQueuedLoad(): Slot | null {
+  const s = sessionStorage.getItem(PREFIX + 'load') as Slot | null;
+  sessionStorage.removeItem(PREFIX + 'load');
+  return s && (SLOTS as readonly string[]).includes(s) ? s : null;
+}

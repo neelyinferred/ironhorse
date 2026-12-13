@@ -18,6 +18,20 @@ export interface Station {
   waiting: number;
 }
 
+/** Another station close enough along the line that the two passing loops join up. */
+export interface LoopPartner {
+  other: number; // station id
+  dist: number; // along the track
+  firstEdge: number; // edge leaving this station toward it
+  leave: THREE.Vector2; // travel direction leaving this station toward it
+  arrive: THREE.Vector2; // travel direction on arriving at the other station
+}
+
+/** Loops this close (along the track) would overlap, so they are joined instead. */
+export const LOOP_MERGE = 2 * (B.SIDING_LEN + 2.7);
+
+export interface Rider { to: number; n: number; ride: number }
+
 export type TrainState = 'loading' | 'running' | 'blocked';
 
 export interface Train {
@@ -34,13 +48,19 @@ export interface Train {
   next: number;
   /** Index into stops of the current trip's destination (stations can appear twice). */
   targetIdx: number;
+  /** This trip runs between two stations whose passing loops join into one second track. */
+  mergedLeg?: boolean;
   leg: Leg | null;
   d: number; // distance of the locomotive's nose along the leg
   v: number;
   state: TrainState;
   status: string;
   timer: number;
-  pax: number; // on board (fractional while boarding)
+  pax: number; // on board in total (fractional while boarding) = sum of riders, plus anyone still stepping off
+  /** Passengers aboard, grouped by the station they are going to. `ride` = distance ridden so far. */
+  riders: Rider[];
+  /** Passengers still stepping off at this stop (already paid). */
+  alighting: number;
   capacity: number;
   /** Passengers are still getting off after arriving. */
   unloading: boolean;
@@ -74,15 +94,17 @@ export interface Train {
 }
 
 export type GameEvent =
-  | { type: 'edgeAdded'; edge: TEdge; built?: boolean } // built: new construction (animate it)
+  | { type: 'edgeAdded'; edge: TEdge; built?: boolean; restored?: boolean } // built: new construction (animate it)
   | { type: 'edgeRemoved'; id: number; demolished?: THREE.Vector3[] } // demolished: points to raise dust along
-  | { type: 'stationAdded'; station: Station }
+  | { type: 'stationAdded'; station: Station; instant?: boolean } // instant: restored from a save, no build animation
   | { type: 'stationRemoved'; id: number }
-  | { type: 'trainAdded'; train: Train }
+  | { type: 'stationTurned'; station: Station } // turned around so its passing loop lines up with a neighbour's
+  | { type: 'trainAdded'; train: Train; instant?: boolean }
   | { type: 'trainRemoved'; id: number }
   | { type: 'trainChanged'; train: Train } // engine or cars changed
   | { type: 'revenue'; pos: THREE.Vector3; amount: number }
   | { type: 'towns' }
+  | { type: 'monthEnd' }
   | { type: 'edgeUpgraded'; edge: TEdge }
   | { type: 'bridgeChanged'; edge: TEdge; index: number }
   | { type: 'blocks' } // block layout / signals changed
@@ -103,18 +125,101 @@ export class Game {
   paused = false;
   month = { income: 0, upkeep: 0, build: 0 };
   lastMonth = { income: 0, upkeep: 0, build: 0 };
-  private nextId = 1;
-  private trainNo = 1;
+  /** Neighbouring stations whose passing loops join up, per station. */
+  loopPartners = new Map<number, LoopPartner[]>();
+  /** Id counters (public so a save can restore them). */
+  nextId = 1;
+  trainNo = 1;
   private listeners: ((e: GameEvent) => void)[] = [];
 
   constructor(public world: World, public company: string) {
     this.net = new TrackNet(world.hm);
     this.blocks = new BlockSystem(this.net, (nid) => this.net.nodes.get(nid)?.stationId);
+    for (const t of world.towns) { t.base = t.pop; t.drift = 0; t.history = [t.pop]; }
   }
 
   /** Recompute blocks after any track or station change, keeping reservations of trains on the move. */
+  /** After restoring a save: rebuild signals and reservations, then tell the view about everything. */
+  restored() {
+    this.netChanged();
+    for (const e of this.net.edges.values()) this.emit({ type: 'edgeAdded', edge: e, restored: true });
+    for (const s of this.stations.values()) this.emit({ type: 'stationAdded', station: s, instant: true });
+    for (const t of this.trains.values()) this.emit({ type: 'trainAdded', train: t, instant: true });
+    this.emit({ type: 'blocks' });
+    this.emit({ type: 'towns' });
+  }
+
+  /** Which side of the track a station's passing loop is on, seen while travelling `travel`: +1 or -1. */
+  loopSide(st: Station, travel: THREE.Vector2): number {
+    const sx = st.dir.y, sz = -st.dir.x; // the loop side (opposite the depot)
+    return travel.x * sz - travel.y * sx >= 0 ? 1 : -1;
+  }
+
+  /** Follow plain track from a station until the next station, within `max` distance. */
+  private walkToStation(nodeId: number, edgeId: number, max: number): { station: number; dist: number; arrive: THREE.Vector2 } | null {
+    let cur = nodeId, e = this.net.edges.get(edgeId), dist = 0;
+    const seen = new Set<number>();
+    while (e && !seen.has(e.id)) {
+      seen.add(e.id);
+      const other = e.a === cur ? e.b : e.a;
+      dist += e.len;
+      if (dist > max) return null;
+      const n = this.net.nodes.get(other);
+      if (!n) return null;
+      if (n.stationId !== undefined) return { station: n.stationId, dist, arrive: this.net.leavingDir(other, e).negate() };
+      if (n.edges.length !== 2) return null; // junction or dead end
+      e = this.net.edges.get(n.edges[0] === e.id ? n.edges[1] : n.edges[0]);
+      cur = other;
+    }
+    return null;
+  }
+
+  /**
+   * Find stations whose passing loops would overlap, and turn stations around where needed so
+   * neighbouring loops are on the same side of the line (they are then drawn as one second track).
+   * Earlier stations keep their orientation; later ones turn to match. Returns turned stations.
+   */
+  private updateLoops(): Station[] {
+    this.loopPartners.clear();
+    for (const st of this.stations.values()) {
+      const node = this.net.nodes.get(st.nodeId);
+      const list: LoopPartner[] = [];
+      for (const eid of node?.edges.slice(0, 2) ?? []) {
+        const r = this.walkToStation(st.nodeId, eid, LOOP_MERGE);
+        if (r && r.station !== st.id) list.push({ other: r.station, dist: r.dist, firstEdge: eid, leave: this.net.leavingDir(st.nodeId, this.net.edges.get(eid)!), arrive: r.arrive });
+      }
+      this.loopPartners.set(st.id, list);
+    }
+    const turned: Station[] = [];
+    const done = new Set<number>();
+    for (const st of [...this.stations.values()].sort((a, b) => a.id - b.id)) {
+      const p = this.loopPartners.get(st.id)?.find((q) => done.has(q.other));
+      const other = p && this.stations.get(p.other);
+      if (p && other && this.loopSide(st, p.leave) !== this.loopSide(other, p.arrive)) {
+        st.dir.negate();
+        turned.push(st);
+      }
+      done.add(st.id);
+    }
+    return turned;
+  }
+
+  /** Are two stations joined by a merged passing loop, the way this leg runs? */
+  loopsMerged(a: number, b: number, legLen: number): boolean {
+    const p = this.loopPartners.get(a)?.find((q) => q.other === b);
+    return !!p && Math.abs(p.dist - legLen) < 0.5;
+  }
+
   private netChanged() {
     this.blocks.recompute();
+    for (const st of this.updateLoops()) {
+      // Trains standing at (or heading into) a turned station move with its loop.
+      for (const t of this.trains.values()) {
+        if (t.at.station === st.id && t.startOff) t.startOff = this.slotOffset(st.id, t.slotAt);
+        if (t.state === 'running' && t.target === st.id && t.endSlot !== null) t.endOff = this.slotOffset(st.id, t.endSlot);
+      }
+      this.emit({ type: 'stationTurned', station: st });
+    }
     for (const t of this.trains.values()) {
       t.held = [];
       if (t.state !== 'running' || !t.leg) { t.runs = []; t.runIdx = 0; continue; }
@@ -272,6 +377,7 @@ export class Game {
     };
     node.stationId = st.id;
     this.stations.set(st.id, st);
+    this.updateLoops(); // face it so its loop lines up with any close neighbour
     this.spend(B.STATION_COST);
     this.emit({ type: 'stationAdded', station: st });
     if (!towns.length) this.message(`${st.name} has no town nearby, so no passengers will use it`, 'info');
@@ -365,6 +471,10 @@ export class Game {
     t.consist = consist.slice();
     t.cars = consist.length;
     t.capacity = consist.reduce((a, c) => a + B.carById(c).capacity, 0);
+    // Fewer seats: some riders have to stay behind.
+    const aboard = (t.riders ?? []).reduce((a, r) => a + r.n, 0);
+    if (aboard > t.capacity && aboard > 0) for (const r of t.riders) r.n *= t.capacity / aboard;
+    t.pax = Math.min(t.pax, t.capacity + (t.alighting ?? 0));
   }
 
   /** Change a train's engine and cars. Applied now if standing, else at its next stop. */
@@ -400,7 +510,7 @@ export class Game {
     if (this.money < price) { this.message(`Not enough money (${fmtMoney(price)} needed)`, 'bad'); return null; }
     const t: Train = {
       id: this.nextId++, name: `Engine No. ${this.trainNo++}`, stops: stops.slice(), waitFull, at: this.atStation(stops[0]), target: null, next: 1, targetIdx: 0, leg: null,
-      d: 0, v: 0, state: 'loading', status: 'Boarding', timer: 0, pax: 0, unloading: false, dwell: 0, fullWarned: false,
+      d: 0, v: 0, state: 'loading', status: 'Boarding', timer: 0, pax: 0, riders: [], alighting: 0, unloading: false, dwell: 0, fullWarned: false,
       capacity: 0, cars: 0, engine: engineId, consist: [], pending: null, earnings: 0, lastTrip: 0,
       livery: LIVERIES[(this.trainNo - 2) % LIVERIES.length],
       runs: [], runIdx: 0, held: [], stopAt: null, waitSince: null, warned: false,
@@ -588,12 +698,10 @@ export class Game {
     t.waitOff = null;
     t.startOff = this.slotOffset(t.at.station ?? -1, t.slotAt);
     t.endOff = null; t.endSlot = null; t.stopAt = null; t.waitSince = null; t.warned = false;
-    // Boarding happened while standing; anyone half-way through the door stays behind.
-    const whole = Math.floor(t.pax + 1e-6);
-    if (from) from.waiting += t.pax - whole;
-    t.pax = whole; t.unloading = false; t.dwell = 0;
+    t.unloading = false; t.alighting = 0; t.dwell = 0;
     t.target = to.id;
     t.targetIdx = t.next;
+    t.mergedLeg = from ? this.loopsMerged(from.id, to.id, leg.len) : false;
     t.v = 0; t.state = 'running'; t.status = `To ${to.name}`;
   }
 
@@ -614,14 +722,27 @@ export class Game {
       const node = [...this.net.nodes.values()].find((n) => Math.hypot(n.x - end.x, n.z - end.z) < 0.01);
       t.at = { node: node?.id ?? t.at.node, station: null, x: end.x, z: end.z };
     }
-    const revenue = at ? Math.round(t.pax * Math.hypot(at.x - fromX, at.z - fromZ) * B.FARE_PER_UNIT) : 0;
+    // Everyone aboard has ridden this hop. Those bound here (or whose stop is no longer on the
+    // route) get off and pay for the distance they rode.
+    const hop = at ? Math.hypot(at.x - fromX, at.z - fromZ) : 0;
+    let revenue = 0, off = 0;
+    const ahead = new Set(t.stops);
+    t.riders = (t.riders ?? []).filter((r) => {
+      r.ride += hop;
+      if (at && r.to !== at.id && ahead.has(r.to)) return true;
+      revenue += r.n * r.ride * B.FARE_PER_UNIT;
+      off += r.n;
+      return false;
+    });
+    revenue = Math.round(revenue);
+    t.alighting = off;
     if (revenue > 0 && at) {
       this.money += revenue; this.month.income += revenue; t.earnings += revenue;
       this.emit({ type: 'revenue', pos: new THREE.Vector3(at.x, at.y, at.z), amount: revenue });
     }
     t.target = null;
     t.lastTrip = revenue; t.v = 0;
-    t.unloading = t.pax > 0; t.dwell = 0; t.timer = 0; t.fullWarned = false;
+    t.unloading = off > 0; t.dwell = 0; t.timer = 0; t.fullWarned = false;
     if (t.pending) {
       this.applyConsist(t, t.pending.engine, t.pending.consist);
       t.pending = null;
@@ -631,13 +752,44 @@ export class Game {
     t.status = at ? `Unloading at ${at.name}` : 'Stopped';
   }
 
-  /** Where the train will head next from the station it is standing at. */
-  private nextStop(t: Train): Station | undefined {
-    const n = t.stops.length;
-    if (n < 2) return undefined;
-    let i = t.next % n;
-    if (t.stops[i] === t.at.station) i = (i + 1) % n;
-    return this.stations.get(t.stops[i]);
+  /**
+   * Where new passengers boarding here want to go: the coming stops that serve a town, in route
+   * order up to (not including) this station again. Each gets a share in proportion to how big a
+   * draw it is: the population it serves, boosted if those towns have been growing over the past
+   * year and trimmed if they have been shrinking. Distance does not matter, only the draw.
+   */
+  destinations(t: Train): { station: number; share: number }[] {
+    const n = t.stops.length, here = t.at.station;
+    if (n < 2 || here === null) return [];
+    const start = t.stops[t.next % n] === here ? (t.next + 1) % n : t.next % n;
+    const list: number[] = [];
+    for (let k = 0; k < n; k++) {
+      const sid = t.stops[(start + k) % n];
+      if (sid === here) break;
+      if (!list.includes(sid) && this.stations.get(sid)?.towns.length) list.push(sid);
+    }
+    const draw = list.map((sid) => this.stationDraw(this.stations.get(sid)!));
+    const total = draw.reduce((a, b) => a + b, 0) || 1;
+    return list.map((station, i) => ({ station, share: draw[i] / total }));
+  }
+
+  /** How strongly a station pulls in travellers: its towns' population times their growth. */
+  stationDraw(st: Station): number {
+    return this.stationPop(st) * this.stationGrowth(st).factor;
+  }
+
+  /** Population change of a station's towns over the past year, and the pull that gives it. */
+  stationGrowth(st: Station): { rate: number; factor: number } {
+    let now = 0, before = 0;
+    for (const id of st.towns) {
+      const t = this.world.towns[id - 1];
+      if (!t) continue;
+      const h = t.history ?? [t.pop];
+      now += t.pop;
+      before += h[Math.max(0, h.length - 13)];
+    }
+    const rate = before > 0 ? (now - before) / before : 0;
+    return { rate, factor: clamp(1 + B.GROWTH_PULL * rate, 0.5, 2) };
   }
 
   /** Standing at a station: passengers off, passengers on, then away. */
@@ -645,18 +797,27 @@ export class Game {
     t.dwell += dt;
     const st = t.at.station !== null ? this.stations.get(t.at.station) : undefined;
     const name = st?.name ?? 'the station';
+    const staying = () => t.riders.reduce((a, r) => a + r.n, 0);
     if (t.unloading) {
-      t.pax = Math.max(0, t.pax - B.UNLOAD_PER_CAR_DAY * t.cars * dt);
-      if (t.pax > 0) { t.status = `Unloading at ${name}`; return; }
+      t.alighting = Math.max(0, t.alighting - B.UNLOAD_PER_CAR_DAY * t.cars * dt);
+      t.pax = staying() + t.alighting;
+      if (t.alighting > 0) { t.status = `Unloading at ${name}`; return; }
       t.unloading = false;
     }
-    const to = this.nextStop(t);
+    const dests = this.destinations(t);
     const idx = this.stopIndex(t);
-    const travelling = !!(st && to && to.towns.length && st.towns.length);
+    const travelling = !!(st && st.towns.length && dests.length);
     if (travelling) {
-      const n = Math.min(t.capacity - t.pax, st!.waiting, B.BOARD_PER_CAR_DAY * t.cars * dt);
-      if (n > 0) { t.pax += n; st!.waiting -= n; }
+      const n = Math.min(t.capacity - staying(), st!.waiting, B.BOARD_PER_CAR_DAY * t.cars * dt);
+      if (n > 0) {
+        st!.waiting -= n;
+        for (const d of dests) {
+          const g = t.riders.find((r) => r.to === d.station && r.ride === 0);
+          if (g) g.n += n * d.share; else t.riders.push({ to: d.station, n: n * d.share, ride: 0 });
+        }
+      }
     }
+    t.pax = staying();
     const full = t.pax >= t.capacity - 1e-6;
     const waitFull = travelling && idx >= 0 && !!t.waitFull[idx];
     const seats = `${Math.floor(t.pax)}/${t.capacity}`;
@@ -805,14 +966,17 @@ export class Game {
     this.lastMonth = this.month;
     this.month = { income: 0, upkeep: 0, build: 0 };
 
-    // Towns with rail service grow faster.
-    const served = new Set<number>();
-    for (const s of this.stations.values()) s.towns.forEach((id) => served.add(id));
+    // Without industry, towns don't really grow: people just move about, so each town wanders a
+    // few percent around its base size. (Industries will raise the base when they arrive.)
     for (const t of this.world.towns) {
-      t.pop = Math.round(t.pop * (served.has(t.id) ? 1.004 : 1.001));
+      const shock = (Math.random() + Math.random() + Math.random() - 1.5) * 0.02; // roughly ±1%/month
+      t.drift = clamp((t.drift ?? 0) * 0.8 + shock, -B.TOWN_DRIFT_MAX, B.TOWN_DRIFT_MAX);
+      t.pop = Math.round((t.base ?? t.pop) * (1 + t.drift));
       t.radius = townRadius(t.pop);
+      (t.history ??= []).push(t.pop);
     }
     this.emit({ type: 'towns' });
+    this.emit({ type: 'monthEnd' });
     if (this.lastMonth.income > 0 || upkeep > 0) {
       const net = this.lastMonth.income - upkeep;
       this.message(`Month closed: fares ${fmtMoney(this.lastMonth.income)}, upkeep ${fmtMoney(upkeep)} (net ${fmtMoney(net)})`, net >= 0 ? 'good' : 'info');

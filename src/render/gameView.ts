@@ -88,6 +88,7 @@ export class GameView {
       switch (e.type) {
         case 'edgeAdded':
           this.track.addEdge(e.edge, e.built ? 'full' : 'none');
+          if (e.restored) { this.forest.clearNear(e.edge.pts, 0.6); this.houses.clearNear(e.edge.pts, 0.55); }
           if (e.built) this.fx.dustBurst(e.edge.pts[0], 0.4, 6, 0.7);
           break;
         case 'edgeUpgraded': {
@@ -114,7 +115,7 @@ export class GameView {
           }
           break;
         case 'stationAdded': {
-          const sv = new StationView(e.station, true);
+          const sv = new StationView(e.station, !e.instant);
           this.stations.set(e.station.id, sv);
           scene.add(sv.group);
           const s = e.station;
@@ -124,7 +125,17 @@ export class GameView {
             pts.push(new THREE.Vector3(s.x, s.y, s.z).addScaledVector(along, a).addScaledVector(side, b));
           }
           this.forest.clearNear(pts, 0.5); this.houses.clearNear(pts, 0.5);
-          this.fx.dustBurst(sv.center(), 1.3, 45, 1.1);
+          if (!e.instant) this.fx.dustBurst(sv.center(), 1.3, 45, 1.1);
+          break;
+        }
+        case 'stationTurned': {
+          // Rebuilt facing the other way, so its loop lines up with a neighbour's.
+          const old = this.stations.get(e.station.id);
+          if (old) { scene.remove(old.group); old.dispose(); }
+          const sv = new StationView(e.station, false);
+          this.stations.set(e.station.id, sv);
+          scene.add(sv.group);
+          this.sidingsDirty = true;
           break;
         }
         case 'stationRemoved': {
@@ -137,7 +148,7 @@ export class GameView {
           this.trains.set(e.train.id, tv);
           scene.add(tv.group);
           tv.update(e.train);
-          this.fx.steamBurst(tv.smokeOrigin(new THREE.Vector3()), 26);
+          if (!e.instant) this.fx.steamBurst(tv.smokeOrigin(new THREE.Vector3()), 26);
           break;
         }
         case 'trainChanged': {
@@ -252,32 +263,75 @@ export class GameView {
   // ---------------------------------------------------------------- frame
 
   /** Each station gets a passing siding on the far side from the depot. */
+  /**
+   * Passing loops beside each station. A loop runs alongside the platform, then curves back
+   * into the main line. Where the next station is close enough that the curves would cross,
+   * the two loops instead join into one continuous second track, meeting halfway.
+   */
   private rebuildSidings() {
     const g = this.game, paths: THREE.Vector3[][] = [];
     const L = B.SIDING_LEN;
     const span = L + 3;
+    const taper = (u: number) => 1 - smoothstep(L + 0.2, L + 2.7, u);
     for (const st of g.stations.values()) {
       const node = g.net.nodes.get(st.nodeId);
       if (!node || !node.edges.length) continue;
       const off = g.sidingOffset(st);
-      const away = new THREE.Vector3(st.dir.y, 0, -st.dir.x);
-      // Main line through the station, as (point, distance from station) pairs.
-      const sides = node.edges.slice(0, 2).map((id) => {
-        const e = g.net.edges.get(id)!;
-        const pts = e.a === node.id ? e.pts : e.pts.slice().reverse();
-        const out: { p: THREE.Vector3; u: number }[] = [];
-        let u = 0;
-        for (let i = 1; i < pts.length && u < span; i++) { u += pts[i].distanceTo(pts[i - 1]); out.push({ p: pts[i], u }); }
-        return out;
+      const partners = g.loopPartners.get(st.id) ?? [];
+      // One half per direction out of the station, each as offset points moving away from it.
+      const halves = node.edges.slice(0, 2).map((eid) => {
+        const p = partners.find((q) => q.firstEdge === eid);
+        const other = p && g.stations.get(p.other);
+        const merged = !!(p && other && g.loopSide(st, p.leave) === g.loopSide(other, p.arrive));
+        const reach = merged ? p!.dist / 2 : span;
+        const offEnd = merged ? (off + g.sidingOffset(other!)) / 2 : off;
+        const line = this.walkLine(node.id, eid, reach);
+        const travel0 = g.net.leavingDir(node.id, g.net.edges.get(eid)!);
+        const sign = g.loopSide(st, travel0);
+        return line.map(({ p: q, u, t }) => {
+          const w = merged ? 1 : taper(u);
+          const o = (off + (offEnd - off) * smoothstep(0, reach, u)) * w * sign;
+          return q.clone().add(new THREE.Vector3(-t.y * o, 0, t.x * o));
+        });
       });
-      const line = [...(sides[1] ?? []).reverse(), { p: new THREE.Vector3(node.x, node.y, node.z), u: 0 }, ...sides[0]];
-      const w = (u: number) => 1 - smoothstep(L + 0.2, L + 2.7, u);
-      const pts = line.filter((q) => w(q.u) > 0.001 || q.u < span)
-        .map((q) => q.p.clone().addScaledVector(away, off * w(q.u)));
+      const centre = new THREE.Vector3(node.x, node.y, node.z).add(new THREE.Vector3(st.dir.y * off, 0, -st.dir.x * off));
+      const pts = [...(halves[1] ?? []).reverse(), centre, ...(halves[0] ?? [])];
       paths.push(pts);
       this.forest.clearNear(pts, 0.5); this.houses.clearNear(pts, 0.45);
     }
     this.track.setSidings(paths);
+  }
+
+  /**
+   * Points along the track leaving a node by an edge (continuing through plain joins), up to
+   * distance `reach`, ending exactly there. Each has its distance u and travel direction t.
+   */
+  private walkLine(nodeId: number, edgeId: number, reach: number) {
+    const g = this.game;
+    const out: { p: THREE.Vector3; u: number; t: THREE.Vector2 }[] = [];
+    let cur = nodeId, e = g.net.edges.get(edgeId), u = 0;
+    const seen = new Set<number>();
+    while (e && !seen.has(e.id) && u < reach) {
+      seen.add(e.id);
+      const pts = e.a === cur ? e.pts : e.pts.slice().reverse();
+      for (let i = 1; i < pts.length; i++) {
+        const a = pts[i - 1], b = pts[i];
+        const seg = a.distanceTo(b);
+        const t = new THREE.Vector2(b.x - a.x, b.z - a.z).normalize();
+        if (u + seg >= reach) {
+          out.push({ p: a.clone().lerp(b, (reach - u) / seg), u: reach, t });
+          return out;
+        }
+        u += seg;
+        out.push({ p: b, u, t });
+      }
+      const other = e.a === cur ? e.b : e.a;
+      const n = g.net.nodes.get(other);
+      if (!n || n.edges.length !== 2 || n.stationId !== undefined) break;
+      e = g.net.edges.get(n.edges[0] === e.id ? n.edges[1] : n.edges[0]);
+      cur = other;
+    }
+    return out;
   }
 
   /** Little figures walking on and off as a standing train's load changes. */

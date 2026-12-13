@@ -8,17 +8,53 @@ import { GameView } from './render/gameView';
 import { Hud } from './ui/hud';
 import { Controller } from './ui/controller';
 import { buildDemo } from './dev/demo';
+import { restore, readSlot, writeSlot, queueLoad, takeQueuedLoad, type SaveData, type Slot } from './game/save';
+import { showSaveDialog } from './ui/saves';
 
 const app = document.getElementById('app')!;
 
-function start(cfg: MapConfig, company: string) {
+function start(cfg: MapConfig, company: string, save?: SaveData) {
   const world = generateWorld(cfg);
   const game = new Game(world, company);
+  if (save) restore(game, save);
   const view = new GameView(app, game);
   const hud = new Hud(game, app);
   const ctrl = new Controller(game, view, hud);
-  if (new URLSearchParams(location.search).get('demo')) {
-    buildDemo(game, Number(new URLSearchParams(location.search).get('demo')) || 1, new URLSearchParams(location.search).get('bridge') ?? 'trestle');
+  const dev = !!new URLSearchParams(location.search).get('demo');
+  if (save) {
+    game.restored(); // draws the saved network now that the view is listening
+    const st = [...game.stations.values()][0];
+    if (st) {
+      const c = view.view.controls;
+      const off = view.view.camera.position.clone().sub(c.target).setLength(30);
+      c.target.set(st.x, st.y, st.z);
+      view.view.camera.position.copy(c.target).add(off);
+    }
+    game.message(`Welcome back! Loaded ${save.company}, ${game.dateLabel()}.`, 'good');
+  }
+
+  // Saving: autosave at each month end, and the save window from the top bar or Ctrl+S.
+  if (!dev) game.on((e) => { if (e.type === 'monthEnd' && !writeSlot(game, 'auto')) game.message('Autosave failed: browser storage is full', 'bad'); });
+  let dialogOpen = false;
+  const openSaves = () => {
+    if (dialogOpen) return;
+    dialogOpen = true;
+    const resume = game.paused ? 0 : game.speed;
+    hud.setSpeed(0); // hold the clock while the window is open
+    showSaveDialog(app, {
+      canSave: true,
+      onSave: (slot) => writeSlot(game, slot),
+      onLoad: (slot) => { queueLoad(slot); location.reload(); },
+      onClose: () => { dialogOpen = false; hud.setSpeed(resume); },
+    });
+  };
+  hud.onSaves = openSaves;
+  window.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); openSaves(); }
+  });
+
+  if (dev) {
+    buildDemo(game, Number(new URLSearchParams(location.search).get('demo')) || 1, new URLSearchParams(location.search).get('bridge') ?? 'trestle', new URLSearchParams(location.search).get('engine') ?? 'light');
     let st: { x: number; y: number; z: number } | undefined = [...game.stations.values()][0];
     // ?focus=bridge aims the camera at the first bridge instead of the first station.
     if (new URLSearchParams(location.search).get('focus') === 'bridge') {
@@ -41,17 +77,24 @@ function start(cfg: MapConfig, company: string) {
   // Handy for poking at the game from the browser console.
   (window as unknown as { ironhorse: unknown }).ironhorse = { game, view };
 
+  // Dev: ?days=N runs the simulation ahead N days, ?saveslot=1 then saves into that slot.
+  const days = Number(new URLSearchParams(location.search).get('days')) || 0;
+  for (let d = 0; d < days; d++) game.tick(1);
+  const slotParam = new URLSearchParams(location.search).get('saveslot') as Slot | null;
+  if (slotParam) writeSlot(game, slotParam);
+
   // ?warm=2.5 fast-forwards that many seconds of animation before starting (for screenshots).
   const warm = Number(new URLSearchParams(location.search).get('warm')) || 0;
   for (let t = 0; t < warm; t += 1 / 30) { game.tick(1 / 30); ctrl.update(1 / 30); view.frame(1 / 30, false); }
   // ?sel=N opens the Nth train's panel (for screenshots).
   const sel = Number(new URLSearchParams(location.search).get('sel'));
   const selT = sel ? [...game.trains.values()][sel - 1] : undefined;
-  if (selT) {
-    const c = ctrl as unknown as { selection: unknown; renderPanel(force: boolean): void };
-    c.selection = { kind: 'train', id: selT.id };
-    c.renderPanel(true);
-  }
+  const town = Number(new URLSearchParams(location.search).get('town'));
+  const c = ctrl as unknown as { selection: unknown; chartHover: number | null; renderPanel(force: boolean): void };
+  if (selT) c.selection = { kind: 'train', id: selT.id };
+  if (town) { c.selection = { kind: 'town', id: town }; c.chartHover = Number(new URLSearchParams(location.search).get('hover')) || null; }
+  if (selT || town) c.renderPanel(true);
+  if (new URLSearchParams(location.search).get('saves')) openSaves();
 
   let last = performance.now();
   const loop = (now: number) => {
@@ -69,5 +112,12 @@ function start(cfg: MapConfig, company: string) {
 // ?map=valley&seed=123 skips the menu (handy while developing).
 const params = new URLSearchParams(location.search);
 const quick = params.get('map');
-if (quick) start({ kind: 'region', regionId: quick, seed: Number(params.get('seed')) || 1 }, 'Ironhorse Rail Co.');
-else showMenu(app, start);
+const loadSave = (slot: Slot) => {
+  const d = readSlot(slot);
+  if (d) start(d.config, d.company, d);
+  else { alert('That save could not be read. It may be from an older version of the game.'); showMenu(app, start, loadSave); }
+};
+const queued = takeQueuedLoad() ?? (params.get('load') as Slot | null); // ?load=1 for testing
+if (queued) loadSave(queued);
+else if (quick) start({ kind: 'region', regionId: quick, seed: Number(params.get('seed')) || 1 }, 'Ironhorse Rail Co.');
+else showMenu(app, start, loadSave);

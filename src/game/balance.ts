@@ -21,6 +21,8 @@ export const CATCHMENT = 7; // station radius, world units
 export const PAX_PER_POP_PER_DAY = 0.0011; // new travellers turning up at the station
 export const FARE_PER_UNIT = 4; // $ per passenger per unit of distance
 export const MAX_WAITING_SHARE = 0.06; // of served population
+export const TOWN_DRIFT_MAX = 0.05; // towns wander at most this far from their base size without industry
+export const GROWTH_PULL = 5; // a town 10% bigger than a year ago draws 50% more travellers
 
 // Trains
 export const DAYS_PER_SECOND = 1; // at 1x speed

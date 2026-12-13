@@ -11,6 +11,12 @@ export interface Town {
   z: number;
   pop: number;
   radius: number;
+  /** Size the town settles around. Industries will raise it; without them it stays put. */
+  base?: number;
+  /** Current wander away from base, as a fraction (a few percent at most). */
+  drift?: number;
+  /** Population at the end of each month, starting with the founding size. */
+  history?: number[];
 }
 
 export interface Tree {

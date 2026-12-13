@@ -24,6 +24,7 @@ export class Hud {
   private tip = el('div', 'tooltip');
   onTool: (t: Tool) => void = () => {};
   onTrains: () => void = () => {};
+  onSaves: () => void = () => {};
   panelPressed = false;
 
   constructor(private game: Game, parent: HTMLElement) {
@@ -38,9 +39,12 @@ export class Hud {
       speed.appendChild(b);
       this.speedBtns.push(b);
     }
+    const saveBtn = el('button', 'btn small', 'Save');
+    saveBtn.title = 'Save or load a game (Ctrl+S)';
+    saveBtn.onclick = () => this.onSaves();
     const menuBtn = el('button', 'btn small', 'Menu');
-    menuBtn.onclick = () => { if (confirm('Leave this game and return to the main menu? Progress is not saved yet.')) location.reload(); };
-    bar.append(title, this.money, this.date, speed, menuBtn);
+    menuBtn.onclick = () => { if (confirm('Leave this game and return to the main menu? Anything since your last save is lost.')) location.reload(); };
+    bar.append(title, this.money, this.date, speed, saveBtn, menuBtn);
 
     const toolbar = el('div', 'toolbar');
     for (const t of TOOLS) {

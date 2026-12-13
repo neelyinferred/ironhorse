@@ -1,3 +1,6 @@
+import { latestSlot, type Slot } from '../game/save';
+import { showSaveDialog } from './saves';
+import { escapeHtml } from './hud';
 import { REGIONS, type MapConfig } from '../world/regions';
 import { generateWorld, type World } from '../world/worldgen';
 import { SEA } from '../world/heightmap';
@@ -33,7 +36,7 @@ function drawPreview(canvas: HTMLCanvasElement, world: World) {
   }
 }
 
-export function showMenu(root: HTMLElement, onStart: (cfg: MapConfig, company: string) => void) {
+export function showMenu(root: HTMLElement, onStart: (cfg: MapConfig, company: string) => void, onLoad?: (slot: Slot) => void) {
   const wrap = el('div', 'menu');
   wrap.innerHTML = `
     <div class="menu-card">
@@ -48,7 +51,11 @@ export function showMenu(root: HTMLElement, onStart: (cfg: MapConfig, company: s
       </div>
       <div class="menu-foot">
         <label>Company <input class="menu-company" maxlength="32" value="Ironhorse Rail Co."></label>
-        <button class="btn primary menu-start">Start game</button>
+        <div class="menu-actions">
+          <button class="btn menu-load">Load game</button>
+          <button class="btn menu-continue" hidden></button>
+          <button class="btn primary menu-start">Start game</button>
+        </div>
       </div>
     </div>`;
   root.appendChild(wrap);
@@ -114,6 +121,17 @@ export function showMenu(root: HTMLElement, onStart: (cfg: MapConfig, company: s
   };
 
   renderList(); renderOpts(); refresh();
+  const latest = latestSlot();
+  const cont = wrap.querySelector<HTMLButtonElement>('.menu-continue')!;
+  const loadBtn = wrap.querySelector<HTMLButtonElement>('.menu-load')!;
+  const load = (slot: Slot) => { wrap.remove(); onLoad?.(slot); };
+  if (latest && onLoad) {
+    cont.hidden = false;
+    cont.innerHTML = `Continue <small>${escapeHtml(latest.company)}, ${escapeHtml(latest.date)}</small>`;
+    cont.onclick = () => load(latest.slot);
+  }
+  loadBtn.hidden = !latest || !onLoad;
+  loadBtn.onclick = () => showSaveDialog(root, { canSave: false, onLoad: load });
   wrap.querySelector<HTMLButtonElement>('.menu-start')!.onclick = () => {
     const name = wrap.querySelector<HTMLInputElement>('.menu-company')!.value.trim() || 'Ironhorse Rail Co.';
     wrap.remove();

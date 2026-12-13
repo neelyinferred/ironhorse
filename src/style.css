@@ -193,3 +193,39 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #1d1a16; fon
 .panel .gauge i { display: block; height: 100%; background: #d9a33a; transition: width 0.3s; }
 .panel .gauge i.full { background: #4f9a4a; }
 .panel p.small { font-size: 11px; }
+
+/* ---------- Save / load ---------- */
+.menu-actions { display: flex; gap: 8px; align-items: center; }
+.menu-continue small { display: block; font-size: 11px; opacity: 0.75; font-weight: normal; }
+.save-overlay { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; background: rgba(20, 16, 10, 0.55); }
+.save-card { position: relative; width: min(560px, 94vw); background: var(--paper); border: 1px solid #cdbb90; border-radius: 8px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5); padding: 18px 22px 16px; font-size: 13px; }
+.save-card h3 { margin: 0 0 6px; font-family: var(--serif); font-size: 20px; }
+.save-card .x { position: absolute; top: 10px; right: 12px; border: 0; background: none; font-size: 22px; cursor: pointer; color: #7a6a50; }
+.save-card .muted { color: #7a6a50; }
+.save-slots { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 8px; }
+.save-slots li { display: grid; grid-template-columns: 76px 1fr auto; gap: 10px; align-items: center; padding: 8px 10px;
+  background: #fffaf0; border: 1px solid #ddd0b0; border-radius: 5px; }
+.save-slots .slot-name { font-weight: 700; color: var(--green); }
+.save-slots .slot-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.save-slots .slot-info small { font-size: 11.5px; }
+.save-slots .slot-btns { display: flex; gap: 6px; }
+.save-note { margin: 10px 0 0; font-weight: 600; color: var(--green); }
+
+/* ---------- Town population chart ---------- */
+.panel .pop-head { display: flex; align-items: baseline; gap: 8px; margin: 2px 0 4px; font-size: 12px; color: #6b5a40; }
+.panel .pop-head b { font-size: 18px; color: var(--ink); font-family: var(--serif); }
+.panel .pop-head .trend { font-weight: 700; color: #6b5a40; }
+.panel .pop-head .trend.up { color: var(--green); }
+.panel .pop-head .trend.down { color: var(--red); }
+.panel svg.popchart { display: block; width: 100%; height: auto; margin: 0 0 2px; overflow: visible; }
+.popchart .grid { stroke: #e0d4b6; stroke-width: 1; }
+.popchart .base { stroke: #857046; stroke-width: 1.25; stroke-dasharray: 4 3; }
+.popchart .axis { font: 10px var(--sans); fill: #66563d; }
+.popchart .line { fill: none; stroke: #2f6b3f; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.popchart .dot { fill: #2f6b3f; stroke: var(--paper); stroke-width: 2; }
+.popchart .cross { stroke: #7a6a50; stroke-width: 1; }
+.popchart .tip rect { fill: #2b2116; opacity: 0.92; }
+.popchart .tip text { font: 10px var(--sans); fill: #f6edd6; }
+.popchart .hit { fill: transparent; cursor: crosshair; }
+.panel dd.bound { text-align: right; line-height: 1.45; }
