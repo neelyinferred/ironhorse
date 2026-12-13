@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { World, Town } from '../world/worldgen';
 import { townRadius } from '../world/worldgen';
 import { TrackNet, legSlope, legSpeedCap, bridgeLength, LANE, type Endpoint, type Leg, type Plan, type TEdge } from './track';
-import { BlockSystem, type Run } from './blocks';
+import { BlockSystem, throatKey, type Run } from './blocks';
 import * as B from './balance';
 import { clamp, fmtMoney } from '../core/util';
 
@@ -16,6 +16,8 @@ export interface Station {
   dir: THREE.Vector2; // track direction at the platform
   towns: number[];
   waiting: number;
+  /** Platform tracks at a double-track station: its two running tracks plus any added beside them. */
+  tracks?: number;
 }
 
 /** Another station close enough along the line that the two passing loops join up. */
@@ -33,6 +35,34 @@ export const LOOP_MERGE = 2 * (B.SIDING_LEN + 2.7);
 export interface Rider { to: number; n: number; ride: number }
 
 export type TrainState = 'loading' | 'running' | 'blocked';
+
+/**
+ * A double-track station along a trip. The train needs a platform track there and the crossovers
+ * (throats) it runs through, before its nose reaches `s`.
+ */
+export interface Gate {
+  kind: 'dep' | 'pass' | 'arr';
+  station: number;
+  s: number; // claim it before the nose gets here
+  release: number; // let go once the tail is past here (Infinity: on arrival)
+  at: number; // where the station itself is along the leg
+  throatIn: string | null; // the throat the train enters by (null: none, e.g. from single track)
+  throatOut: string | null; // the throat it leaves by
+}
+export type ThroatMode = 'in' | 'out' | 'both';
+/** What a stopped train is waiting for. */
+export type WaitWhy = 'single' | 'lane' | 'platform' | 'crossover';
+type Blocked = { stopAt: number; node: number | null; throat: string | null; why: WaitWhy; station: number | null; by: number[] }; // which tracks of a throat: both = crossing over
+export interface GateHold {
+  kind: Gate['kind'];
+  station: number;
+  slot: number;
+  at: number; // where the station is along the leg
+  plat: number; // its platform length
+  off: { x: number; z: number } | null; // sideways shift of the platform track
+  release: number;
+  throats: { key: string; mode: ThroatMode }[];
+}
 
 export interface Train {
   id: number;
@@ -79,9 +109,19 @@ export interface Train {
   runs: Run[]; // single-track runs on the current leg
   runIdx: number; // next run to reserve
   held: { block: number; sEnd: number }[];
+  gates: Gate[]; // double-track stations on the current leg
+  gateIdx: number; // next gate to claim
+  holds: GateHold[]; // platform tracks and crossovers claimed
+  waitThroat?: string | null; // stopped at the home signal of this throat
+  blockedBy?: number[]; // trains holding what it is waiting for
+  /** Stuck for good: part of (or waiting on) a ring of trains each waiting for the next. All trains in that tangle. */
+  deadlock?: number[] | null;
   stopAt: number | null; // where to stop for a red signal
   waitSince: number | null;
   warned: boolean;
+  // --- where the train crosses to its platform track: the platform length of the stations at each end of the leg
+  xoStart?: number;
+  xoEnd?: number;
   // --- passing sidings at stations: sideways offset at the start/end of the leg
   slotAt: number; // 0 = main line, 1+ = passing siding (while standing at a station)
   endSlot: number | null;
@@ -127,6 +167,8 @@ export class Game {
   lastMonth = { income: 0, upkeep: 0, build: 0 };
   /** Neighbouring stations whose passing loops join up, per station. */
   loopPartners = new Map<number, LoopPartner[]>();
+  /** Platform length per station: long enough for the longest train that stops there. */
+  platform = new Map<number, number>();
   /** Id counters (public so a save can restore them). */
   nextId = 1;
   trainNo = 1;
@@ -134,13 +176,15 @@ export class Game {
 
   constructor(public world: World, public company: string) {
     this.net = new TrackNet(world.hm);
-    this.blocks = new BlockSystem(this.net, (nid) => this.net.nodes.get(nid)?.stationId);
+    this.blocks = new BlockSystem(this.net, (nid) => this.net.nodes.get(nid)?.stationId, (sid) => this.platformLen(sid) + B.XO_END);
+    this.blocks.homeGreen = (sig) => this.throatClear(sig.throat ?? '');
     for (const t of world.towns) { t.base = t.pop; t.drift = 0; t.history = [t.pop]; }
   }
 
   /** Recompute blocks after any track or station change, keeping reservations of trains on the move. */
   /** After restoring a save: rebuild signals and reservations, then tell the view about everything. */
   restored() {
+    this.platform = this.platformsNow();
     this.netChanged();
     for (const e of this.net.edges.values()) this.emit({ type: 'edgeAdded', edge: e, restored: true });
     for (const s of this.stations.values()) this.emit({ type: 'stationAdded', station: s, instant: true });
@@ -184,9 +228,10 @@ export class Game {
     for (const st of this.stations.values()) {
       const node = this.net.nodes.get(st.nodeId);
       const list: LoopPartner[] = [];
-      for (const eid of node?.edges.slice(0, 2) ?? []) {
+      for (const eid of this.stationDouble(st) ? [] : node?.edges.slice(0, 2) ?? []) {
         const r = this.walkToStation(st.nodeId, eid, LOOP_MERGE);
-        if (r && r.station !== st.id) list.push({ other: r.station, dist: r.dist, firstEdge: eid, leave: this.net.leavingDir(st.nodeId, this.net.edges.get(eid)!), arrive: r.arrive });
+        const other = r && this.stations.get(r.station);
+        if (r && other && r.station !== st.id && !this.stationDouble(other)) list.push({ other: r.station, dist: r.dist, firstEdge: eid, leave: this.net.leavingDir(st.nodeId, this.net.edges.get(eid)!), arrive: r.arrive });
       }
       this.loopPartners.set(st.id, list);
     }
@@ -212,18 +257,31 @@ export class Game {
 
   private netChanged() {
     this.blocks.recompute();
-    for (const st of this.updateLoops()) {
-      // Trains standing at (or heading into) a turned station move with its loop.
-      for (const t of this.trains.values()) {
-        if (t.at.station === st.id && t.startOff) t.startOff = this.slotOffset(st.id, t.slotAt);
-        if (t.state === 'running' && t.target === st.id && t.endSlot !== null) t.endOff = this.slotOffset(st.id, t.endSlot);
-      }
-      this.emit({ type: 'stationTurned', station: st });
+    for (const st of this.updateLoops()) this.emit({ type: 'stationTurned', station: st });
+    // Standing places move when a station turns round or its track is doubled.
+    for (const t of this.trains.values()) {
+      if (t.at.station !== null) { t.startOff = this.slotOffset(t.at.station, t.slotAt); t.xoStart = this.platformLen(t.at.station); }
+      const to = t.state === 'running' ? t.target : null;
+      if (to !== null) t.xoEnd = this.platformLen(to);
+      const end = t.state === 'running' ? t.target : t.at.station; // standing trains sit at the end of the leg they came in on
+      if (end !== null && t.endSlot !== null) t.endOff = this.slotOffset(end, t.endSlot);
     }
     for (const t of this.trains.values()) {
       t.held = [];
+      const old = t.holds ?? [];
+      t.gates = []; t.gateIdx = 0; t.holds = [];
       if (t.state !== 'running' || !t.leg) { t.runs = []; t.runIdx = 0; continue; }
       const L = this.trainLen(t);
+      // Platform tracks and crossovers it had claimed (or is already on) stay claimed.
+      t.gates = this.gatesFor(t, t.leg);
+      for (const g of t.gates) {
+        const had = old.find((h) => h.kind === g.kind && h.station === g.station);
+        if (g.s > t.d + 0.01 && !had) break;
+        t.gateIdx++;
+        if (g.release !== Infinity && t.d - L > g.release) continue;
+        const h = this.gateClaim(t, g, true, had?.slot);
+        if (h) this.commitHold(t, h);
+      }
       t.runs = this.blocks.runs(t.leg);
       t.runIdx = t.runs.findIndex((r) => r.sStart > t.d + 0.01);
       if (t.runIdx < 0) t.runIdx = t.runs.length;
@@ -339,6 +397,78 @@ export class Game {
     return true;
   }
 
+  stationTracks(st: Station) { return st.tracks ?? 2; }
+
+  /**
+   * Platform tracks in order of preference for a train whose own (keep-right) track is `own`:
+   * its own, then extra tracks on that side (no crossing), then across the other running track.
+   * Extra tracks lie beyond track 1.
+   */
+  private slotChoices(st: Station, own: number): number[] {
+    const extra = [...Array(Math.max(0, this.stationTracks(st) - 2)).keys()].map((k) => k + 2);
+    return own === 1 ? [1, ...extra, 0] : [0, 1, ...extra];
+  }
+
+  platformTrackCost(st: Station) { return B.PLATFORM_TRACK_COST; }
+
+  /** Lay another platform track beside a double-track station, so more trains can stand there. */
+  addPlatformTrack(id: number): boolean {
+    const st = this.stations.get(id);
+    if (!st) return false;
+    if (!this.stationDouble(st)) { this.message('Double the track at this station first: it then has two platforms, and room for more', 'bad'); return false; }
+    if (this.stationTracks(st) >= B.MAX_PLATFORM_TRACKS) { this.message(`${st.name} already has ${B.MAX_PLATFORM_TRACKS} platform tracks`, 'bad'); return false; }
+    const cost = this.platformTrackCost(st);
+    if (cost > this.money) { this.message(`Not enough money (${fmtMoney(cost)} needed)`, 'bad'); return false; }
+    st.tracks = this.stationTracks(st) + 1;
+    this.spend(cost);
+    this.netChanged();
+    this.message(`${st.name} now has ${st.tracks} platform tracks`, 'good');
+    return true;
+  }
+
+  /** Why a crossover can't go here, or null if it can. */
+  crossoverProblem(x: number, z: number, edge: TEdge | null): string | null {
+    if (!edge?.double) return 'Crossovers go on double track';
+    for (const st of this.stations.values()) {
+      if (Math.hypot(st.x - x, st.z - z) < this.platformLen(st.id) + B.XO_END + 1.5) return 'Too close to a station (it has its own crossovers)';
+    }
+    for (const n of this.net.nodes.values()) {
+      if (n.crossover && Math.hypot(n.x - x, n.z - z) < 3) return 'Too close to another crossover';
+      if (n.edges.length > 2 && Math.hypot(n.x - x, n.z - z) < 1.5) return 'Too close to a junction';
+    }
+    return null;
+  }
+
+  /**
+   * A crossover between the two tracks of double track. It splits the line into sections with a
+   * signal each way, so trains can follow each other more closely.
+   */
+  buildCrossover(ep: Endpoint): boolean {
+    if (ep.kind !== 'edge') { this.message('Crossovers go on double track', 'bad'); return false; }
+    const e = this.net.edges.get(ep.edgeId);
+    const p = e?.pts[ep.index];
+    const why = p ? this.crossoverProblem(p.x, p.z, e!) : 'Crossovers go on double track';
+    if (why) { this.message(why, 'bad'); return false; }
+    if (this.money < B.CROSSOVER_COST) { this.message(`Not enough money (${fmtMoney(B.CROSSOVER_COST)} needed)`, 'bad'); return false; }
+    const { node, e1, e2, removed } = this.net.splitEdge(ep.edgeId, ep.index);
+    this.emit({ type: 'edgeRemoved', id: removed.id });
+    this.emit({ type: 'edgeAdded', edge: e1 });
+    this.emit({ type: 'edgeAdded', edge: e2 });
+    node.crossover = true;
+    this.spend(B.CROSSOVER_COST);
+    this.netChanged();
+    return true;
+  }
+
+  removeCrossover(nodeId: number): boolean {
+    const n = this.net.nodes.get(nodeId);
+    if (!n?.crossover) return false;
+    delete n.crossover;
+    this.money += B.CROSSOVER_COST * B.REFUND;
+    this.netChanged();
+    return true;
+  }
+
   // ------------------------------------------------------------- stations
 
   servedTowns(x: number, z: number): Town[] {
@@ -350,7 +480,7 @@ export class Game {
     if (this.money < B.STATION_COST) { this.message(`Not enough money (${fmtMoney(B.STATION_COST)} needed)`, 'bad'); return null; }
     const xz = this.net.endpointXZ(ep);
     for (const s of this.stations.values()) {
-      if (Math.hypot(s.x - xz.x, s.z - xz.y) < 3) { this.message('Too close to another station', 'bad'); return null; }
+      if (Math.hypot(s.x - xz.x, s.z - xz.y) < B.MIN_STATION_GAP) { this.message(`Too close to ${s.name}: stations need ${B.MIN_STATION_GAP} mi between them`, 'bad'); return null; }
     }
     let nodeId: number;
     if (ep.kind === 'node') {
@@ -508,21 +638,28 @@ export class Game {
     if (consist.length < 1 || consist.length > eng.maxCars) { this.message(`The ${eng.name} can pull 1 to ${eng.maxCars} cars`, 'bad'); return null; }
     const price = this.consistCost(engineId, consist);
     if (this.money < price) { this.message(`Not enough money (${fmtMoney(price)} needed)`, 'bad'); return null; }
+    // A double-track station has two platforms: start at the first stop with one free.
+    const first = stops.findIndex((id) => {
+      const st = this.stations.get(id);
+      return !st || !this.stationDouble(st) || this.slotsUsed(id, -1).size < this.stationTracks(st);
+    });
+    if (first < 0) { this.message('Every station on this route is full. Wait for a platform to free up', 'bad'); return null; }
     const t: Train = {
-      id: this.nextId++, name: `Engine No. ${this.trainNo++}`, stops: stops.slice(), waitFull, at: this.atStation(stops[0]), target: null, next: 1, targetIdx: 0, leg: null,
+      id: this.nextId++, name: `Engine No. ${this.trainNo++}`, stops: stops.slice(), waitFull, at: this.atStation(stops[first]), target: null, next: (first + 1) % stops.length, targetIdx: first, leg: null,
       d: 0, v: 0, state: 'loading', status: 'Boarding', timer: 0, pax: 0, riders: [], alighting: 0, unloading: false, dwell: 0, fullWarned: false,
       capacity: 0, cars: 0, engine: engineId, consist: [], pending: null, earnings: 0, lastTrip: 0,
       livery: LIVERIES[(this.trainNo - 2) % LIVERIES.length],
-      runs: [], runIdx: 0, held: [], stopAt: null, waitSince: null, warned: false,
+      runs: [], runIdx: 0, held: [], gates: [], gateIdx: 0, holds: [], stopAt: null, waitSince: null, warned: false,
       slotAt: 0, endSlot: null, startOff: null, endOff: null, waitOff: null, waitAt: 0, waitBlend: 0,
     };
     this.applyConsist(t, engineId, consist);
-    t.slotAt = this.freeSlot(stops[0], t.id);
-    t.startOff = this.slotOffset(stops[0], t.slotAt);
+    t.slotAt = this.freeSlot(stops[first], t.id);
+    t.startOff = this.slotOffset(stops[first], t.slotAt);
     this.planLeg(t);
     this.trains.set(t.id, t);
     this.spend(price);
     this.emit({ type: 'trainAdded', train: t });
+    this.checkPlatforms();
     return t;
   }
 
@@ -620,34 +757,256 @@ export class Game {
   // ------------------------------------------------------- station slots
 
   /** How far a station's passing siding sits from the main line. */
-  sidingOffset(st: Station): number {
+  /** Distance from the main line to a single-track station's passing loop. */
+  sidingOffset(_st: Station): number { return 0.65; }
+
+  /**
+   * A station on double track (on either side) uses the two running tracks as its two standing
+   * places instead of having a passing loop of its own.
+   */
+  stationDouble(st: Station): boolean {
     const node = this.net.nodes.get(st.nodeId);
-    const dbl = node?.edges.some((id) => this.net.edges.get(id)?.double);
-    return 0.65 + (dbl ? LANE : 0);
+    return !!node?.edges.some((id) => this.net.edges.get(id)?.double);
   }
 
-  /** Lowest free standing place at a station (0 = main line, 1+ = siding). */
-  private freeSlot(stationId: number, self: number): number {
-    const used = new Set<number>();
+  /**
+   * A free standing place at a station (single track: 0 = main line, 1+ = loop; double track:
+   * 0 = the track by the platform, 1 = the far track). `prefer` is the sideways shift the train
+   * would naturally arrive at, so on double track it takes the track it is already on if free.
+   */
+  /** Standing places at a station that other trains are on, coming to, or passing through, and by whom. */
+  private slotUsers(stationId: number, self: number): Map<number, number[]> {
+    const used = new Map<number, number[]>();
+    const add = (slot: number, id: number) => used.set(slot, [...(used.get(slot) ?? []), id]);
     for (const o of this.trains.values()) {
       if (o.id === self) continue;
-      if (o.state !== 'running' && o.at.station === stationId) used.add(o.slotAt);
-      if (o.state === 'running' && o.target === stationId && o.endSlot !== null) used.add(o.endSlot);
+      if (o.state !== 'running' && o.at.station === stationId) add(o.slotAt, o.id);
+      if (o.state === 'running' && o.target === stationId && o.endSlot !== null) add(o.endSlot, o.id);
+      for (const h of o.holds ?? []) if (h.station === stationId && h.kind === 'pass') add(h.slot, o.id);
+    }
+    return used;
+  }
+
+  private slotsUsed(stationId: number, self: number): Set<number> {
+    return new Set(this.slotUsers(stationId, self).keys());
+  }
+
+  private freeSlot(stationId: number, self: number, prefer?: { x: number; z: number }): number {
+    const used = this.slotsUsed(stationId, self);
+    const st = this.stations.get(stationId);
+    if (prefer && st && this.stationDouble(st)) {
+      const score = (k: number) => { const o = this.slotOffset(stationId, k); return o ? o.x * prefer.x + o.z * prefer.z : 0; };
+      const pick = [...Array(this.stationTracks(st)).keys()].filter((k) => !used.has(k)).sort((a, b) => score(b) - score(a))[0];
+      if (pick !== undefined) return pick;
     }
     let k = 0;
     while (used.has(k)) k++;
     return k;
   }
 
-  /** World-space sideways shift for a standing place: sidings lie on the far side from the depot. */
+  /** World-space sideways shift for a standing place. Loops lie on the far side from the depot. */
   private slotOffset(stationId: number, slot: number): { x: number; z: number } | null {
     const st = this.stations.get(stationId);
-    if (!st || slot === 0) return null;
+    if (!st) return null;
+    const sx = st.dir.y, sz = -st.dir.x; // away from the depot
+    if (this.stationDouble(st)) {
+      const o = slot === 0 ? -LANE : LANE + (slot - 1) * 2 * LANE; // extra tracks on the far side, evenly spaced
+      return { x: sx * o, z: sz * o };
+    }
+    if (slot === 0) return null;
     const off = this.sidingOffset(st) + (slot - 1) * 0.5;
-    return { x: st.dir.y * off, z: -st.dir.x * off };
+    return { x: sx * off, z: sz * off };
   }
 
   // ---------------------------------------------------------- signalling
+
+  platformLen(stationId: number) { return this.platform.get(stationId) ?? B.PLATFORM_MIN; }
+
+  /** Platforms grow to fit the longest train calling at them; rebuild signals and track if any changed. */
+  private platformsNow() {
+    const m = new Map<number, number>();
+    for (const t of this.trains.values()) {
+      const L = Math.round(this.trainLen(t) * 100) / 100;
+      for (const id of t.stops) if (L > B.PLATFORM_MIN) m.set(id, Math.max(m.get(id) ?? 0, L));
+    }
+    return m;
+  }
+
+  private checkPlatforms() {
+    const m = this.platformsNow();
+    if (m.size === this.platform.size && [...m].every(([k, v]) => this.platform.get(k) === v)) return;
+    this.platform = m;
+    this.netChanged();
+  }
+
+  /** Sideways shift onto the right-hand track at distance s along a leg (keep right). */
+  private keepRight(leg: Leg, s: number): { x: number; z: number } {
+    const i = Math.max(0, Math.min(leg.pts.length - 2, leg.cum.findIndex((c) => c >= s) - 1));
+    const a = leg.pts[i], b = leg.pts[i + 1];
+    const dx = b.x - a.x, dz = b.z - a.z, l = Math.hypot(dx, dz) || 1;
+    return { x: (-dz / l) * LANE, z: (dx / l) * LANE };
+  }
+
+  /** Double-track stations the leg departs from, runs through and arrives at. */
+  private gatesFor(t: Train, leg: Leg): Gate[] {
+    const segs = this.blocks.segments(leg);
+    if (!segs.length) return [];
+    const W = (id: number) => this.platformLen(id) + B.XO_END;
+    const dblAt = (nodeId: number) => {
+      const sid = this.net.nodes.get(nodeId)?.stationId;
+      const st = sid !== undefined ? this.stations.get(sid) : undefined;
+      return st && this.stationDouble(st) ? st : undefined;
+    };
+    const throat = (node: number, block: number) => (this.blocks.blocks.get(block)?.double ? throatKey(node, block) : null);
+    const gates: Gate[] = [];
+    const s0 = dblAt(segs[0].entry);
+    if (s0) gates.push({ kind: 'dep', station: s0.id, s: -1, release: W(s0.id), at: 0, throatIn: null, throatOut: throat(segs[0].entry, segs[0].block) });
+    for (let i = 1; i < segs.length; i++) {
+      const st = dblAt(segs[i].entry);
+      if (!st) continue;
+      const at = segs[i].sStart;
+      gates.push({ kind: 'pass', station: st.id, s: at - W(st.id) - 0.3, release: at + W(st.id), at, throatIn: throat(st.nodeId, segs[i - 1].block), throatOut: throat(st.nodeId, segs[i].block) });
+    }
+    const to = t.target !== null ? this.stations.get(t.target) : undefined;
+    if (to && this.stationDouble(to)) {
+      const last = segs[segs.length - 1];
+      gates.push({ kind: 'arr', station: to.id, s: leg.len - W(to.id) - 0.3, release: Infinity, at: leg.len, throatIn: throat(to.nodeId, last.block), throatOut: null });
+    }
+    return gates.sort((a, b) => a.s - b.s);
+  }
+
+  /** Can this train use a throat this way? Crossing over needs both tracks; else one per direction. */
+  private throatFree(key: string, mode: ThroatMode, self: number): boolean {
+    for (const o of this.trains.values()) {
+      if (o.id === self) continue;
+      for (const h of o.holds ?? []) for (const th of h.throats) {
+        if (th.key === key && (mode === 'both' || th.mode === 'both' || th.mode === mode)) return false;
+      }
+    }
+    return true;
+  }
+
+  /** Home signal: clear unless a train is waiting at it, running in by it, or crossing over. */
+  private throatClear(key: string): boolean {
+    for (const o of this.trains.values()) {
+      if (o.waitThroat === key) return false;
+      for (const h of o.holds ?? []) for (const th of h.throats) if (th.key === key && th.mode !== 'out') return false;
+    }
+    return true;
+  }
+
+  /**
+   * What a train needs at a gate: a platform track (the one it is on when departing, its own
+   * track when running through, any free one when stopping) and the throats it crosses. Null if
+   * any of it is taken. `force` claims without checking (rebuilding after a track change).
+   */
+  /** Why the last gate claim failed, and which trains were in the way. */
+  private gateWhy: WaitWhy = 'platform';
+  private gateBy: number[] = [];
+
+  private gateClaim(t: Train, g: Gate, force = false, slotHint?: number): GateHold | null {
+    this.gateWhy = 'platform'; this.gateBy = [];
+    const leg = t.leg!;
+    const st = this.stations.get(g.station);
+    if (!st) return null;
+    const same = (slot: number, v: { x: number; z: number }) => {
+      const o = this.slotOffset(g.station, slot);
+      return !!o && o.x * v.x + o.z * v.z > 0;
+    };
+    const users = this.slotUsers(g.station, t.id);
+    const used = new Set(users.keys());
+    const takenBy = () => { this.gateBy = [...new Set([...users.values()].flat())]; return null; };
+    let slot: number;
+    if (g.kind === 'dep') slot = t.slotAt;
+    else if (slotHint !== undefined) slot = slotHint;
+    else if (g.kind === 'pass') {
+      // Running through: on our own track, or if a train stands there, across to the other one and back.
+      const own = same(0, this.keepRight(leg, g.at)) ? 0 : 1;
+      const pick = this.slotChoices(st, own).find((k) => !used.has(k));
+      if (pick === undefined) { if (!force) return takenBy(); slot = own; } else slot = pick;
+    } else {
+      // Stopping: our own track if free, else another one (crossing over to it if it is across the other track).
+      const own = same(0, this.keepRight(leg, leg.len)) ? 0 : 1;
+      const pick = this.slotChoices(st, own).find((k) => !used.has(k));
+      if (pick === undefined) { if (!force) return takenBy(); slot = t.endSlot ?? own; } else slot = pick;
+    }
+    // Off our own track at either end means crossing over there, which needs both tracks.
+    const throats: GateHold['throats'] = [];
+    const inRight = same(slot, this.keepRight(leg, g.kind === 'arr' ? leg.len : g.at));
+    const outRight = same(slot, this.keepRight(leg, g.kind === 'dep' ? 0 : g.at));
+    if (g.throatIn) throats.push({ key: g.throatIn, mode: inRight ? 'in' : 'both' });
+    if (g.throatOut) throats.push({ key: g.throatOut, mode: outRight ? 'out' : 'both' });
+    if (!force && !throats.every((th) => this.throatFree(th.key, th.mode, t.id))) {
+      this.gateWhy = 'crossover';
+      this.gateBy = [...this.trains.values()].filter((o) => o.id !== t.id && (o.holds ?? []).some((h) => h.throats.some((x) => throats.some((th) => x.key === th.key && (th.mode === 'both' || x.mode === 'both' || x.mode === th.mode))))).map((o) => o.id);
+      return null;
+    }
+    return { kind: g.kind, station: g.station, slot, release: g.release, throats, at: g.at, plat: this.platformLen(g.station), off: this.slotOffset(g.station, slot) };
+  }
+
+  private commitHold(t: Train, h: GateHold) {
+    t.holds.push(h);
+    if (h.kind === 'arr') { t.endSlot = h.slot; t.endOff = this.slotOffset(h.station, h.slot); }
+  }
+
+  /**
+   * The next thing to claim along the leg from run ri / gate gi: a run (with the stations at the
+   * end of single track, so a train never runs onto single track towards a station with no room
+   * for it) or a station gate.
+   */
+  private nextClaim(t: Train, ri: number, gi: number) {
+    const r = t.runs[ri], g = t.gates[gi];
+    if (r && (!g || r.sStart <= g.s)) {
+      const gates: Gate[] = [];
+      if (!r.lane) for (let k = gi; k < t.gates.length && t.gates[k].s < r.sEnd; k++) gates.push(t.gates[k]);
+      return { s: r.sStart, run: r as Run | null, gates, ri: ri + 1, gi: gi + gates.length };
+    }
+    if (!g) return null;
+    return { s: g.s, run: null as Run | null, gates: [g], ri, gi: gi + 1 };
+  }
+
+  /**
+   * Claim single track, directions of double track and double-track stations ahead, in order,
+   * up to `look` beyond `d`. A train must not stop with its tail in a station's crossovers (it
+   * would block trains crossing there), so anything it would have to stop for before it is clear
+   * of them is claimed in the same go. Returns where to stop if something is taken.
+   */
+  private claimAhead(t: Train, d: number, look: number): Blocked | null {
+    const L = this.trainLen(t);
+    for (;;) {
+      const first = this.nextClaim(t, t.runIdx, t.gateIdx);
+      if (!first || first.s - d > look) return null;
+      const runs: Run[] = [], holds: GateHold[] = [];
+      let reach = -Infinity, ri = t.runIdx, gi = t.gateIdx, ok = true;
+      let why: WaitWhy = 'single', at: number | null = null, by: number[] = [];
+      for (let c: typeof first | null = first; c; ) {
+        if (c.run && !this.blocks.canReserve(t.id, c.run)) {
+          ok = false; why = c.run.lane ? 'lane' : 'single'; by = this.blocks.blockers(t.id, c.run);
+          const sid = this.net.nodes.get(c.run.blocks[0].entry)?.stationId;
+          at = sid ?? null;
+          break;
+        }
+        for (const g of c.gates) {
+          const h = this.gateClaim(t, g);
+          if (!h) { ok = false; why = this.gateWhy; at = g.station; by = this.gateBy; break; }
+          holds.push(h);
+          if (h.release !== Infinity && h.throats.length) reach = Math.max(reach, h.release);
+        }
+        if (!ok) break;
+        if (c.run) runs.push(c.run);
+        ri = c.ri; gi = c.gi;
+        c = this.nextClaim(t, ri, gi);
+        if (c && c.s - 0.1 - L > reach) c = null;
+      }
+      if (!ok) {
+        const g0 = first.run ? null : first.gates[0];
+        return { stopAt: Math.max(d, first.s - 0.1), node: first.run ? first.run.blocks[0].entry : null, throat: g0 ? g0.throatIn ?? `st${g0.station}` : null, why, station: at, by };
+      }
+      for (const r of runs) this.tryRun(t, r);
+      for (const h of holds) this.commitHold(t, h);
+      t.runIdx = ri; t.gateIdx = gi;
+    }
+  }
 
   private tryRun(t: Train, run: Run): boolean {
     if (!this.blocks.canReserve(t.id, run)) return false;
@@ -658,12 +1017,23 @@ export class Game {
     return true;
   }
 
-  private waiting(t: Train, near: string) {
+  private waiting(t: Train, near: string, why: WaitWhy = 'single', stationId: number | null = null) {
     if (t.waitSince === null) t.waitSince = this.day;
-    t.status = `Waiting at red signal${near ? ' at ' + near : ''}`;
+    const sname = stationId !== null ? this.stations.get(stationId)?.name ?? near : near;
+    const at = near ? ' at ' + near : '';
+    t.status = why === 'platform' ? `Waiting for a free platform at ${sname}`
+      : why === 'crossover' ? `Waiting for the crossover at ${sname}`
+      : why === 'lane' ? `Waiting at signal${at}: train ahead`
+      : `Waiting at red signal${at}`;
     if (!t.warned && this.day - t.waitSince > 30) {
       t.warned = true;
-      this.message(`${t.name} has waited a month at a red signal${near ? ' at ' + near : ''}. Consider double track or a station where trains can pass.`, 'bad');
+      this.message(
+        why === 'platform' || why === 'crossover'
+          ? `${t.name} has waited a month to get into ${sname}. Its platforms stay busy: another platform track there, or fewer trains, will keep things moving.`
+          : why === 'lane'
+            ? `${t.name} has been stuck behind another train for a month${at}. Check the trains ahead of it.`
+            : `${t.name} has waited a month at a red signal${at}. Consider double track or a station where trains can pass.`,
+        'bad');
     }
   }
 
@@ -677,30 +1047,36 @@ export class Game {
       return;
     }
     const leg = this.net.buildLeg(route);
-    const runs = this.blocks.runs(leg);
-    let runIdx = 0;
-    if (runs.length && runs[0].sStart < 0.05) {
-      // Single track right out of the station: wait here until it is ours.
-      if (!this.tryRun(t, runs[0])) {
-        t.timer = 0.2;
-        const here = t.at.station !== null ? this.stations.get(t.at.station)?.name ?? '' : '';
-        this.waiting(t, here);
-        return;
-      }
-      runIdx = 1;
+    const prevLeg = t.leg, prevTarget = t.target;
+    const prevEnd = [t.endSlot, t.endOff] as const;
+    t.leg = leg; t.target = to.id; t.endSlot = null; t.endOff = null;
+    t.runs = this.blocks.runs(leg); t.runIdx = 0;
+    t.gates = this.gatesFor(t, leg); t.gateIdx = 0; t.holds = []; t.held = [];
+    // Whatever the train needs to pull out (track out of the station, the crossovers, a free
+    // platform at a station just ahead) must be ours before it moves; else wait here.
+    const stuck = this.claimAhead(t, 0, 0.2);
+    t.blockedBy = stuck?.by;
+    if (stuck) {
+      this.blocks.releaseAll(t.id);
+      t.held = []; t.holds = []; t.runs = []; t.gates = [];
+      t.leg = prevLeg; t.target = prevTarget; [t.endSlot, t.endOff] = prevEnd;
+      t.timer = 0.2;
+      const here = t.at.station !== null ? this.stations.get(t.at.station)?.name ?? '' : '';
+      this.waiting(t, here, stuck.why, stuck.station);
+      return;
     }
     const from = t.at.station !== null ? this.stations.get(t.at.station) : undefined;
-    t.leg = leg; t.runs = runs; t.runIdx = runIdx;
     t.d = Math.min(this.trainLen(t), leg.len * 0.4);
     // Never start beyond the next place where we might have to wait.
-    const nextRun = runs[runIdx];
-    if (nextRun && nextRun.sStart > 0.2) t.d = Math.min(t.d, nextRun.sStart - 0.1);
+    const next = Math.min(t.runs[t.runIdx]?.sStart ?? Infinity, t.gates[t.gateIdx]?.s ?? Infinity);
+    if (next > 0.2 && next < Infinity) t.d = Math.min(t.d, next - 0.1);
     t.waitOff = null;
     t.startOff = this.slotOffset(t.at.station ?? -1, t.slotAt);
-    t.endOff = null; t.endSlot = null; t.stopAt = null; t.waitSince = null; t.warned = false;
+    t.stopAt = null; t.waitSince = null; t.warned = false;
     t.unloading = false; t.alighting = 0; t.dwell = 0;
-    t.target = to.id;
     t.targetIdx = t.next;
+    t.xoStart = from ? this.platformLen(from.id) : undefined;
+    t.xoEnd = this.platformLen(to.id);
     t.mergedLeg = from ? this.loopsMerged(from.id, to.id, leg.len) : false;
     t.v = 0; t.state = 'running'; t.status = `To ${to.name}`;
   }
@@ -709,6 +1085,7 @@ export class Game {
     // A train pulls clear into the station, freeing the track behind it.
     this.blocks.releaseAll(t.id);
     t.held = []; t.runs = []; t.runIdx = 0; t.stopAt = null; t.waitSince = null; t.waitOff = null;
+    t.gates = []; t.gateIdx = 0; t.holds = []; t.waitThroat = null; t.blockedBy = undefined;
     t.slotAt = t.endSlot ?? 0;
     const at = t.target !== null ? this.stations.get(t.target) : undefined;
     const fromX = t.at.x, fromZ = t.at.z;
@@ -856,22 +1233,29 @@ export class Game {
       return false;
     });
 
-    // Reserve single track ahead in time to stop if it is taken.
+    // Let go of platform tracks and crossovers the whole train has passed.
+    t.holds = t.holds.filter((h) => h.release === Infinity || t.d - L <= h.release);
+
+    // Claim track ahead in time to stop if it is taken.
     t.stopAt = null;
     const look = (t.v * t.v) / (2 * B.DECEL) + 1.2;
+    const block = this.claimAhead(t, t.d, look);
+    t.blockedBy = block?.by;
     let waitNode: number | null = null;
-    while (t.runIdx < t.runs.length) {
-      const r = t.runs[t.runIdx];
-      if (r.sStart - t.d > look) break;
-      if (this.tryRun(t, r)) { t.runIdx++; continue; }
-      t.stopAt = Math.max(t.d, r.sStart - 0.1);
-      waitNode = r.blocks[0].entry;
-      break;
+    t.waitThroat = null;
+    const why = block?.why ?? 'single', whyAt = block?.station ?? null;
+    if (block) {
+      t.stopAt = block.stopAt;
+      waitNode = block.node;
+      if (block.throat !== null) t.waitThroat = block.throat;
     }
 
-    // Pick a standing place at the destination before pulling in.
-    if (t.endSlot === null && t.target !== null && leg.len - t.d < L + 3) {
-      t.endSlot = this.freeSlot(t.target, t.id);
+    // Pick a standing place at the destination before pulling in (double-track stations: at the gate).
+    if (t.endSlot === null && t.target !== null && leg.len - t.d < L + 3 && !t.gates.some((g) => g.kind === 'arr')) {
+      // On double track, keep to the track the train is running on if that place is free.
+      const a = leg.pts[Math.max(0, leg.pts.length - 3)], b = leg.pts[leg.pts.length - 1];
+      const dx = b.x - a.x, dz = b.z - a.z, l = Math.hypot(dx, dz) || 1;
+      t.endSlot = this.freeSlot(t.target, t.id, { x: (-dz / l) * LANE, z: (dx / l) * LANE });
       t.endOff = this.slotOffset(t.target, t.endSlot);
     }
 
@@ -887,17 +1271,23 @@ export class Game {
     t.v = t.v < target ? Math.min(target, t.v + accel * dt) : Math.max(target, t.v - B.DECEL * 1.5 * dt);
     t.d = Math.min(t.d + t.v * dt, stopPoint);
 
-    if (t.stopAt !== null && waitNode !== null) {
+    if (t.stopAt !== null && (waitNode !== null || t.waitThroat)) {
       if (t.v < 0.05) {
-        const node = this.net.nodes.get(waitNode);
+        const node = waitNode !== null ? this.net.nodes.get(waitNode) : undefined;
         const st = node?.stationId !== undefined ? this.stations.get(node.stationId) : undefined;
+        if (t.waitThroat) {
+          const g = t.gates[t.gateIdx];
+          this.waiting(t, g ? this.stations.get(g.station)?.name ?? '' : '', why, whyAt);
+          return;
+        }
         // Standing at a station: it has pulled into the loop, so the track behind is clear.
-        if (st) {
+        // (At a double-track station it simply waits on its own track.)
+        if (st && !this.stationDouble(st)) {
           t.held = t.held.filter((h) => { if (h.sEnd > t.d + 0.25) return true; this.blocks.release(t.id, h.block); return false; });
           if (!t.waitOff) { t.waitOff = this.slotOffset(st.id, 1); t.waitAt = t.d; t.waitBlend = 0; }
           t.waitBlend = Math.min(1, t.waitBlend + dt * 1.5);
         }
-        this.waiting(t, st?.name ?? '');
+        this.waiting(t, st?.name ?? '', why, whyAt);
       }
       return;
     }
@@ -908,6 +1298,58 @@ export class Game {
       t.status = `To ${to?.name ?? '?'}`;
     }
     if (t.d >= leg.len - 1e-6) { t.d = leg.len; this.arrive(t); }
+  }
+
+  // -------------------------------------------------------------- deadlock
+
+  /**
+   * Trains that can never move again: a ring of stopped trains each waiting for track or a
+   * platform the next one holds, plus any train waiting only on such a ring.
+   */
+  private findDeadlocks() {
+    const stuck = (t: Train) => !!t.blockedBy?.length && t.waitSince !== null && this.day - t.waitSince > 1;
+    const waiting = new Map([...this.trains.values()].filter(stuck).map((t) => [t.id, t] as const));
+    const dead = new Set<number>();
+    // On a ring: can reach itself through waiting trains.
+    for (const t of waiting.values()) {
+      const seen = new Set<number>(), stack = [...t.blockedBy!];
+      while (stack.length) {
+        const id = stack.pop()!;
+        if (id === t.id) { dead.add(t.id); break; }
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const o = waiting.get(id);
+        if (o) stack.push(...o.blockedBy!);
+      }
+    }
+    // Waiting only on trains that are stuck for good.
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const t of waiting.values()) {
+        if (!dead.has(t.id) && t.blockedBy!.every((id) => dead.has(id))) { dead.add(t.id); grew = true; }
+      }
+    }
+    const before = new Set([...this.trains.values()].filter((t) => t.deadlock).map((t) => t.id));
+    const fresh: Train[] = [];
+    for (const t of this.trains.values()) {
+      if (!dead.has(t.id)) { t.deadlock = null; continue; }
+      // Everyone tangled with it: follow who it waits on, and who waits on them.
+      const group = new Set([t.id]), stack = [t.id];
+      while (stack.length) {
+        const id = stack.pop()!;
+        for (const o of this.trains.values()) {
+          if (!dead.has(o.id)) continue;
+          const linked = o.id !== id && ((this.trains.get(id)?.blockedBy ?? []).includes(o.id) || (o.blockedBy ?? []).includes(id));
+          if (linked && !group.has(o.id)) { group.add(o.id); stack.push(o.id); }
+        }
+      }
+      t.deadlock = [...group].sort((a, b) => a - b);
+      if (!t.deadlock.some((id) => before.has(id))) fresh.push(t); // a new tangle, not one growing
+    }
+    if (fresh.length) {
+      const names = [...new Set(fresh.flatMap((t) => t.deadlock!))].map((id) => this.trains.get(id)?.name ?? '').filter(Boolean);
+      this.message(`Deadlock: ${names.join(', ')} are each waiting for one another and can't move. Add a platform track at a busy station, sell one of them, or send one elsewhere by changing a route.`, 'bad');
+    }
   }
 
   // ----------------------------------------------------------------- time
@@ -927,7 +1369,11 @@ export class Game {
         const cap = pop * B.MAX_WAITING_SHARE;
         if (cap > 0) s.waiting = Math.min(cap, s.waiting + pop * B.PAX_PER_POP_PER_DAY * dt * (1 - 0.6 * s.waiting / cap));
       }
-      for (const t of this.trains.values()) this.updateTrain(t, dt);
+      // The train that has waited longest gets first claim on track that frees up.
+      const order = [...this.trains.values()].sort((a, b) => (a.waitSince ?? 1e12) - (b.waitSince ?? 1e12));
+      for (const t of order) this.updateTrain(t, dt);
+      this.findDeadlocks();
+      this.checkPlatforms(); // routes and trains change between ticks
       if (this.date().getUTCMonth() !== monthBefore) this.monthEnd();
     }
   }

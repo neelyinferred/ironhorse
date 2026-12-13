@@ -20,7 +20,7 @@ coast, lakes); add `&demo=1` to start with a line and a train already running.
 | Action | Input |
 | --- | --- |
 | Pan / rotate / zoom | Left-drag / right-drag / scroll (or WASD, Q/E) |
-| Tools | 1 Inspect, 2 Lay Track (pick a bridge style in the side panel), 3 Station, 4 Double Track, 5 Bulldoze, T Trains |
+| Tools | 1 Inspect, 2 Lay Track (pick a bridge style in the side panel), 3 Station, 4 Double Track, 5 Crossover, 6 Bulldoze, T Trains |
 | Save / load | Save button in the top bar, or Ctrl/Cmd+S. Three slots plus an autosave every month; Continue and Load game on the main menu |
 | Cancel | Esc or right-click |
 | Pause | Space |

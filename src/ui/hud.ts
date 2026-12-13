@@ -1,14 +1,15 @@
 import type { Game } from '../game/game';
 import { el, fmtMoney } from '../core/util';
 
-export type Tool = 'inspect' | 'track' | 'station' | 'double' | 'bulldoze' | 'route';
+export type Tool = 'inspect' | 'track' | 'station' | 'double' | 'crossover' | 'bulldoze' | 'route';
 
 export const TOOLS: { id: Tool; label: string; key: string; icon: string; hint: string }[] = [
   { id: 'inspect', label: 'Inspect', key: '1', icon: '&#9906;', hint: 'Click a train, station or town for details. Drag to pan, right-drag to rotate, scroll to zoom. WASD / QE also work.' },
   { id: 'track', label: 'Lay Track', key: '2', icon: '&#9552;', hint: 'Click to start, click again to lay a section. Keep clicking to continue. Right-click or Esc to stop. Start on existing track to branch off.' },
   { id: 'station', label: 'Station', key: '3', icon: '&#8962;', hint: 'Click on your track near a town. The circle shows which towns the station will serve.' },
-  { id: 'double', label: 'Double Track', key: '4', icon: '&#8214;', hint: 'Click a single-track section to lay a second track beside it. Trains can then pass each other anywhere along it, with no waiting at signals.' },
-  { id: 'bulldoze', label: 'Bulldoze', key: '5', icon: '&#10006;', hint: 'Click a track section or station to remove it (half the cost refunded).' },
+  { id: 'double', label: 'Double Track', key: '4', icon: '&#8214;', hint: 'Click a single-track section to lay a second track beside it. Trains keep right, so they pass each other anywhere along it. Stations on double track get two platforms and crossovers at each end.' },
+  { id: 'crossover', label: 'Crossover', key: '5', icon: '&#10799;', hint: 'Click double track to add a crossover with a signal each way. It splits a long stretch into sections, so trains following each other can run closer together.' },
+  { id: 'bulldoze', label: 'Bulldoze', key: '6', icon: '&#10006;', hint: 'Click a track section, station or crossover to remove it (half the cost refunded).' },
 ];
 
 /** Static DOM chrome: top bar, toolbar, side panel, hints, toasts, tooltip. */

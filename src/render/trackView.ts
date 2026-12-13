@@ -141,7 +141,8 @@ export class TrackView {
   }
 
   /** Replace all station passing sidings. Each entry is the siding's path. */
-  setSidings(paths: THREE.Vector3[][]) {
+  /** Station loops and tapers (full track), and crossovers (rails only, laid over existing track). */
+  setSidings(paths: THREE.Vector3[][], crossings: THREE.Vector3[][] = []) {
     for (const o of [...this.sidings.children]) {
       this.sidings.remove(o);
       o.traverse((m) => { if (m instanceof THREE.Mesh && m.geometry !== this.tieGeo) m.geometry.dispose(); });
@@ -154,6 +155,13 @@ export class TrackView {
       const lane = this.lane(pts, 0);
       g.add(ballast, lane.rails, lane.ties);
       this.sidings.add(g);
+    }
+    for (const pts of crossings) {
+      if (pts.length < 3) continue;
+      const lifted = pts.map((p) => p.clone().setY(p.y + 0.006)); // sit on top where rails cross
+      const rails = new THREE.Mesh(bandGeometry(lifted, railBands(0)), this.railMat);
+      rails.castShadow = true;
+      this.sidings.add(rails);
     }
   }
 

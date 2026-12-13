@@ -51,16 +51,18 @@ export class StationView {
   platformPoint(near: THREE.Vector3, out: THREE.Vector3): THREE.Vector3 {
     const s = this.station;
     const along = THREE.MathUtils.clamp((near.x - s.x) * s.dir.x + (near.z - s.z) * s.dir.y, -1.05, 1.05);
-    const side = 0.45 + Math.random() * 0.15;
+    const side = this.shift + 0.45 + Math.random() * 0.15;
     return out.set(s.x + s.dir.x * along - s.dir.y * side, s.y + 0.1, s.z + s.dir.y * along + s.dir.x * side);
   }
 
-  constructor(public station: Station, animate = false) {
+  /** `shift`: how far the platform stands back from the centre line (double track needs room). */
+  constructor(public station: Station, animate = false, public shift = 0) {
     const s = station;
     this.group.position.set(s.x, s.y, s.z);
     this.group.userData.stationId = s.id;
     // Local +X runs along the track; the depot sits on the +Z side.
     this.inner.rotation.y = yawForX(s.dir.x, s.dir.y);
+    this.inner.position.set(-s.dir.y * shift, 0, s.dir.x * shift);
     this.group.add(this.inner);
 
     const box = (w: number, h: number, d: number, m: THREE.Material, x: number, y: number, z: number) => this.add(new THREE.BoxGeometry(w, h, d), m, x, y, z);
@@ -144,7 +146,7 @@ export class StationView {
   /** Point the footprint is centered on, for effects. */
   center(): THREE.Vector3 {
     const side = new THREE.Vector3(-this.station.dir.y, 0, this.station.dir.x);
-    return this.group.position.clone().addScaledVector(side, 0.9);
+    return this.group.position.clone().addScaledVector(side, 0.9 + this.shift);
   }
 
   demolish() {

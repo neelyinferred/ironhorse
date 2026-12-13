@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
 import type { Train } from '../game/game';
 import { legPos, legLane } from '../game/track';
 import { smoothstep } from '../core/util';
@@ -118,12 +119,29 @@ export class TrainView {
       side = this.sS + (this.sE - this.sS) * smoothstep(0, leg.len, s);
       w = 1;
     } else {
-      const L = Math.max(B.trainLength(t.cars, t.engine), B.SIDING_LEN); // swerve where the siding is
-      const ws = t.startOff ? 1 - smoothstep(L + 0.2, L + 2.7, s) : 0;
-      const we = t.endOff ? smoothstep(leg.len - L - 2.7, leg.len - L - 0.2, s) : 0;
-      const ww = t.waitOff ? t.waitBlend * (1 - smoothstep(0.2, 2.7, s - t.waitAt)) : 0;
-      side = this.sS * ws + this.sE * we + this.sW * ww;
-      w = Math.max(ws, we, ww);
+      // Swerve where the station's crossovers or loop are: just beyond its platform.
+      const L = Math.max(B.trainLength(t.cars, t.engine), B.PLATFORM_MIN);
+      const Ls = t.xoStart ?? L, Le = t.xoEnd ?? L, a = B.XO_START, b = B.XO_END;
+      // Each place the train moves across (running through a double-track station on a platform
+      // track, leaving its start platform, pulling into its end platform, waiting in a loop) is
+      // a window of sideways shift. Where stations are so close their windows overlap, the
+      // platforms it starts and ends at win over stations it runs through.
+      const wins: { at: number; side: number; w: number; rank: number }[] = [];
+      if (t.startOff) wins.push({ at: 0, side: this.sS, w: 1 - smoothstep(Ls + a, Ls + b, s), rank: 1 });
+      for (const h of t.holds) {
+        if (h.kind !== 'pass' || !h.off) continue;
+        const wp = smoothstep(h.at - h.plat - b, h.at - h.plat - a, s) * (1 - smoothstep(h.at + h.plat + a, h.at + h.plat + b, s));
+        if (wp <= 0) continue;
+        let sp = this.passSide.get(h);
+        if (sp === undefined) { const np = this.normal(leg, h.at); sp = h.off.x * np.x + h.off.z * np.y; this.passSide.set(h, sp); }
+        wins.push({ at: h.at, side: sp, w: wp, rank: 0 });
+      }
+      if (t.endOff) wins.push({ at: leg.len, side: this.sE, w: smoothstep(leg.len - Le - b, leg.len - Le - a, s), rank: 1 });
+      if (t.waitOff) wins.push({ at: t.waitAt, side: this.sW, w: t.waitBlend * (1 - smoothstep(0.2, 2.7, s - t.waitAt)), rank: 1 });
+      wins.sort((p, q) => p.rank - q.rank || p.at - q.at);
+      let lat = legLane(leg, s);
+      for (const x of wins) if (x.w > 0) lat += (x.side - lat) * x.w;
+      w = 1; side = lat;
     }
     const lateral = legLane(leg, s) * (1 - w) + side;
     out.x += n.x * lateral;
@@ -134,6 +152,7 @@ export class TrainView {
   private legRef: Train['leg'] = null;
   private offRef: unknown[] = [];
   private sS = 0; private sE = 0; private sW = 0;
+  private passSide = new WeakMap<object, number>();
   private nrm = new THREE.Vector2();
 
   /** Unit vector across the track at distance s (the direction legLane offsets toward). */
@@ -142,6 +161,27 @@ export class TrainView {
     let dx = tb.x - ta.x, dz = tb.z - ta.z;
     const l = Math.hypot(dx, dz) || 1; dx /= l; dz /= l;
     return this.nrm.set(-dz, dx).clone();
+  }
+
+  private alert: CSS2DObject | null = null;
+
+  /** A pulsing badge over the engine while the train is caught in a deadlock. */
+  setDeadlock(on: boolean) {
+    if (on === !!this.alert) return;
+    if (on) {
+      const div = document.createElement('div');
+      div.className = 'deadlock-anchor'; // positioned by the label renderer; the inner badge pulses
+      div.innerHTML = `<div class="deadlock-badge" title="Deadlocked"><svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="14.5" fill="#b8322a" stroke="#fff" stroke-width="2"/>
+        <path d="M9.5 14.5a7 7 0 0 1 11.6-4.7" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/><path d="M23.5 6.8l-1.6 4.9-4.9-1.4z" fill="#fff"/>
+        <path d="M22.5 17.5a7 7 0 0 1-11.6 4.7" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/><path d="M8.5 25.2l1.6-4.9 4.9 1.4z" fill="#fff"/></svg></div>`;
+      this.alert = new CSS2DObject(div);
+      this.alert.position.set(0, 1.55, 0);
+      this.vehicles[0].obj.add(this.alert);
+    } else {
+      this.alert!.element.remove();
+      this.alert!.removeFromParent();
+      this.alert = null;
+    }
   }
 
   /** World position of car i (0 = first car behind the tender). */
@@ -165,6 +205,7 @@ export class TrainView {
   }
 
   dispose() {
+    this.setDeadlock(false);
     this.group.traverse((o) => { if (o instanceof THREE.Mesh) o.geometry.dispose(); });
   }
 }

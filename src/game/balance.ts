@@ -8,6 +8,10 @@ export const TRACK_PER_UNIT = 1_000;
 export const EARTHWORK_PER_UNIT_RISE = 2_500;
 export const BRIDGE_PER_UNIT = 5_000;
 export const STATION_COST = 20_000;
+export const CROSSOVER_COST = 4_000;
+/** Extra platform tracks at a double-track station (it starts with its two running tracks). */
+export const PLATFORM_TRACK_COST = 15_000;
+export const MAX_PLATFORM_TRACKS = 4;
 export const TRAIN_COST = 40_000;
 export const REFUND = 0.5;
 
@@ -79,6 +83,13 @@ export function trainLength(cars: number, engineId = 'light') {
 /** Station sidings are sized for a train of this many cars behind a mid-size engine. */
 export const SIDING_CARS = 5;
 export const SIDING_LEN = trainLength(SIDING_CARS, 'mogul');
+/** Platforms fit the longest train calling at them, and are never shorter than the default train. */
+export const PLATFORM_MIN = trainLength(3, 'light');
+/** Where trains swerve onto a station's loop or across its crossovers: this far beyond the platform end. */
+export const XO_START = 0.15;
+export const XO_END = 1.9;
+/** Stations closer than this would share passengers and have no room for platforms and crossovers between them. */
+export const MIN_STATION_GAP = 2 * CATCHMENT;
 
 // Bridges: any water crossing or tall gap needs one.
 export interface BridgeType {

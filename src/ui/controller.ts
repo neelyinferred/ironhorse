@@ -57,7 +57,8 @@ export class Controller {
       else if (k === '2') this.setTool('track');
       else if (k === '3') this.setTool('station');
       else if (k === '4') this.setTool('double');
-      else if (k === '5') this.setTool('bulldoze');
+      else if (k === '5') this.setTool('crossover');
+      else if (k === '6') this.setTool('bulldoze');
       else if (k === 't') this.openTrains();
       else if (k === 'escape') this.cancel();
       else if (k === ' ') { e.preventDefault(); this.hud.togglePause(); }
@@ -193,11 +194,30 @@ export class Controller {
       return;
     }
 
+    if (this.tool === 'crossover') {
+      const ep = game.net.nearestEdgePoint(p.x, p.z, this.snapRadius());
+      if (!ep) { gv.setCursor(p, 0xffffff, 0.6); gv.track.showHighlight(null); hud.tooltip('Click on double track', x, y); return; }
+      const q = ep.edge.pts[ep.index];
+      const why = game.crossoverProblem(q.x, q.z, ep.edge);
+      const ok = !why && B.CROSSOVER_COST <= game.money;
+      gv.setCursor(q, ok ? 0x7cf07c : 0xff6b5b, 1);
+      gv.track.showHighlight(null);
+      hud.tooltip(why ? escapeHtml(why) : `Add crossover and signals: <b>${fmtMoney(B.CROSSOVER_COST)}</b>${ok ? '' : '<br><span class="err">Not enough money</span>'}`, x, y, !ok);
+      return;
+    }
+
     if (this.tool === 'bulldoze') {
       const sid = gv.pickStation(x, y);
       if (sid !== null) {
         gv.setCursor(null);
         hud.tooltip(`Demolish <b>${escapeHtml(game.stations.get(sid)!.name)}</b> (refund ${fmtMoney(B.STATION_COST * B.REFUND)})`, x, y, true);
+        return;
+      }
+      const xo = this.crossoverAt(p);
+      if (xo) {
+        gv.setCursor(new THREE.Vector3(xo.x, xo.y, xo.z), 0xff6b5b, 1);
+        gv.track.showHighlight(null);
+        hud.tooltip(`Remove crossover (refund ${fmtMoney(B.CROSSOVER_COST * B.REFUND)})`, x, y, true);
         return;
       }
       const ep = game.net.nearestEdgePoint(p.x, p.z, this.snapRadius()) ?? this.nearestEdgeAny(p);
@@ -219,7 +239,9 @@ export class Controller {
       const towns = game.servedTowns(pos.x, pos.z);
       gv.setRing(pos.x, pos.z, B.CATCHMENT);
       gv.refreshTownLabels(new Set(towns.map((t) => t.id)));
+      const near = [...game.stations.values()].find((s) => Math.hypot(s.x - pos.x, s.z - pos.z) < B.MIN_STATION_GAP);
       if (!snapped) hud.tooltip('Stations go on track', x, y, true);
+      else if (near) hud.tooltip(`Too close to <b>${escapeHtml(near.name)}</b>: stations need ${B.MIN_STATION_GAP} mi between them`, x, y, true);
       else hud.tooltip(`Build station: <b>${fmtMoney(B.STATION_COST)}</b><br>${towns.length ? 'Serves ' + towns.map((t) => escapeHtml(t.name)).join(', ') : '<i>No towns in range</i>'}`, x, y, !towns.length);
       return;
     }
@@ -258,6 +280,18 @@ export class Controller {
           if (d < r && (!best || d < best.d)) best = { edge: e, idx, d };
         }
       });
+    }
+    return best;
+  }
+
+  /** A crossover near the cursor. */
+  private crossoverAt(p: THREE.Vector3) {
+    const r = this.snapRadius();
+    let best: { id: number; x: number; y: number; z: number; d: number } | null = null;
+    for (const n of this.game.net.nodes.values()) {
+      if (!n.crossover) continue;
+      const d = Math.hypot(n.x - p.x, n.z - p.z);
+      if (d < r && (!best || d < best.d)) best = { id: n.id, x: n.x, y: n.y, z: n.z, d };
     }
     return best;
   }
@@ -331,11 +365,23 @@ export class Controller {
         this.hoverDirty = true;
         break;
       }
+      case 'crossover': {
+        const p = gv.pickGround(x, y);
+        const ep = p && game.net.nearestEdgePoint(p.x, p.z, this.snapRadius());
+        if (ep) {
+          const q = ep.edge.pts[ep.index];
+          if (game.buildCrossover({ kind: 'edge', edgeId: ep.edge.id, index: ep.index, x: q.x, z: q.z })) game.message('Crossover and signals added', 'good');
+        }
+        this.hoverDirty = true;
+        break;
+      }
       case 'bulldoze': {
         const sid = gv.pickStation(x, y);
         if (sid !== null) { game.removeStation(sid); this.hoverDirty = true; break; }
         const p = gv.pickGround(x, y);
         if (!p) break;
+        const xo = this.crossoverAt(p);
+        if (xo) { game.removeCrossover(xo.id); this.hoverDirty = true; break; }
         const ep = game.net.nearestEdgePoint(p.x, p.z, this.snapRadius()) ?? this.nearestEdgeAny(p);
         if (ep) game.removeEdge(ep.edge.id);
         this.hoverDirty = true;
@@ -462,6 +508,7 @@ export class Controller {
         break;
       }
       case 'demolish-station': game.removeStation(id); this.selection = null; break;
+      case 'add-platform': game.addPlatformTrack(id); break;
       case 'close': this.selection = null; this.follow = null; break;
     }
     this.renderPanel(true);
@@ -642,6 +689,7 @@ export class Controller {
       const fill = Math.min(1, t.pax / Math.max(1, t.capacity));
       return `${close}<h3><span class="swatch" style="background:#${t.livery.toString(16).padStart(6, '0')}"></span>${escapeHtml(t.name)}</h3>
         <p><b>${escapeHtml(t.status)}</b></p>
+        ${t.deadlock ? `<p class="deadlock-note"><b>Deadlocked</b> with ${t.deadlock.filter((id) => id !== t.id).map((id) => escapeHtml(g.trains.get(id)?.name ?? '')).join(', ')}. These trains are each waiting for track or a platform another one holds, so none can move. Add a platform track at a busy station, sell one of them, or change a route to send one somewhere else.</p>` : ''}
         <dl><dt>Speed</dt><dd>${mph} mph</dd>
         <dt>Passengers</dt><dd>${Math.floor(t.pax)} / ${t.capacity}<span class="gauge"><i style="width:${(fill * 100).toFixed(0)}%" class="${fill >= 1 ? 'full' : ''}"></i></span></dd>
         ${this.boundFor(t)}
@@ -683,6 +731,10 @@ export class Controller {
         <dt>New travellers</dt><dd>~${(g.stationRate(st) * 30).toFixed(0)} a month</dd>
         <dt>Past year</dt><dd>${(() => { const gr = g.stationGrowth(st); return `${gr.rate >= 0 ? '+' : '\u2212'}${Math.abs(gr.rate * 100).toFixed(1)}% &middot; pull &times;${gr.factor.toFixed(2)}`; })()}</dd></dl>
         <p class="muted small">Riders choose where to go by each station's size and growth: a big or growing town draws more of them.</p>
+        ${g.stationDouble(st) ? `<dl><dt>Platform tracks</dt><dd>${g.stationTracks(st)} of ${B.MAX_PLATFORM_TRACKS}</dd></dl>
+          ${g.stationTracks(st) < B.MAX_PLATFORM_TRACKS ? `<div class="row"><button class="btn" data-act="add-platform" data-id="${st.id}" ${g.platformTrackCost(st) > g.money ? 'disabled' : ''}>Add platform track (${fmtMoney(g.platformTrackCost(st))})</button></div>
+          <p class="muted small">More platforms let more trains stand here at once, so they don't queue outside or jam.</p>` : ''}`
+          : '<p class="muted small">Single-track station: trains pass in its loop. Double the track here for two platforms, then add more.</p>'}
         <h4>Towns served</h4><ul class="list plain">${towns || '<li class="muted">None, so no passengers</li>'}</ul>
         <h4>Trains stopping</h4><ul class="list plain">${trains || '<li class="muted">None</li>'}</ul>
         <div class="row"><button class="btn danger" data-act="demolish-station" data-id="${st.id}">Demolish</button></div>`;

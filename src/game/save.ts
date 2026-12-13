@@ -34,7 +34,7 @@ export interface SaveData {
   towns: { pop: number; base: number; drift: number; history: number[] }[];
   net: { nextId: number; nodes: TNode[]; edges: SavedEdge[]; splitFrom: [number, [number, number]][] };
   stations: (Omit<Station, 'dir'> & { dir: [number, number] })[];
-  trains: (Omit<Train, 'leg' | 'runs' | 'held'> & { leg: SavedLeg | null })[];
+  trains: (Omit<Train, 'leg' | 'runs' | 'held' | 'gates'> & { leg: SavedLeg | null })[];
 }
 
 type SavedEdge = Omit<TEdge, 'pts' | 'len' | 'maxSlope'> & { pts: number[] };
@@ -73,7 +73,7 @@ export function serialize(game: Game, slot: Slot): SaveData {
     },
     stations: [...game.stations.values()].map((s) => ({ ...s, dir: [s.dir.x, s.dir.y] as [number, number], towns: s.towns.slice() })),
     trains: [...game.trains.values()].map((t) => {
-      const { leg, runs: _runs, held: _held, ...rest } = t;
+      const { leg, runs: _runs, held: _held, gates: _gates, ...rest } = t;
       return { ...structuredClone(rest), leg: leg ? packLeg(leg) : null };
     }),
   };
@@ -96,6 +96,7 @@ export function restore(game: Game, d: SaveData) {
   const net = game.net;
   net.nodes.clear(); net.edges.clear(); net.splitFrom.clear();
   for (const n of d.net.nodes) net.nodes.set(n.id, { ...n, edges: [] });
+  net.nextId = d.net.nextId; // temporary ids from addEdge must not collide with saved ones
   for (const e of d.net.edges) {
     const made = net.addEdge(e.a, e.b, unpackPts(e.pts), e.cost, e.bridges.map((b) => ({ ...b })));
     // addEdge hands out a fresh id: put the saved one back.
@@ -114,7 +115,8 @@ export function restore(game: Game, d: SaveData) {
 
   game.trains.clear();
   for (const s of d.trains) {
-    const t: Train = { ...structuredClone({ ...s, leg: null }), leg: s.leg ? unpackLeg(s.leg) : null, runs: [], runIdx: 0, held: [] };
+    const t: Train = { ...structuredClone({ ...s, leg: null }), leg: s.leg ? unpackLeg(s.leg) : null, runs: [], runIdx: 0, held: [], gates: [], gateIdx: 0 };
+    t.holds ??= [];
     // Saves from before passengers had destinations: everyone aboard rides to the next stop.
     if (!t.riders) t.riders = t.pax > 0 ? [{ to: t.target ?? t.stops[t.next % t.stops.length], n: t.pax, ride: 0 }] : [];
     t.alighting ??= 0;

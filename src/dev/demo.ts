@@ -2,16 +2,16 @@ import type { Game } from '../game/game';
 import type { Endpoint } from '../game/track';
 
 /** Dev helper (?demo=1): lays a line between the two closest towns and starts a train. */
-export function buildDemo(game: Game, level = 1, bridge = 'trestle', engine = 'light') {
+export function buildDemo(game: Game, level = 1, bridge = 'trestle', engine = 'light', minDist = 15) {
   const towns = game.world.towns;
   let best: { a: (typeof towns)[0]; b: (typeof towns)[0]; d: number } | null = null;
   for (const a of towns) for (const b of towns) {
     const d = Math.hypot(a.x - b.x, a.z - b.z);
-    if (a.id < b.id && d > 15 && (!best || d < best.d)) best = { a, b, d };
+    if (a.id < b.id && d > minDist && (!best || d < best.d)) best = { a, b, d };
   }
   if (!best) return;
   const { a, b, d } = best;
-  const steps = Math.ceil(d / 10);
+  const steps = Math.ceil(d / 8);
   let start: Endpoint = { kind: 'free', x: a.x + 1, z: a.z + 1 };
   const nodes: number[] = [];
   for (let i = 1; i <= steps; i++) {

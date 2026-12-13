@@ -54,7 +54,29 @@ function start(cfg: MapConfig, company: string, save?: SaveData) {
   });
 
   if (dev) {
-    buildDemo(game, Number(new URLSearchParams(location.search).get('demo')) || 1, new URLSearchParams(location.search).get('bridge') ?? 'trestle', new URLSearchParams(location.search).get('engine') ?? 'light');
+    buildDemo(game, Number(new URLSearchParams(location.search).get('demo')) || 1, new URLSearchParams(location.search).get('bridge') ?? 'trestle', new URLSearchParams(location.search).get('engine') ?? 'light', Number(new URLSearchParams(location.search).get('far')) || 15); // ?far=N: towns at least N apart
+    // ?double=all doubles the whole demo line, ?double=half only the first stretch.
+    const dbl = new URLSearchParams(location.search).get('double');
+    if (dbl) {
+      game.money += 1e6;
+      const edges = [...game.net.edges.values()];
+      for (const e of dbl === 'half' ? edges.slice(0, 1) : edges) game.upgradeEdge(e.id);
+      // ?xover=1 adds a crossover halfway along the double-track section farthest from any station.
+      if (new URLSearchParams(location.search).get('xover')) {
+        const far = (x: { pts: THREE.Vector3[] }) => { const m = x.pts[x.pts.length >> 1]; return Math.min(...[...game.stations.values()].map((s) => Math.hypot(s.x - m.x, s.z - m.z))); };
+        const e = [...game.net.edges.values()].filter((x) => x.double).sort((x, y) => far(y) - far(x))[0];
+        const i = e ? e.pts.length >> 1 : 0;
+        if (e) game.buildCrossover({ kind: 'edge', edgeId: e.id, index: i, x: e.pts[i].x, z: e.pts[i].z });
+      }
+      // ?platforms=N gives every double-track station N platform tracks.
+      const plat = Number(new URLSearchParams(location.search).get('platforms')) || 0;
+      for (const sid of game.stations.keys()) for (let k = 2; k < plat; k++) game.addPlatformTrack(sid);
+      // ?trains=N adds N more trains, alternating directions.
+      const extra = Number(new URLSearchParams(location.search).get('trains')) || 0;
+      const ids = [...game.stations.keys()];
+      for (let i = 0; i < extra && ids.length >= 2; i++) game.buyTrain(i % 2 ? [ids[0], ids[1]] : [ids[1], ids[0]]);
+      game.money -= 1e6;
+    }
     let st: { x: number; y: number; z: number } | undefined = [...game.stations.values()][0];
     // ?focus=bridge aims the camera at the first bridge instead of the first station.
     if (new URLSearchParams(location.search).get('focus') === 'bridge') {
@@ -62,6 +84,7 @@ function start(cfg: MapConfig, company: string, save?: SaveData) {
       const br = e?.bridges.reduce((m, x) => (x.to - x.from > m.to - m.from ? x : m), e.bridges[0]);
       if (br) st = e.pts[(br.from + br.to) >> 1];
     }
+    if (new URLSearchParams(location.search).get('focus') === 'xover') st = [...game.net.nodes.values()].find((n) => n.crossover) ?? st;
     // ?focus=N aims at the Nth station (0-based).
     const fs = new URLSearchParams(location.search).get('focus');
     if (fs && /^\d+$/.test(fs)) st = [...game.stations.values()][Number(fs)] ?? st;

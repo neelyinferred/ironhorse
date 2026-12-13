@@ -16,6 +16,8 @@ export interface TNode {
   z: number;
   edges: number[];
   stationId?: number;
+  /** A crossover between the two tracks of double track: splits it into signalled sections. */
+  crossover?: boolean;
 }
 
 export interface TEdge {
