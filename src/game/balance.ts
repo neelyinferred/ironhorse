@@ -23,7 +23,16 @@ export const TRAIN_MAINT = 1_200;
 // Passengers
 export const CATCHMENT = 7; // station radius, world units
 export const PAX_PER_POP_PER_DAY = 0.0011; // new travellers turning up at the station
-export const FARE_PER_UNIT = 4; // $ per passenger per unit of distance
+export const FARE_PER_UNIT = 4; // $ per passenger per unit of distance (on time, no stops on the way, reference speed)
+/** Faster engines charge more: fare × (top speed ÷ REF_VMAX)^SPEED_EXP (fastest ~30% over slowest). */
+export const REF_VMAX = 2.6;
+export const SPEED_EXP = 1.5;
+/** Late trains charge less: fare × the share of its recent trips' time it would have taken with no
+ *  signals or waits (clean run ÷ actual, from ready to leave to arrival), averaged over recent trips. */
+export const ON_TIME_SMOOTH = 0.25; // weight of the latest trip (a few clean trips win back a bad name)
+export const ON_TIME_MIN = 0.4;
+export const STOP_DISCOUNT = 0.04; // each stop a rider sits through takes this much off their fare...
+export const STOP_FARE_MIN = 0.85; // ...down to this
 export const MAX_WAITING_SHARE = 0.06; // of served population
 export const TOWN_DRIFT_MAX = 0.05; // towns wander at most this far from their base size without industry
 export const GROWTH_PULL = 5; // a town 10% bigger than a year ago draws 50% more travellers
@@ -54,6 +63,8 @@ export const ENGINES: EngineType[] = [
   { id: 'consolidation', name: 'Consolidation 2-8-0', cost: 80_000, maxCars: 8, vmax: 2.35, power: 2.1, upkeep: 2_000, scale: 1.25 },
 ];
 export const engineById = (id: string) => ENGINES.find((e) => e.id === id) ?? ENGINES[0];
+/** Fare multiplier for an engine's top speed. */
+export const speedFare = (engineId: string) => (engineById(engineId).vmax / REF_VMAX) ** SPEED_EXP;
 /** Cheapest engine that can pull this many cars (null if none can). */
 export const engineFor = (cars: number) => ENGINES.find((e) => e.maxCars >= cars) ?? null;
 

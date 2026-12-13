@@ -549,7 +549,7 @@ export class Controller {
       const tooSmall = e.maxCars < total, older = i < baseIdx;
       const price = baseEng ? (i === baseIdx ? 'current' : i < baseIdx ? '' : '+' + fmtMoney(e.cost - baseEng.cost)) : fmtMoney(e.cost);
       return `<li class="opt ${this.draftEngine === e.id ? 'on' : ''} ${tooSmall || older ? 'off' : ''}" ${tooSmall || older ? '' : `data-act="pick-engine" data-id="${i}"`}>
-        <div><b>${e.name}</b><small>up to ${e.maxCars} cars &middot; ${Math.round(e.vmax * B.DISPLAY_MPH)} mph &middot; ${fmtMoney(e.upkeep)}/mo</small></div><em>${price}</em></li>`;
+        <div><b>${e.name}</b><small>up to ${e.maxCars} cars &middot; ${Math.round(e.vmax * B.DISPLAY_MPH)} mph (fares ${Math.round(B.speedFare(e.id) * 100)}%) &middot; ${fmtMoney(e.upkeep)}/mo</small></div><em>${price}</em></li>`;
     }).join('');
     const maxCars = B.ENGINES[B.ENGINES.length - 1].maxCars;
     const cars = B.CAR_TYPES.map((ct, i) => {
@@ -581,6 +581,15 @@ export class Controller {
   }
 
   /** Who is aboard, by where they are going (in the order the train gets there). */
+  /** What the train charges per mile, against the standard fare: its engine's speed and how punctual it has been. */
+  private fareRow(t: Train): string {
+    const speed = B.speedFare(t.engine), onTime = Math.max(B.ON_TIME_MIN, t.onTime);
+    const pct = (x: number) => `${x >= 1 ? '+' : '\u2212'}${Math.abs(Math.round((x - 1) * 100))}%`;
+    const late = t.onTime < 0.95;
+    return `<dt>Fares</dt><dd title="Fares follow distance, the engine's top speed and how punctual the train has been lately (time held at signals or waiting for the line counts as late). Riders pay ${Math.round(B.STOP_DISCOUNT * 100)}% less for each stop they sit through, up to ${Math.round((1 - B.STOP_FARE_MIN) * 100)}%.">${Math.round(speed * onTime * 100)}% of standard
+      <small class="${late ? 'warn' : 'muted'}">speed ${pct(speed)} &middot; on time ${Math.round(t.onTime * 100)}%</small></dd>`;
+  }
+
   private boundFor(t: Train): string {
     const by = new Map<number, number>();
     for (const r of t.riders) by.set(r.to, (by.get(r.to) ?? 0) + r.n);
@@ -695,6 +704,7 @@ export class Controller {
         ${this.boundFor(t)}
         <dt>Last stop</dt><dd>${fmtMoney(t.lastTrip)}</dd>
         <dt>Total earned</dt><dd>${fmtMoney(t.earnings)}</dd>
+        ${this.fareRow(t)}
         <dt>Engine</dt><dd>${B.engineById(t.engine).name}</dd>
         <dt>Cars</dt><dd>${this.carsLabel(t.consist)}</dd>
         <dt>Upkeep</dt><dd>${fmtMoney(g.trainUpkeep(t))}/mo</dd></dl>

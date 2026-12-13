@@ -229,6 +229,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #1d1a16; fon
 .popchart .tip text { font: 10px var(--sans); fill: #f6edd6; }
 .popchart .hit { fill: transparent; cursor: crosshair; }
 .panel dd.bound { text-align: right; line-height: 1.45; }
+.panel dd small { display: block; font-weight: 400; font-size: 11px; font-style: normal; }
+.panel dd small.warn { color: #b0482a; }
 
 /* Deadlocked train: pulsing badge over the engine */
 .deadlock-anchor { pointer-events: none; }

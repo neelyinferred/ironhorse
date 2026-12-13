@@ -34,7 +34,7 @@ export interface LoopPartner {
 /** Loops this close (along the track) would overlap, so they are joined instead. */
 export const LOOP_MERGE = 2 * (B.SIDING_LEN + 2.7);
 
-export interface Rider { to: number; n: number; ride: number; from?: number } // from: where they boarded
+export interface Rider { to: number; n: number; ride: number; from?: number; stops?: number } // from: where they boarded; stops: made on the way
 
 export type TrainState = 'loading' | 'running' | 'blocked';
 
@@ -106,6 +106,12 @@ export interface Train {
   pending: { engine: string; consist: string[] } | null;
   earnings: number;
   lastTrip: number;
+  /** Punctuality over recent trips (clean run time ÷ actual, 0–1): late trains charge less. */
+  onTime: number;
+  /** When it was first ready to leave on the current trip, waiting at the station for the line. */
+  readyAt?: number | null;
+  /** The current trip: when it was ready to leave, and how long it would take with nothing in the way. */
+  tripStart?: { day: number; clean: number } | null;
   livery: number;
   // --- signalling
   runs: Run[]; // single-track runs on the current leg
@@ -721,7 +727,7 @@ export class Game {
     const t: Train = {
       id: this.nextId++, name: `Engine No. ${this.trainNo++}`, stops: stops.slice(), waitFull, at: this.atStation(stops[first]), target: null, next: (first + 1) % stops.length, targetIdx: first, leg: null,
       d: 0, v: 0, state: 'loading', status: 'Boarding', timer: 0, pax: 0, riders: [], alighting: 0, unloading: false, dwell: 0, fullWarned: false,
-      capacity: 0, cars: 0, engine: engineId, consist: [], pending: null, earnings: 0, lastTrip: 0,
+      capacity: 0, cars: 0, engine: engineId, consist: [], pending: null, earnings: 0, lastTrip: 0, onTime: 1, readyAt: null, tripStart: null,
       livery: LIVERIES[(this.trainNo - 2) % LIVERIES.length],
       runs: [], runIdx: 0, held: [], gates: [], gateIdx: 0, holds: [], stopAt: null, waitSince: null, warned: false,
       slotAt: 0, endSlot: null, startOff: null, endOff: null, waitOff: null, waitAt: 0, waitBlend: 0, pull: 0, turn: null,
@@ -1116,6 +1122,7 @@ export class Game {
   }
 
   private depart(t: Train) {
+    t.readyAt ??= this.day; // the clock runs from here: time held at the station counts as late
     if (t.stops.length < 2) { t.state = 'blocked'; t.timer = 1e9; t.status = 'Needs at least two stops'; return; }
     if (t.stops[t.next % t.stops.length] === t.at.station) t.next = (t.next + 1) % t.stops.length;
     const to = this.stations.get(t.stops[t.next % t.stops.length]);
@@ -1174,6 +1181,52 @@ export class Game {
     t.turn = null;
     t.pull = this.turnsBackAt(t, to, leg) ? B.engineGroupLen(t.engine) + B.GAP : 0;
     t.v = 0; t.state = 'running'; t.status = `To ${to.name}`;
+    t.tripStart = { day: t.readyAt ?? this.day, clean: this.cleanDays(t, leg, t.d) };
+    t.readyAt = null;
+  }
+
+  /** Fare multiplier for a train before stops: its engine's speed, and how punctual it has been. */
+  static fareFactor(t: Train): number {
+    return B.speedFare(t.engine) * Math.max(B.ON_TIME_MIN, t.onTime);
+  }
+
+  /** Fare multiplier for a rider who sat through this many stops on the way. */
+  static stopFare(stops: number): number {
+    return Math.max(B.STOP_FARE_MIN, 1 - B.STOP_DISCOUNT * stops);
+  }
+
+  /** Fold the trip just finished into the train's punctuality. */
+  private timeTrip(t: Train) {
+    const s = t.tripStart;
+    t.tripStart = null;
+    const days = s ? this.day - s.day : 0;
+    if (!s || days <= 0 || s.clean <= 0) return;
+    t.onTime += B.ON_TIME_SMOOTH * (Math.min(1, s.clean / days) - t.onTime);
+  }
+
+  /** Days this train would take along `leg` from `d0`, starting from rest, with no signal or train in the way. */
+  private cleanDays(t: Train, leg: Leg, d0: number): number {
+    const L = this.trainLen(t), end = leg.len + (t.pull ?? 0), dt = 0.05;
+    let d = d0, v = 0, days = 0;
+    while (d < end - 1e-6 && days < 1000) {
+      v = this.nextSpeed(t, leg, L, d, v, end, false, dt);
+      d = Math.min(d + v * dt, end);
+      days += dt;
+    }
+    return days;
+  }
+
+  /** The train's speed after `dt`: as fast as its engine manages on this grade, slowed for bridges and for stopping at `stopPoint`. */
+  private nextSpeed(t: Train, leg: Leg, L: number, d: number, v: number, stopPoint: number, signal: boolean, dt: number): number {
+    const slope = legSlope(leg, d);
+    const eng = B.engineById(t.engine);
+    const load = t.cars / eng.maxCars; // a full engine struggles more on hills
+    const gradeFactor = slope > 0 ? clamp(1 - slope * 2.4 * (0.5 + load), 0.25, 1) : Math.min(1.15, 1 - slope * 0.6);
+    const accel = B.ACCEL * clamp(1.3 - load * 0.6, 0.6, 1.3);
+    const brake = Math.sqrt(2 * B.DECEL * Math.max(0, stopPoint - d)) + (signal ? 0 : 0.15);
+    const limit = legSpeedCap(leg, d, L, B.DECEL, v); // bridges
+    const target = Math.min(eng.vmax * gradeFactor, brake, limit);
+    return v < target ? Math.min(target, v + accel * dt) : Math.max(target, v - B.DECEL * 1.5 * dt);
   }
 
   private arrive(t: Train) {
@@ -1197,13 +1250,15 @@ export class Game {
     // Everyone aboard has ridden this hop. Those bound here (or whose stop is no longer on the
     // route) get off and pay for the distance they rode.
     const hop = at ? Math.hypot(at.x - fromX, at.z - fromZ) : 0;
+    this.timeTrip(t);
+    const rate = B.FARE_PER_UNIT * Game.fareFactor(t);
     let revenue = 0, off = 0;
     const ahead = new Set(t.stops);
     const paid: { from?: number; fare: number }[] = [];
     t.riders = (t.riders ?? []).filter((r) => {
       r.ride += hop;
-      if (at && r.to !== at.id && ahead.has(r.to)) return true;
-      const fare = r.n * r.ride * B.FARE_PER_UNIT;
+      if (at && r.to !== at.id && ahead.has(r.to)) { r.stops = (r.stops ?? 0) + 1; return true; }
+      const fare = r.n * r.ride * rate * Game.stopFare(r.stops ?? 0);
       revenue += fare;
       paid.push({ from: r.from, fare });
       off += r.n;
@@ -1480,17 +1535,9 @@ export class Game {
       t.endOff = this.slotOffset(t.target, t.endSlot);
     }
 
-    const slope = legSlope(leg, t.d);
-    const eng = B.engineById(t.engine);
-    const load = t.cars / eng.maxCars; // a full engine struggles more on hills
-    const gradeFactor = slope > 0 ? clamp(1 - slope * 2.4 * (0.5 + load), 0.25, 1) : Math.min(1.15, 1 - slope * 0.6);
-    const accel = B.ACCEL * clamp(1.3 - load * 0.6, 0.6, 1.3);
     const end = leg.len + (t.pull ?? 0);
     const stopPoint = t.stopAt ?? end;
-    const brake = Math.sqrt(2 * B.DECEL * Math.max(0, stopPoint - t.d)) + (t.stopAt !== null ? 0 : 0.15);
-    const limit = legSpeedCap(leg, t.d, L, B.DECEL, t.v); // bridges
-    const target = Math.min(eng.vmax * gradeFactor, brake, limit);
-    t.v = t.v < target ? Math.min(target, t.v + accel * dt) : Math.max(target, t.v - B.DECEL * 1.5 * dt);
+    t.v = this.nextSpeed(t, leg, L, t.d, t.v, stopPoint, t.stopAt !== null, dt);
     t.d = Math.min(t.d + t.v * dt, stopPoint);
 
     if (t.stopAt !== null && (waitNode !== null || t.waitThroat)) {

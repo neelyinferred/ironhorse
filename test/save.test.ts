@@ -10,7 +10,7 @@ const state = (g: Game) => ({
   money: Math.round(g.money),
   day: g.day.toFixed(2),
   trains: [...g.trains.values()].map((t) => ({
-    state: t.state, d: t.d.toFixed(2), pax: t.pax.toFixed(1), earnings: t.earnings, next: t.next, full: t.waitFull,
+    state: t.state, d: t.d.toFixed(2), onTime: t.onTime.toFixed(3), pax: t.pax.toFixed(1), earnings: t.earnings, next: t.next, full: t.waitFull,
     holds: t.holds.map((h) => `${h.kind}${h.station}/${h.slot}`).join(','),
   })),
   owners: [...g.blocks.owners.values()].map((m) => [...m.keys()].sort().join(',')).filter(Boolean).sort(),

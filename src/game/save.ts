@@ -124,6 +124,9 @@ export function restore(game: Game, d: SaveData) {
     t.alighting ??= 0;
     t.pull ??= 0;
     t.turn ??= null;
+    t.onTime ??= 1;
+    t.readyAt ??= null;
+    t.tripStart ??= null;
     game.trains.set(t.id, t);
   }
   // Saves from before the books were kept start them now, naming what the company already owns.

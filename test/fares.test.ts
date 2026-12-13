@@ -1,0 +1,72 @@
+import { describe, it, expect, beforeEach } from 'vitest';
+import { Game, type Train } from '../src/game/game';
+import * as B from '../src/game/balance';
+import { demoGame, newGame, longLine, doubleAll, seedRandom } from './helpers';
+import type { Endpoint } from '../src/game/track';
+
+const run = (g: Game, days: number) => { const end = g.day + days; while (g.day < end) g.tick(0.25); };
+
+describe('fares', () => {
+  beforeEach(() => seedRandom(1));
+
+  it('faster engines charge more: the fastest about 30% over the slowest', () => {
+    const f = B.ENGINES.map((e) => B.speedFare(e.id));
+    const fastest = Math.max(...f), slowest = Math.min(...f);
+    expect(fastest / slowest).toBeGreaterThan(1.25);
+    expect(fastest / slowest).toBeLessThan(1.35);
+    // Ordered by top speed.
+    const byVmax = [...B.ENGINES].sort((a, b) => a.vmax - b.vmax).map((e) => B.speedFare(e.id));
+    expect(byVmax).toEqual([...byVmax].sort((a, b) => a - b));
+  });
+
+  it('a late train charges less, down to a floor', () => {
+    const t = { engine: 'mogul', onTime: 1 } as Train;
+    const onTime = Game.fareFactor(t);
+    expect(Game.fareFactor({ ...t, onTime: 0.5 })).toBeCloseTo(onTime * 0.5);
+    expect(Game.fareFactor({ ...t, onTime: 0.1 })).toBeCloseTo(onTime * B.ON_TIME_MIN);
+  });
+
+  it('each stop sat through takes a little off, so an express pays more', () => {
+    expect(Game.stopFare(0)).toBe(1);
+    expect(Game.stopFare(1)).toBeCloseTo(1 - B.STOP_DISCOUNT);
+    expect(Game.stopFare(3)).toBeLessThan(0.9); // an all-stops ride is ~10–15% cheaper
+    expect(Game.stopFare(3)).toBeGreaterThanOrEqual(B.STOP_FARE_MIN);
+    expect(Game.stopFare(50)).toBe(B.STOP_FARE_MIN);
+  });
+
+  it('riders count the stops they sit through', () => {
+    const g = demoGame(1, { bridge: 'truss', minDist: 35 });
+    const [p, q] = [...g.stations.values()];
+    const near = (n: { x: number; z: number }) => Math.min(Math.hypot(n.x - p.x, n.z - p.z), Math.hypot(n.x - q.x, n.z - q.z));
+    const mid = [...g.net.nodes.values()].filter((n) => n.edges.length === 2 && !n.stationId).sort((x, y) => near(y) - near(x))[0];
+    g.money += 2e6;
+    const c = g.buildStation({ kind: 'node', nodeId: mid.id, x: mid.x, z: mid.z } as Endpoint)!;
+    for (const t of [...g.trains.values()]) g.sellTrain(t.id);
+    const t = g.buyTrain([p.id, c.id, q.id, c.id], 'mogul', Array(5).fill('pax'))!;
+    let through = 0;
+    for (let i = 0; i < 4 * 140; i++) {
+      g.tick(0.25);
+      for (const r of t.riders) if ((r.stops ?? 0) > 0) { through++; expect(r.from).not.toBe(t.at.station); }
+    }
+    expect(through).toBeGreaterThan(0);
+  });
+
+  it('a train with the line to itself runs on time', () => {
+    const g = demoGame(1);
+    run(g, 300);
+    for (const t of g.trains.values()) expect(t.onTime).toBeGreaterThan(0.97);
+  });
+
+  it('trains held up by each other run late, and double track wins it back', () => {
+    const g = newGame(undefined, 1e7);
+    const [a, b] = longLine(g, 35, false);
+    g.buyTrain([a, b]);
+    g.buyTrain([b, a]);
+    run(g, 300);
+    const trains = [...g.trains.values()];
+    for (const t of trains) expect(t.onTime).toBeLessThan(0.8);
+    doubleAll(g);
+    run(g, 400);
+    for (const t of trains) expect(t.onTime).toBeGreaterThan(0.9);
+  });
+});
