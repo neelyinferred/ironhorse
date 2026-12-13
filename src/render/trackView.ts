@@ -1,0 +1,177 @@
+import * as THREE from 'three';
+import { LANE, type TEdge } from '../game/track';
+import type { Heightmap } from '../world/heightmap';
+import { SEA } from '../world/heightmap';
+import { bandGeometry, yawForX, VERTS_PER_BAND_SEGMENT, type Band } from './geom';
+import { buildBridge } from './bridgeView';
+
+const ballastBand = (double: boolean): Band[] =>
+  [{ offset: 0, width: double ? 1.1 : 0.5, bottomWidth: double ? 1.4 : 0.78, y: -0.06, height: 0.1 }];
+const railBands = (center: number): Band[] => [
+  { offset: center - 0.11, width: 0.035, y: 0.07, height: 0.035 },
+  { offset: center + 0.11, width: 0.035, y: 0.07, height: 0.035 },
+];
+
+interface Lane { rails: THREE.Mesh; ties: THREE.InstancedMesh }
+interface Build {
+  e: TEdge;
+  ballast: THREE.Mesh | null; // null when only the second track is being added
+  lanes: Lane[];
+  bridges: { from: number; group: THREE.Group }[];
+  t: number;
+  dur: number;
+  head: number;
+}
+
+export class TrackView {
+  group = new THREE.Group();
+  private edges = new Map<number, THREE.Group>();
+  private sidings = new THREE.Group();
+  private ballastMat = new THREE.MeshStandardMaterial({ color: 0x8b8072, roughness: 1 });
+  private railMat = new THREE.MeshStandardMaterial({ color: 0x77716b, roughness: 0.45, metalness: 0.6 });
+  private tieMat = new THREE.MeshStandardMaterial({ color: 0x5a4030, roughness: 0.9 });
+  private tieGeo = new THREE.BoxGeometry(0.46, 0.03, 0.08);
+  private preview: THREE.Mesh | null = null;
+  private previewMats = {
+    ok: new THREE.MeshBasicMaterial({ color: 0x6fe06f, transparent: true, opacity: 0.55, depthWrite: false }),
+    bad: new THREE.MeshBasicMaterial({ color: 0xe05a4a, transparent: true, opacity: 0.55, depthWrite: false }),
+  };
+  private highlight: THREE.Mesh | null = null;
+  private building = new Map<number, Build>();
+  /** Called as the work head passes new points (for dust and clearing trees). */
+  onWork: (pts: THREE.Vector3[], head: THREE.Vector3, side: THREE.Vector3) => void = () => {};
+
+  constructor(private hm: Heightmap) {
+    this.group.add(this.sidings);
+  }
+
+  /** Ties for one track, `center` units sideways from the path. */
+  private ties(pts: THREE.Vector3[], center: number): THREE.InstancedMesh {
+    const ties = new THREE.InstancedMesh(this.tieGeo, this.tieMat, pts.length);
+    const o = new THREE.Object3D();
+    pts.forEach((p, i) => {
+      const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
+      const dx = b.x - a.x, dz = b.z - a.z, l = Math.hypot(dx, dz) || 1;
+      const sx = -dz / l, sz = dx / l;
+      o.position.set(p.x + sx * center, p.y + 0.045, p.z + sz * center);
+      o.rotation.set(0, yawForX(sx, sz), 0);
+      o.updateMatrix();
+      ties.setMatrixAt(i, o.matrix);
+    });
+    ties.receiveShadow = true;
+    return ties;
+  }
+
+  private lane(pts: THREE.Vector3[], center: number): Lane {
+    const rails = new THREE.Mesh(bandGeometry(pts, railBands(center)), this.railMat);
+    rails.receiveShadow = true; rails.castShadow = true;
+    return { rails, ties: this.ties(pts, center) };
+  }
+
+  /**
+   * anim: 'none' (instant), 'full' (new construction), 'second' (adding the
+   * second track of a double-track upgrade).
+   */
+  addEdge(e: TEdge, anim: 'none' | 'full' | 'second' = 'none') {
+    const g = new THREE.Group();
+    g.userData.edgeId = e.id;
+    const ballast = new THREE.Mesh(bandGeometry(e.pts, ballastBand(e.double)), this.ballastMat);
+    ballast.receiveShadow = true;
+    const lanes = e.double ? [this.lane(e.pts, -LANE), this.lane(e.pts, LANE)] : [this.lane(e.pts, 0)];
+    g.add(ballast);
+    for (const l of lanes) g.add(l.rails, l.ties);
+
+    const bridges = e.bridges.map((br) => {
+      const group = buildBridge(br.type, e.pts, br.from, br.to, this.hm, e.double);
+      g.add(group);
+      return { from: br.from, group };
+    });
+    this.edges.set(e.id, g);
+    this.group.add(g);
+
+    if (anim !== 'none') {
+      const b: Build = anim === 'full'
+        ? { e, ballast, lanes, bridges, t: 0, dur: THREE.MathUtils.clamp(e.len / 14, 0.6, 2.2), head: 0 }
+        : { e, ballast: null, lanes: [lanes[1]], bridges: [], t: 0, dur: THREE.MathUtils.clamp(e.len / 18, 0.5, 1.8), head: 0 };
+      this.building.set(e.id, b);
+      this.applyProgress(b, 0);
+    }
+  }
+
+  private lag(b: Build) { return Math.min(0.12, 3 / Math.max(1, b.e.pts.length - 1)); }
+
+  private applyProgress(b: Build, f: number) {
+    const segs = b.e.pts.length - 1, lag = this.lag(b);
+    const at = (x: number) => Math.round(THREE.MathUtils.clamp(x, 0, 1) * segs);
+    // Ballast leads, ties follow, rails come last.
+    if (b.ballast) b.ballast.geometry.setDrawRange(0, at(f) * VERTS_PER_BAND_SEGMENT);
+    for (const l of b.lanes) {
+      l.ties.count = at(f - lag);
+      l.rails.geometry.setDrawRange(0, at(f - 2 * lag) * VERTS_PER_BAND_SEGMENT * 2);
+    }
+    for (const br of b.bridges) br.group.visible = at(f) >= br.from;
+  }
+
+  /** Advance construction animations (real time, runs while paused too). */
+  update(dt: number) {
+    for (const [id, b] of this.building) {
+      b.t += dt;
+      const total = 1 + 2 * this.lag(b);
+      const f = (b.t / b.dur) * total; // run past 1 so the rails catch up
+      this.applyProgress(b, f);
+      const pts = b.e.pts;
+      const headIdx = Math.min(pts.length - 1, Math.round(Math.min(1, f) * (pts.length - 1)));
+      if (headIdx > b.head) {
+        const p = pts[headIdx], q = pts[Math.max(0, headIdx - 1)];
+        const side = new THREE.Vector3(-(p.z - q.z), 0, p.x - q.x).normalize();
+        this.onWork(pts.slice(b.head, headIdx + 1), p, side);
+        b.head = headIdx;
+      }
+      if (f >= total) { this.applyProgress(b, 2); this.building.delete(id); }
+    }
+  }
+
+  removeEdge(id: number) {
+    const g = this.edges.get(id);
+    if (!g) return;
+    this.group.remove(g);
+    this.building.delete(id);
+    g.traverse((o) => { if (o instanceof THREE.Mesh && !(o instanceof THREE.InstancedMesh)) o.geometry.dispose(); });
+    this.edges.delete(id);
+  }
+
+  /** Replace all station passing sidings. Each entry is the siding's path. */
+  setSidings(paths: THREE.Vector3[][]) {
+    for (const o of [...this.sidings.children]) {
+      this.sidings.remove(o);
+      o.traverse((m) => { if (m instanceof THREE.Mesh && m.geometry !== this.tieGeo) m.geometry.dispose(); });
+    }
+    for (const pts of paths) {
+      if (pts.length < 3) continue;
+      const g = new THREE.Group();
+      const ballast = new THREE.Mesh(bandGeometry(pts, [{ offset: 0, width: 0.46, bottomWidth: 0.7, y: -0.065, height: 0.1 }]), this.ballastMat);
+      ballast.receiveShadow = true;
+      const lane = this.lane(pts, 0);
+      g.add(ballast, lane.rails, lane.ties);
+      this.sidings.add(g);
+    }
+  }
+
+  showPreview(pts: THREE.Vector3[] | null, ok: boolean) {
+    if (this.preview) { this.group.remove(this.preview); this.preview.geometry.dispose(); this.preview = null; }
+    if (!pts || pts.length < 2) return;
+    this.preview = new THREE.Mesh(bandGeometry(pts, [{ offset: 0, width: 0.55, y: 0.02, height: 0.1 }]), ok ? this.previewMats.ok : this.previewMats.bad);
+    this.preview.renderOrder = 2;
+    this.group.add(this.preview);
+  }
+
+  showHighlight(e: TEdge | null, ok = false, range?: { from: number; to: number }) {
+    if (this.highlight) { this.group.remove(this.highlight); this.highlight.geometry.dispose(); this.highlight = null; }
+    if (!e) return;
+    const w = e.double ? 1.25 : 0.7;
+    const pts = range ? e.pts.slice(range.from, range.to + 1) : e.pts;
+    this.highlight = new THREE.Mesh(bandGeometry(pts, [{ offset: 0, width: w, y: 0.03, height: 0.12 }]), ok ? this.previewMats.ok : this.previewMats.bad);
+    this.highlight.renderOrder = 2;
+    this.group.add(this.highlight);
+  }
+}

@@ -1,0 +1,41 @@
+# Ironhorse
+
+A 3D railroad strategy game for the browser: lay track across hand-shaped or
+generated territories, build stations, run trains, and grow a rail company.
+
+## Run it
+
+```sh
+npm install
+npm run dev
+```
+
+Then open the URL Vite prints (usually http://localhost:5173).
+
+Dev shortcuts: `?map=valley&seed=42` skips the menu (maps: valley, ridge,
+coast, lakes); add `&demo=1` to start with a line and a train already running.
+
+## Controls
+
+| Action | Input |
+| --- | --- |
+| Pan / rotate / zoom | Left-drag / right-drag / scroll (or WASD, Q/E) |
+| Tools | 1 Inspect, 2 Lay Track (pick a bridge style in the side panel), 3 Station, 4 Double Track, 5 Bulldoze, T Trains |
+| Cancel | Esc or right-click |
+| Pause | Space |
+
+## Layout
+
+- `src/world`: heightmap, region recipes, towns and forests
+- `src/game`: track network and route-finding (`track.ts`), economy and trains (`game.ts`), tunable numbers (`balance.ts`)
+- `src/render`: Three.js scene: terrain, scatter (trees/houses), track, stations, trains, effects
+- `src/ui`: main menu, HUD, and the input controller
+
+## Roadmap
+
+1. ~~Map, track laying, stations, a train on a route~~
+2. ~~Passenger fares and money~~ (basic)
+3. Cargo types, supply/demand pricing, industries and production chains
+4. Locomotive models by era, timeline, upgrades
+5. Rival railroads, stock market, buyouts
+6. Scenarios with goals, save/load, map editor

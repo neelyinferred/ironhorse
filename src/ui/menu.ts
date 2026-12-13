@@ -1,0 +1,122 @@
+import { REGIONS, type MapConfig } from '../world/regions';
+import { generateWorld, type World } from '../world/worldgen';
+import { SEA } from '../world/heightmap';
+import { randomSeed } from '../core/rng';
+import { el } from '../core/util';
+
+/** Draw a top-down color preview of a generated world. */
+function drawPreview(canvas: HTMLCanvasElement, world: World) {
+  const hm = world.hm, n = hm.n;
+  canvas.width = n; canvas.height = n;
+  const ctx = canvas.getContext('2d')!;
+  const img = ctx.createImageData(n, n);
+  for (let z = 0; z < n; z++) {
+    for (let x = 0; x < n; x++) {
+      const h = hm.h[z * n + x], i = (z * n + x) * 4;
+      const shade = 1 + (hm.at(x - 1, z - 1) - h) * -0.25;
+      let r: number, g: number, b: number;
+      if (h < SEA) { const d = Math.min(1, -h / 2); r = 70 - 30 * d; g = 130 - 40 * d; b = 175 - 30 * d; }
+      else if (h < 0.45) { r = 214; g = 197; b = 148; }
+      else if (h > 14.5) { r = 235; g = 235; b = 230; }
+      else if (hm.slope(x, z) > 0.8) { r = 140; g = 134; b = 123; }
+      else { const t = Math.min(1, h / 8); r = 110 + 20 * t; g = 155 - 15 * t; b = 70 + 15 * t; }
+      img.data[i] = r * shade; img.data[i + 1] = g * shade; img.data[i + 2] = b * shade; img.data[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  ctx.fillStyle = 'rgba(40,90,40,0.35)';
+  for (const t of world.trees) if (Math.random() < 0.5) ctx.fillRect(t.x, t.z, 1, 1);
+  for (const t of world.towns) {
+    const r = 1.5 + Math.sqrt(t.pop) / 30;
+    ctx.fillStyle = '#7a2e22';
+    ctx.beginPath(); ctx.arc(t.x, t.z, r, 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+export function showMenu(root: HTMLElement, onStart: (cfg: MapConfig, company: string) => void) {
+  const wrap = el('div', 'menu');
+  wrap.innerHTML = `
+    <div class="menu-card">
+      <div class="menu-title"><h1>IRONHORSE</h1><p>Lay track. Run trains. Build an empire.</p></div>
+      <div class="menu-body">
+        <div class="menu-maps"></div>
+        <div class="menu-detail">
+          <canvas class="menu-preview"></canvas>
+          <div class="menu-blurb"></div>
+          <div class="menu-opts"></div>
+        </div>
+      </div>
+      <div class="menu-foot">
+        <label>Company <input class="menu-company" maxlength="32" value="Ironhorse Rail Co."></label>
+        <button class="btn primary menu-start">Start game</button>
+      </div>
+    </div>`;
+  root.appendChild(wrap);
+
+  const maps = wrap.querySelector('.menu-maps')!;
+  const canvas = wrap.querySelector('canvas')!;
+  const blurb = wrap.querySelector('.menu-blurb')!;
+  const opts = wrap.querySelector('.menu-opts')!;
+
+  let selected = REGIONS[0].id;
+  const custom = { hilliness: 0.45, water: 0.3, towns: 12 };
+  let seed = randomSeed();
+
+  const config = (): MapConfig =>
+    selected === 'custom' ? { kind: 'custom', seed, ...custom } : { kind: 'region', regionId: selected, seed };
+
+  let pending = 0;
+  const refresh = () => {
+    cancelAnimationFrame(pending);
+    pending = requestAnimationFrame(() => drawPreview(canvas, generateWorld(config())));
+  };
+
+  const options = [...REGIONS.map((r) => ({ id: r.id, name: r.name, blurb: r.blurb })),
+    { id: 'custom', name: 'Fictional Map', blurb: 'A brand-new territory generated from scratch. Shape it with the sliders below.' }];
+  const renderList = () => {
+    maps.innerHTML = '';
+    for (const o of options) {
+      const b = el('button', 'map-btn' + (o.id === selected ? ' active' : ''), o.name);
+      b.onclick = () => { selected = o.id; renderList(); renderOpts(); refresh(); };
+      maps.appendChild(b);
+    }
+    blurb.textContent = options.find((o) => o.id === selected)!.blurb;
+  };
+
+  const renderOpts = () => {
+    opts.innerHTML = '';
+    const seedRow = el('div', 'opt-row');
+    seedRow.innerHTML = `<span>${selected === 'custom' ? 'Map seed' : 'Variation'}</span>`;
+    const seedIn = el('input') as HTMLInputElement;
+    seedIn.type = 'number'; seedIn.value = String(seed); seedIn.className = 'seed-in';
+    seedIn.onchange = () => { seed = Math.max(1, Math.floor(Number(seedIn.value) || 1)); refresh(); };
+    const dice = el('button', 'btn small', 'New');
+    dice.title = 'Roll a new variation';
+    dice.onclick = () => { seed = randomSeed(); seedIn.value = String(seed); refresh(); };
+    seedRow.append(seedIn, dice);
+    opts.appendChild(seedRow);
+    if (selected !== 'custom') return;
+    const slider = (label: string, key: 'hilliness' | 'water' | 'towns', min: number, max: number, step: number) => {
+      const row = el('div', 'opt-row');
+      const val = el('b');
+      const fmt = () => (val.textContent = key === 'towns' ? String(custom[key]) : `${Math.round(custom[key] * 100)}%`);
+      const s = el('input') as HTMLInputElement;
+      s.type = 'range'; s.min = String(min); s.max = String(max); s.step = String(step); s.value = String(custom[key]);
+      s.oninput = () => { custom[key] = Number(s.value); fmt(); };
+      s.onchange = refresh;
+      row.append(el('span', '', label), s, val);
+      fmt();
+      opts.appendChild(row);
+    };
+    slider('Hills', 'hilliness', 0, 1, 0.05);
+    slider('Water', 'water', 0, 1, 0.05);
+    slider('Towns', 'towns', 5, 22, 1);
+  };
+
+  renderList(); renderOpts(); refresh();
+  wrap.querySelector<HTMLButtonElement>('.menu-start')!.onclick = () => {
+    const name = wrap.querySelector<HTMLInputElement>('.menu-company')!.value.trim() || 'Ironhorse Rail Co.';
+    wrap.remove();
+    onStart(config(), name);
+  };
+}

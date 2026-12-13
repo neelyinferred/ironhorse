@@ -1,0 +1,97 @@
+// All the tunable numbers in one place.
+
+export const START_YEAR = 1830;
+export const START_MONEY = 300_000;
+
+// Construction
+export const TRACK_PER_UNIT = 1_000;
+export const EARTHWORK_PER_UNIT_RISE = 2_500;
+export const BRIDGE_PER_UNIT = 5_000;
+export const STATION_COST = 20_000;
+export const TRAIN_COST = 40_000;
+export const REFUND = 0.5;
+
+// Upkeep (per month)
+export const TRACK_MAINT = 40; // per unit of track
+export const STATION_MAINT = 300;
+export const TRAIN_MAINT = 1_200;
+
+// Passengers
+export const CATCHMENT = 7; // station radius, world units
+export const PAX_PER_POP_PER_DAY = 0.0011; // new travellers turning up at the station
+export const FARE_PER_UNIT = 4; // $ per passenger per unit of distance
+export const MAX_WAITING_SHARE = 0.06; // of served population
+
+// Trains
+export const DAYS_PER_SECOND = 1; // at 1x speed
+export const ACCEL = 1.2;
+export const DECEL = 2;
+export const MIN_DWELL_DAYS = 1.5; // shortest stop at a station
+export const UNLOAD_PER_CAR_DAY = 30; // passengers stepping off, per car per day
+export const BOARD_PER_CAR_DAY = 20; // passengers boarding, per car per day
+export const DISPLAY_MPH = 12; // units/day -> displayed mph
+
+export interface EngineType {
+  id: string;
+  name: string;
+  cost: number;
+  maxCars: number;
+  vmax: number; // units per day on the level
+  power: number; // how well it copes with load on grades
+  upkeep: number; // per month
+  scale: number; // model size
+}
+
+export const ENGINES: EngineType[] = [
+  { id: 'light', name: 'Light 4-4-0', cost: 30_000, maxCars: 3, vmax: 2.8, power: 1.0, upkeep: 900, scale: 1.0 },
+  { id: 'mogul', name: 'Mogul 2-6-0', cost: 52_000, maxCars: 5, vmax: 2.6, power: 1.5, upkeep: 1_400, scale: 1.12 },
+  { id: 'consolidation', name: 'Consolidation 2-8-0', cost: 80_000, maxCars: 8, vmax: 2.35, power: 2.1, upkeep: 2_000, scale: 1.25 },
+];
+export const engineById = (id: string) => ENGINES.find((e) => e.id === id) ?? ENGINES[0];
+/** Cheapest engine that can pull this many cars (null if none can). */
+export const engineFor = (cars: number) => ENGINES.find((e) => e.maxCars >= cars) ?? null;
+
+export interface CarType {
+  id: string;
+  name: string;
+  cost: number;
+  capacity: number;
+  unit: string;
+  upkeep: number;
+}
+
+// More car types arrive with cargo and industries.
+export const CAR_TYPES: CarType[] = [
+  { id: 'pax', name: 'Passenger car', cost: 6_000, capacity: 40, unit: 'passengers', upkeep: 150 },
+];
+export const carById = (id: string) => CAR_TYPES.find((c) => c.id === id) ?? CAR_TYPES[0];
+
+export const LOCO_LEN = 1.0;
+export const TENDER_LEN = 0.6;
+export const CAR_LEN = 0.9;
+export const GAP = 0.08;
+export function trainLength(cars: number, engineId = 'light') {
+  const k = engineById(engineId).scale;
+  return (LOCO_LEN + TENDER_LEN) * k + GAP + cars * (GAP + CAR_LEN);
+}
+/** Station sidings are sized for a train of this many cars behind a mid-size engine. */
+export const SIDING_CARS = 5;
+export const SIDING_LEN = trainLength(SIDING_CARS, 'mogul');
+
+// Bridges: any water crossing or tall gap needs one.
+export interface BridgeType {
+  id: string;
+  name: string;
+  costPerUnit: number;
+  speedCap: number; // units/day on the bridge (Infinity = none)
+  maxLen: number; // longest single bridge
+  upkeep: number; // per unit per month
+  blurb: string;
+}
+export const BRIDGE_TYPES: BridgeType[] = [
+  { id: 'trestle', name: 'Timber Trestle', costPerUnit: 3_000, speedCap: 1.4, maxLen: 10, upkeep: 60, blurb: 'Cheap and quick. Trains must slow down, and the timber needs constant repair.' },
+  { id: 'stone', name: 'Stone Arch Viaduct', costPerUnit: 6_500, speedCap: 2.3, maxLen: 20, upkeep: 20, blurb: 'Solid masonry that lasts. Gentle speed limit.' },
+  { id: 'truss', name: 'Iron Truss', costPerUnit: 9_500, speedCap: Infinity, maxLen: 40, upkeep: 35, blurb: 'Full speed and long spans.' },
+  { id: 'steelarch', name: 'Steel Arch', costPerUnit: 15_000, speedCap: Infinity, maxLen: Infinity, upkeep: 30, blurb: 'The showpiece. Crosses anything at full speed.' },
+];
+export const bridgeById = (id: string) => BRIDGE_TYPES.find((b) => b.id === id) ?? BRIDGE_TYPES[0];

@@ -1,0 +1,112 @@
+import type { Game } from '../game/game';
+import { el, fmtMoney } from '../core/util';
+
+export type Tool = 'inspect' | 'track' | 'station' | 'double' | 'bulldoze' | 'route';
+
+export const TOOLS: { id: Tool; label: string; key: string; icon: string; hint: string }[] = [
+  { id: 'inspect', label: 'Inspect', key: '1', icon: '&#9906;', hint: 'Click a train, station or town for details. Drag to pan, right-drag to rotate, scroll to zoom. WASD / QE also work.' },
+  { id: 'track', label: 'Lay Track', key: '2', icon: '&#9552;', hint: 'Click to start, click again to lay a section. Keep clicking to continue. Right-click or Esc to stop. Start on existing track to branch off.' },
+  { id: 'station', label: 'Station', key: '3', icon: '&#8962;', hint: 'Click on your track near a town. The circle shows which towns the station will serve.' },
+  { id: 'double', label: 'Double Track', key: '4', icon: '&#8214;', hint: 'Click a single-track section to lay a second track beside it. Trains can then pass each other anywhere along it, with no waiting at signals.' },
+  { id: 'bulldoze', label: 'Bulldoze', key: '5', icon: '&#10006;', hint: 'Click a track section or station to remove it (half the cost refunded).' },
+];
+
+/** Static DOM chrome: top bar, toolbar, side panel, hints, toasts, tooltip. */
+export class Hud {
+  root = el('div', 'hud');
+  private money = el('div', 'stat money');
+  private date = el('div', 'stat date');
+  private speedBtns: HTMLButtonElement[] = [];
+  private toolBtns = new Map<Tool, HTMLButtonElement>();
+  panel = el('div', 'panel');
+  private hint = el('div', 'hint');
+  private toasts = el('div', 'toasts');
+  private tip = el('div', 'tooltip');
+  onTool: (t: Tool) => void = () => {};
+  onTrains: () => void = () => {};
+  panelPressed = false;
+
+  constructor(private game: Game, parent: HTMLElement) {
+    const bar = el('div', 'topbar');
+    const title = el('div', 'title', `<b>${escapeHtml(game.company)}</b><span>${escapeHtml(game.world.name)}</span>`);
+    const speed = el('div', 'speed');
+    const speeds: [string, number][] = [['&#10074;&#10074;', 0], ['1&times;', 1], ['2&times;', 2], ['4&times;', 4]];
+    for (const [label, s] of speeds) {
+      const b = el('button', 'btn small', label);
+      b.title = s === 0 ? 'Pause (Space)' : `Speed ${s}x`;
+      b.onclick = () => this.setSpeed(s);
+      speed.appendChild(b);
+      this.speedBtns.push(b);
+    }
+    const menuBtn = el('button', 'btn small', 'Menu');
+    menuBtn.onclick = () => { if (confirm('Leave this game and return to the main menu? Progress is not saved yet.')) location.reload(); };
+    bar.append(title, this.money, this.date, speed, menuBtn);
+
+    const toolbar = el('div', 'toolbar');
+    for (const t of TOOLS) {
+      const b = el('button', 'tool', `<i>${t.icon}</i><span>${t.label}</span><kbd>${t.key}</kbd>`);
+      b.onclick = () => this.onTool(t.id);
+      toolbar.appendChild(b);
+      this.toolBtns.set(t.id, b);
+    }
+    const trains = el('button', 'tool', `<i>&#128642;</i><span>Trains</span><kbd>T</kbd>`);
+    trains.onclick = () => this.onTrains();
+    toolbar.appendChild(trains);
+
+    this.panel.addEventListener('pointerdown', () => (this.panelPressed = true));
+    window.addEventListener('pointerup', () => setTimeout(() => (this.panelPressed = false), 0));
+
+    this.root.append(bar, toolbar, this.panel, this.hint, this.toasts, this.tip);
+    parent.appendChild(this.root);
+    this.setSpeed(1);
+  }
+
+  setSpeed(s: number) {
+    if (s === 0) this.game.paused = true;
+    else { this.game.paused = false; this.game.speed = s; }
+    const active = this.game.paused ? 0 : this.game.speed;
+    this.speedBtns.forEach((b, i) => b.classList.toggle('active', [0, 1, 2, 4][i] === active));
+  }
+
+  togglePause() { this.setSpeed(this.game.paused ? this.game.speed : 0); }
+
+  setTool(t: Tool) {
+    for (const [id, b] of this.toolBtns) b.classList.toggle('active', id === t);
+    const def = TOOLS.find((x) => x.id === t);
+    this.hint.textContent = def ? def.hint : 'Click stations on the map to add them as stops, in order. The train loops back to the first stop.';
+  }
+
+  showPanel(html: string | null) {
+    this.panel.classList.toggle('open', html !== null);
+    if (html !== null && this.panel.innerHTML !== html) this.panel.innerHTML = html;
+  }
+
+  toast(text: string, kind: 'good' | 'bad' | 'info' = 'info') {
+    const t = el('div', `toast ${kind}`, escapeHtml(text));
+    this.toasts.appendChild(t);
+    setTimeout(() => t.classList.add('fade'), kind === 'bad' ? 3500 : 5000);
+    setTimeout(() => t.remove(), kind === 'bad' ? 4200 : 5700);
+    while (this.toasts.children.length > 4) this.toasts.firstChild!.remove();
+  }
+
+  tooltip(html: string | null, x = 0, y = 0, bad = false) {
+    this.tip.style.display = html ? 'block' : 'none';
+    if (!html) return;
+    this.tip.innerHTML = html;
+    this.tip.classList.toggle('bad', bad);
+    this.tip.style.left = `${x + 18}px`;
+    this.tip.style.top = `${y + 14}px`;
+  }
+
+  update() {
+    const g = this.game;
+    this.money.textContent = fmtMoney(g.money);
+    this.money.classList.toggle('neg', g.money < 0);
+    this.money.title = `Last month: fares ${fmtMoney(g.lastMonth.income)}, upkeep ${fmtMoney(g.lastMonth.upkeep)}, construction ${fmtMoney(g.lastMonth.build)}`;
+    this.date.textContent = g.dateLabel();
+  }
+}
+
+export function escapeHtml(s: string) {
+  return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+}

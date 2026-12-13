@@ -1,0 +1,339 @@
+import * as THREE from 'three';
+import { CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+import type { Game, Train } from '../game/game';
+import { SEA } from '../world/heightmap';
+import { View } from './view';
+import { buildTerrain } from './terrainView';
+import { buildForest, buildTowns, type Scatter } from './scatter';
+import { TrackView } from './trackView';
+import { StationView } from './stationView';
+import { TrainView } from './trainView';
+import { Effects, Floaters, Walkers } from './fx';
+import { RouteView } from './routeView';
+import { SignalView } from './signalView';
+import { smoothstep } from '../core/util';
+import * as B from '../game/balance';
+import { fmtMoney } from '../core/util';
+
+/** Everything 3D for a running game, kept in sync with game events. */
+const PAX_PER_WALKER = 2;
+
+export class GameView {
+  view: View;
+  track: TrackView;
+  private forest: Scatter;
+  private houses: Scatter;
+  private stations = new Map<number, StationView>();
+  private trains = new Map<number, TrainView>();
+  private townLabels = new Map<number, CSS2DObject>();
+  private fx = new Effects();
+  route: RouteView;
+  private signals: SignalView;
+  private sidingsDirty = true;
+  private dying: StationView[] = [];
+  private floaters = new Floaters();
+  private cursor: THREE.Mesh;
+  private ring: THREE.LineLoop;
+  private raycaster = new THREE.Raycaster();
+  private smokeAcc = new Map<number, number>();
+  private walkers = new Walkers();
+  private paxSeen = new Map<number, { pax: number; acc: number }>();
+
+  constructor(container: HTMLElement, private game: Game) {
+    const world = game.world, hm = world.hm;
+    this.view = new View(container, hm.n - 1);
+    const scene = this.view.scene;
+    scene.add(buildTerrain(hm));
+    this.forest = buildForest(world);
+    this.houses = buildTowns(world, hm);
+    this.track = new TrackView(hm);
+    scene.add(this.forest.group, this.houses.group, this.track.group, this.fx.group, this.floaters.group, this.walkers.mesh);
+    this.route = new RouteView(game);
+    this.signals = new SignalView(game);
+    scene.add(this.signals.group);
+    scene.add(this.route.group);
+
+    // Construction crew: dust at the head of new track, clearing trees as it goes.
+    let kick = 0;
+    this.track.onWork = (pts, head, side) => {
+      this.forest.clearNear(pts, 0.6);
+      this.houses.clearNear(pts, 0.55);
+      kick += pts.length;
+      while (kick >= 2) { kick -= 2; this.fx.dustKick(head, side); }
+    };
+
+    for (const t of world.towns) {
+      const div = document.createElement('div');
+      div.className = 'town-label';
+      const obj = new CSS2DObject(div);
+      obj.position.set(t.x, Math.max(hm.get(t.x, t.z), SEA) + 2.4, t.z);
+      scene.add(obj);
+      this.townLabels.set(t.id, obj);
+    }
+    this.refreshTownLabels();
+
+    this.cursor = new THREE.Mesh(
+      new THREE.TorusGeometry(0.45, 0.06, 6, 24).rotateX(Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false, transparent: true, opacity: 0.9 }),
+    );
+    this.cursor.renderOrder = 10;
+    this.cursor.visible = false;
+    scene.add(this.cursor);
+
+    this.ring = new THREE.LineLoop(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xfff6c8, transparent: true, opacity: 0.9 }));
+    this.ring.visible = false;
+    scene.add(this.ring);
+
+    game.on((e) => {
+      switch (e.type) {
+        case 'edgeAdded':
+          this.track.addEdge(e.edge, e.built ? 'full' : 'none');
+          if (e.built) this.fx.dustBurst(e.edge.pts[0], 0.4, 6, 0.7);
+          break;
+        case 'edgeUpgraded': {
+          this.track.removeEdge(e.edge.id);
+          this.track.addEdge(e.edge, 'second');
+          const pts = e.edge.pts;
+          for (let i = 0; i < pts.length; i += Math.max(3, Math.floor(pts.length / 12))) this.fx.dustBurst(pts[i], 0.3, 2, 0.6);
+          break;
+        }
+        case 'bridgeChanged': {
+          this.track.removeEdge(e.edge.id);
+          this.track.addEdge(e.edge, 'none');
+          const br = e.edge.bridges[e.index];
+          if (br) for (let i = br.from; i <= br.to; i += 3) this.fx.dustBurst(e.edge.pts[i], 0.5, 3, 0.9);
+          break;
+        }
+        case 'blocks': this.signals.rebuild(); this.sidingsDirty = true; break;
+        case 'edgeRemoved':
+          this.track.removeEdge(e.id);
+          if (e.demolished) {
+            const pts = e.demolished;
+            const every = Math.max(2, Math.floor(pts.length / 25));
+            for (let i = 0; i < pts.length; i += every) this.fx.dustBurst(pts[i], 0.25, 2, 0.7);
+          }
+          break;
+        case 'stationAdded': {
+          const sv = new StationView(e.station, true);
+          this.stations.set(e.station.id, sv);
+          scene.add(sv.group);
+          const s = e.station;
+          const side = new THREE.Vector3(-s.dir.y, 0, s.dir.x), along = new THREE.Vector3(s.dir.x, 0, s.dir.y);
+          const pts: THREE.Vector3[] = [];
+          for (let a = -1.3; a <= 1.3; a += 0.4) for (let b = 0.3; b <= 1.9; b += 0.4) {
+            pts.push(new THREE.Vector3(s.x, s.y, s.z).addScaledVector(along, a).addScaledVector(side, b));
+          }
+          this.forest.clearNear(pts, 0.5); this.houses.clearNear(pts, 0.5);
+          this.fx.dustBurst(sv.center(), 1.3, 45, 1.1);
+          break;
+        }
+        case 'stationRemoved': {
+          const sv = this.stations.get(e.id);
+          if (sv) { sv.demolish(); this.dying.push(sv); this.stations.delete(e.id); this.fx.dustBurst(sv.center(), 1.2, 40, 1); }
+          break;
+        }
+        case 'trainAdded': {
+          const tv = new TrainView(e.train);
+          this.trains.set(e.train.id, tv);
+          scene.add(tv.group);
+          tv.update(e.train);
+          this.fx.steamBurst(tv.smokeOrigin(new THREE.Vector3()), 26);
+          break;
+        }
+        case 'trainChanged': {
+          const old = this.trains.get(e.train.id);
+          if (old) { scene.remove(old.group); old.dispose(); }
+          const tv = new TrainView(e.train);
+          this.trains.set(e.train.id, tv);
+          scene.add(tv.group);
+          tv.update(e.train);
+          this.fx.steamBurst(tv.smokeOrigin(new THREE.Vector3()), 14);
+          break;
+        }
+        case 'trainRemoved': {
+          const tv = this.trains.get(e.id);
+          if (tv) { scene.remove(tv.group); tv.dispose(); this.trains.delete(e.id); }
+          break;
+        }
+        case 'revenue': this.floaters.add(e.pos, '+' + fmtMoney(e.amount)); break;
+        case 'towns': this.refreshTownLabels(); break;
+      }
+    });
+  }
+
+  refreshTownLabels(highlight: Set<number> = new Set()) {
+    for (const t of this.game.world.towns) {
+      const el = this.townLabels.get(t.id)!.element;
+      el.innerHTML = `<b>${t.name}</b><span>${t.pop.toLocaleString('en-US')}</span>`;
+      el.classList.toggle('highlight', highlight.has(t.id));
+    }
+  }
+
+  // ------------------------------------------------------------ overlays
+
+  setCursor(pos: THREE.Vector3 | null, color = 0xffffff, scale = 1) {
+    this.cursor.visible = !!pos;
+    if (!pos) return;
+    this.cursor.position.copy(pos).add(new THREE.Vector3(0, 0.15, 0));
+    this.cursor.scale.setScalar(scale);
+    (this.cursor.material as THREE.MeshBasicMaterial).color.setHex(color);
+  }
+
+  /** Catchment circle draped over the terrain. */
+  setRing(x: number | null, z = 0, r = 0) {
+    this.ring.visible = x !== null;
+    if (x === null) return;
+    const hm = this.game.world.hm, pts: number[] = [];
+    for (let i = 0; i < 96; i++) {
+      const a = (i / 96) * Math.PI * 2;
+      const px = x + Math.cos(a) * r, pz = z + Math.sin(a) * r;
+      pts.push(px, Math.max(hm.get(px, pz), SEA) + 0.2, pz);
+    }
+    this.ring.geometry.dispose();
+    this.ring.geometry = new THREE.BufferGeometry();
+    this.ring.geometry.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+  }
+
+  // -------------------------------------------------------------- picking
+
+  private ray(cx: number, cy: number) {
+    const r = this.view.renderer.domElement.getBoundingClientRect();
+    const ndc = new THREE.Vector2(((cx - r.left) / r.width) * 2 - 1, -((cy - r.top) / r.height) * 2 + 1);
+    this.raycaster.setFromCamera(ndc, this.view.camera);
+    return this.raycaster.ray;
+  }
+
+  /** March the ray across the heightmap (water counts as ground). */
+  pickGround(cx: number, cy: number): THREE.Vector3 | null {
+    const { origin: o, direction: d } = this.ray(cx, cy);
+    const hm = this.game.world.hm, n = hm.n - 1;
+    const ground = (x: number, z: number) => Math.max(hm.get(x, z), SEA);
+    let t = o.y > 25 && d.y < 0 ? (o.y - 25) / -d.y : 0;
+    let prev = t;
+    for (; t < 1500; t += 0.4) {
+      const x = o.x + d.x * t, y = o.y + d.y * t, z = o.z + d.z * t;
+      if (y < -6) return null;
+      if (x >= 0 && z >= 0 && x <= n && z <= n && y <= ground(x, z)) {
+        let lo = prev, hi = t;
+        for (let i = 0; i < 12; i++) {
+          const m = (lo + hi) / 2;
+          const mx = o.x + d.x * m, mz = o.z + d.z * m;
+          if (o.y + d.y * m <= ground(mx, mz)) hi = m; else lo = m;
+        }
+        const px = o.x + d.x * hi, pz = o.z + d.z * hi;
+        return new THREE.Vector3(px, ground(px, pz), pz);
+      }
+      prev = t;
+    }
+    return null;
+  }
+
+  pickTrain(cx: number, cy: number): number | null {
+    this.ray(cx, cy);
+    const hits = this.raycaster.intersectObjects([...this.trains.values()].map((t) => t.group), true);
+    return hits.length ? (hits[0].object.userData.trainId as number) : null;
+  }
+
+  pickStation(cx: number, cy: number): number | null {
+    this.ray(cx, cy);
+    const hits = this.raycaster.intersectObjects([...this.stations.values()].map((s) => s.group), true);
+    for (const h of hits) {
+      let o: THREE.Object3D | null = h.object;
+      while (o && o.userData.stationId === undefined) o = o.parent;
+      if (o) return o.userData.stationId as number;
+    }
+    return null;
+  }
+
+  cameraDistance() {
+    return this.view.camera.position.distanceTo(this.view.controls.target);
+  }
+
+  // ---------------------------------------------------------------- frame
+
+  /** Each station gets a passing siding on the far side from the depot. */
+  private rebuildSidings() {
+    const g = this.game, paths: THREE.Vector3[][] = [];
+    const L = B.SIDING_LEN;
+    const span = L + 3;
+    for (const st of g.stations.values()) {
+      const node = g.net.nodes.get(st.nodeId);
+      if (!node || !node.edges.length) continue;
+      const off = g.sidingOffset(st);
+      const away = new THREE.Vector3(st.dir.y, 0, -st.dir.x);
+      // Main line through the station, as (point, distance from station) pairs.
+      const sides = node.edges.slice(0, 2).map((id) => {
+        const e = g.net.edges.get(id)!;
+        const pts = e.a === node.id ? e.pts : e.pts.slice().reverse();
+        const out: { p: THREE.Vector3; u: number }[] = [];
+        let u = 0;
+        for (let i = 1; i < pts.length && u < span; i++) { u += pts[i].distanceTo(pts[i - 1]); out.push({ p: pts[i], u }); }
+        return out;
+      });
+      const line = [...(sides[1] ?? []).reverse(), { p: new THREE.Vector3(node.x, node.y, node.z), u: 0 }, ...sides[0]];
+      const w = (u: number) => 1 - smoothstep(L + 0.2, L + 2.7, u);
+      const pts = line.filter((q) => w(q.u) > 0.001 || q.u < span)
+        .map((q) => q.p.clone().addScaledVector(away, off * w(q.u)));
+      paths.push(pts);
+      this.forest.clearNear(pts, 0.5); this.houses.clearNear(pts, 0.45);
+    }
+    this.track.setSidings(paths);
+  }
+
+  /** Little figures walking on and off as a standing train's load changes. */
+  private passengers(t: Train, tv: TrainView) {
+    const seen = this.paxSeen.get(t.id) ?? { pax: t.pax, acc: 0 };
+    this.paxSeen.set(t.id, seen);
+    const delta = t.pax - seen.pax;
+    seen.pax = t.pax;
+    const sv = t.state === 'loading' && t.at.station !== null ? this.stations.get(t.at.station) : undefined;
+    if (!sv || Math.abs(delta) < 1e-6) { seen.acc = 0; return; }
+    seen.acc += Math.abs(delta) / PAX_PER_WALKER;
+    const n = Math.min(6, Math.floor(seen.acc)); // keep fast-forward from flooding the platform
+    seen.acc -= Math.floor(seen.acc);
+    const boarding = delta > 0;
+    const door = new THREE.Vector3(), plat = new THREE.Vector3();
+    for (let i = 0; i < n; i++) {
+      if (!tv.carPos(tv.activeCar(t.pax, boarding), door)) return;
+      door.x += (Math.random() - 0.5) * 0.4; door.z += (Math.random() - 0.5) * 0.4;
+      door.y -= 0.02;
+      sv.platformPoint(door, plat);
+      if (boarding) this.walkers.add(plat, door, i * 0.12);
+      else this.walkers.add(door, plat, i * 0.12);
+    }
+  }
+
+  frame(dt: number, render = true) {
+    this.view.update(dt);
+    if (this.sidingsDirty) { this.sidingsDirty = false; this.rebuildSidings(); }
+    this.signals.update();
+    const g = this.game;
+    this.track.update(dt);
+    for (const sv of this.stations.values()) sv.update(dt);
+    this.dying = this.dying.filter((sv) => {
+      if (!sv.update(dt)) return true;
+      this.view.scene.remove(sv.group); sv.dispose();
+      return false;
+    });
+    const simDt = g.paused ? 0 : dt * Math.min(g.speed, 2);
+    const tmp = new THREE.Vector3();
+    for (const [id, tv] of this.trains) {
+      const t = g.trains.get(id);
+      if (!t) continue;
+      tv.update(t, dt);
+      this.passengers(t, tv);
+      if (simDt > 0 && t.leg) {
+        const rate = t.state === 'running' ? 6 + t.v * 4 : 1.2;
+        const acc = (this.smokeAcc.get(id) ?? 0) + simDt * rate;
+        const puffs = Math.floor(acc);
+        for (let i = 0; i < puffs; i++) this.fx.chimney(tv.smokeOrigin(tmp), t.state === 'running' ? 1 : 0.4);
+        this.smokeAcc.set(id, acc - puffs);
+      }
+    }
+    for (const sv of this.stations.values()) sv.setCrowd(g.stations.get(sv.station.id)?.waiting ?? 0);
+    this.fx.update(dt);
+    this.walkers.update(dt);
+    this.floaters.update(dt);
+    if (render) this.view.render();
+  }
+}

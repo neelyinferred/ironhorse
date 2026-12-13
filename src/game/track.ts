@@ -1,0 +1,493 @@
+import * as THREE from 'three';
+import { Heightmap, SEA } from '../world/heightmap';
+import * as B from './balance';
+
+export const STEP = 0.25; // spacing of points along track
+export const DECK = SEA + 0.55; // bridge deck height over water
+export const MIN_RADIUS = 2.5;
+export const GRADE_DISPLAY = 20; // slope -> displayed percent
+export const MAX_SLOPE = 0.5; // 10% displayed
+const MAX_LEN = 45;
+
+export interface TNode {
+  id: number;
+  x: number;
+  y: number;
+  z: number;
+  edges: number[];
+  stationId?: number;
+}
+
+export interface TEdge {
+  id: number;
+  a: number;
+  b: number;
+  pts: THREE.Vector3[];
+  len: number;
+  maxSlope: number;
+  cost: number;
+  double: boolean;
+  bridges: Bridge[];
+}
+
+/** A bridge over point indices [from, to] of an edge. */
+export interface Bridge {
+  from: number;
+  to: number;
+  type: string;
+}
+
+export const bridgeLength = (b: Bridge) => (b.to - b.from) * STEP;
+
+export type Endpoint =
+  | { kind: 'node'; nodeId: number; x: number; z: number }
+  | { kind: 'edge'; edgeId: number; index: number; x: number; z: number }
+  | { kind: 'free'; x: number; z: number };
+
+export interface Plan {
+  pts: THREE.Vector3[];
+  len: number;
+  maxSlope: number;
+  bridgeLen: number;
+  cost: number;
+  valid: boolean;
+  reason?: string;
+  bridges: Bridge[];
+}
+
+export interface Leg {
+  pts: THREE.Vector3[];
+  cum: number[];
+  len: number;
+  edges: number[];
+  dirs: boolean[]; // traversed a->b?
+  starts: number[]; // distance along the leg where each edge begins
+  lane: number[]; // per point: sideways offset of the running line (double track keeps right)
+  limit: number[]; // per point: speed limit (Infinity = none), from bridges
+}
+
+export const LANE = 0.3; // half the spacing between the two tracks of double track
+
+function pathLength(pts: THREE.Vector3[]) {
+  let l = 0;
+  for (let i = 1; i < pts.length; i++) l += pts[i].distanceTo(pts[i - 1]);
+  return l;
+}
+
+function maxSlopeOf(pts: THREE.Vector3[]) {
+  let m = 0;
+  for (let i = 0; i + 4 < pts.length; i++) {
+    const run = Math.hypot(pts[i + 4].x - pts[i].x, pts[i + 4].z - pts[i].z) || 1;
+    m = Math.max(m, Math.abs(pts[i + 4].y - pts[i].y) / run);
+  }
+  return m;
+}
+
+const v2 = (x: number, z: number) => new THREE.Vector2(x, z);
+
+export class TrackNet {
+  nodes = new Map<number, TNode>();
+  edges = new Map<number, TEdge>();
+  /** Edges that were split, so stale references (e.g. in a running train's leg) can be resolved. */
+  splitFrom = new Map<number, [number, number]>();
+  private nextId = 1;
+
+  constructor(public hm: Heightmap) {}
+
+  addNode(x: number, y: number, z: number): TNode {
+    const node: TNode = { id: this.nextId++, x, y, z, edges: [] };
+    this.nodes.set(node.id, node);
+    return node;
+  }
+
+  addEdge(a: number, b: number, pts: THREE.Vector3[], cost: number, bridges: Bridge[] = []): TEdge {
+    const e: TEdge = { id: this.nextId++, a, b, pts, len: pathLength(pts), maxSlope: maxSlopeOf(pts), cost, double: false, bridges };
+    this.edges.set(e.id, e);
+    this.nodes.get(a)!.edges.push(e.id);
+    this.nodes.get(b)!.edges.push(e.id);
+    return e;
+  }
+
+  removeEdge(id: number): TEdge | undefined {
+    const e = this.edges.get(id);
+    if (!e) return;
+    this.edges.delete(id);
+    for (const nid of [e.a, e.b]) {
+      const n = this.nodes.get(nid);
+      if (n) n.edges = n.edges.filter((x) => x !== id);
+    }
+    return e;
+  }
+
+  /** Split an edge at a point index, returning the new middle node and the two new edges. */
+  splitEdge(edgeId: number, index: number): { node: TNode; e1: TEdge; e2: TEdge; removed: TEdge } {
+    const e = this.edges.get(edgeId)!;
+    index = Math.max(1, Math.min(e.pts.length - 2, index));
+    const p = e.pts[index];
+    const node = this.addNode(p.x, p.y, p.z);
+    const f = index / (e.pts.length - 1);
+    this.removeEdge(edgeId);
+    const clip = (lo: number, hi: number, shift: number) => e.bridges
+      .map((br) => ({ ...br, from: Math.max(br.from, lo) - shift, to: Math.min(br.to, hi) - shift }))
+      .filter((br) => br.to - br.from >= 1);
+    const e1 = this.addEdge(e.a, node.id, e.pts.slice(0, index + 1), e.cost * f, clip(0, index, 0));
+    const e2 = this.addEdge(node.id, e.b, e.pts.slice(index), e.cost * (1 - f), clip(index, e.pts.length - 1, index));
+    e1.double = e2.double = e.double;
+    this.splitFrom.set(e.id, [e1.id, e2.id]);
+    return { node, e1, e2, removed: e };
+  }
+
+  /** Horizontal direction leaving `nodeId` along `edge`. */
+  leavingDir(nodeId: number, edge: TEdge): THREE.Vector2 {
+    const p = edge.pts, k = Math.min(4, p.length - 1);
+    const [from, to] = edge.a === nodeId ? [p[0], p[k]] : [p[p.length - 1], p[p.length - 1 - k]];
+    return v2(to.x - from.x, to.z - from.z).normalize();
+  }
+
+  /** Horizontal direction of travel when finishing `edge`. */
+  arrivingDir(edge: TEdge, forward: boolean): THREE.Vector2 {
+    const p = edge.pts, k = Math.min(4, p.length - 1);
+    const [from, to] = forward ? [p[p.length - 1 - k], p[p.length - 1]] : [p[k], p[0]];
+    return v2(to.x - from.x, to.z - from.z).normalize();
+  }
+
+  nearestNode(x: number, z: number, maxD: number): TNode | null {
+    let best: TNode | null = null, bd = maxD;
+    for (const n of this.nodes.values()) {
+      const d = Math.hypot(n.x - x, n.z - z);
+      if (d < bd) { bd = d; best = n; }
+    }
+    return best;
+  }
+
+  nearestEdgePoint(x: number, z: number, maxD: number): { edge: TEdge; index: number; dist: number } | null {
+    let best: { edge: TEdge; index: number; dist: number } | null = null;
+    for (const e of this.edges.values()) {
+      for (let i = 0; i < e.pts.length; i++) {
+        const d = Math.hypot(e.pts[i].x - x, e.pts[i].z - z);
+        if (d < maxD && (!best || d < best.dist)) best = { edge: e, index: i, dist: d };
+      }
+    }
+    if (!best) return null;
+    // Too close to an end: caller should use the node instead.
+    if (best.index < 3 || best.index > best.edge.pts.length - 4) return null;
+    return best;
+  }
+
+  endpointXZ(ep: Endpoint): THREE.Vector2 {
+    if (ep.kind === 'node') { const n = this.nodes.get(ep.nodeId)!; return v2(n.x, n.z); }
+    if (ep.kind === 'edge') { const p = this.edges.get(ep.edgeId)!.pts[ep.index]; return v2(p.x, p.z); }
+    return v2(ep.x, ep.z);
+  }
+
+  private endpointY(ep: Endpoint): number | null {
+    if (ep.kind === 'node') return this.nodes.get(ep.nodeId)!.y;
+    if (ep.kind === 'edge') return this.edges.get(ep.edgeId)!.pts[ep.index].y;
+    return null;
+  }
+
+  /**
+   * Track must join existing track smoothly. Returns the required travel
+   * direction at this endpoint, null if it is free, or 'sharp' if no
+   * smooth join is possible from this direction.
+   */
+  private joinTangent(ep: Endpoint, dir: THREE.Vector2, isStart: boolean): THREE.Vector2 | null | 'sharp' {
+    let cands: THREE.Vector2[] = [];
+    if (ep.kind === 'node') {
+      const node = this.nodes.get(ep.nodeId)!;
+      cands = node.edges.map((id) => {
+        const u = this.leavingDir(node.id, this.edges.get(id)!);
+        return isStart ? u.negate() : u;
+      });
+    } else if (ep.kind === 'edge') {
+      const p = this.edges.get(ep.edgeId)!.pts, i = ep.index;
+      const t = v2(p[i + 2].x - p[i - 2].x, p[i + 2].z - p[i - 2].z).normalize();
+      cands = [t, t.clone().negate()];
+    }
+    if (cands.length === 0) return null;
+    let best: THREE.Vector2 | null = null, bd = 0.05;
+    for (const c of cands) { const d = c.dot(dir); if (d > bd) { bd = d; best = c; } }
+    return best ?? 'sharp';
+  }
+
+  plan(start: Endpoint, end: Endpoint, bridgeType = 'trestle'): Plan {
+    const hm = this.hm;
+    const A = this.endpointXZ(start), Bp = this.endpointXZ(end);
+    const D = Bp.clone().sub(A), L = D.length();
+    const fail = (reason: string, pts: THREE.Vector3[] = []): Plan =>
+      ({ pts, len: L, maxSlope: 0, bridgeLen: 0, cost: 0, valid: false, reason, bridges: [] });
+    if (L < 0.5) return fail('Too short');
+    const dir = D.clone().normalize();
+
+    const tA = this.joinTangent(start, dir, true);
+    const tB = this.joinTangent(end, dir, false);
+
+    // Cubic Bezier between endpoints, honoring join directions.
+    const k = L * 0.42;
+    const P1 = tA instanceof THREE.Vector2 ? A.clone().addScaledVector(tA, k) : A.clone().addScaledVector(D, 1 / 3);
+    const P2 = tB instanceof THREE.Vector2 ? Bp.clone().addScaledVector(tB, -k) : A.clone().addScaledVector(D, 2 / 3);
+    const dense: THREE.Vector2[] = [];
+    const S = Math.max(40, Math.ceil(L * 12));
+    for (let i = 0; i <= S; i++) {
+      const t = i / S, u = 1 - t;
+      dense.push(v2(
+        u * u * u * A.x + 3 * u * u * t * P1.x + 3 * u * t * t * P2.x + t * t * t * Bp.x,
+        u * u * u * A.y + 3 * u * u * t * P1.y + 3 * u * t * t * P2.y + t * t * t * Bp.y,
+      ));
+    }
+    // Resample to even spacing.
+    const flat: THREE.Vector2[] = [dense[0].clone()];
+    let acc = 0;
+    for (let i = 1; i < dense.length; i++) {
+      let seg = dense[i].distanceTo(dense[i - 1]);
+      let from = dense[i - 1].clone();
+      while (acc + seg >= STEP) {
+        const need = STEP - acc;
+        from = from.clone().lerp(dense[i], need / seg);
+        flat.push(from);
+        seg -= need; acc = 0;
+      }
+      acc += seg;
+    }
+    if (flat[flat.length - 1].distanceTo(Bp) < STEP * 0.5) flat[flat.length - 1] = Bp.clone();
+    else flat.push(Bp.clone());
+
+    // Heights: follow the ground, smoothed into a rideable grade, decks over water.
+    const N = flat.length;
+    const ground = flat.map((p) => hm.get(p.x, p.y));
+    const wet = ground.map((g) => g < SEA + 0.25);
+    const floor = ground.map((g, i) => (wet[i] ? DECK : g + 0.04));
+    // Joining existing track fixes the height there; it acts as a bank.
+    const eA = this.endpointY(start), eB = this.endpointY(end);
+    if (eA !== null) { floor[0] = eA; wet[0] = false; }
+    if (eB !== null) { floor[N - 1] = eB; wet[N - 1] = false; }
+    // Across water, hold the line straight from bank to bank instead of dipping to the waterline.
+    for (let i = 0; i < N; i++) {
+      if (!wet[i]) continue;
+      let j = i;
+      while (j + 1 < N && wet[j + 1]) j++;
+      const a = i - 1, b = j + 1;
+      const hA = a >= 0 ? floor[a] : undefined;
+      const hB = b < N ? floor[b] : undefined;
+      const l = hA ?? hB ?? DECK, r = hB ?? hA ?? DECK;
+      for (let k = i; k <= j; k++) {
+        const u = (k - a) / (b - a);
+        floor[k] = Math.max(DECK, l + (r - l) * u);
+      }
+      i = j;
+    }
+    const yA = floor[0], yB = floor[N - 1];
+    let s = floor.slice();
+    s[0] = yA; s[N - 1] = yB;
+    for (let pass = 0; pass < 6; pass++) {
+      const t = s.slice();
+      for (let i = 1; i < N - 1; i++) {
+        let sum = 0, c = 0;
+        for (let j = Math.max(0, i - 6); j <= Math.min(N - 1, i + 6); j++) { sum += s[j]; c++; }
+        t[i] = sum / c;
+        if (pass >= 3) t[i] = Math.max(t[i], floor[i]);
+      }
+      s = t; s[0] = yA; s[N - 1] = yB;
+    }
+    const pts = flat.map((p, i) => new THREE.Vector3(p.x, s[i], p.y));
+
+    // Bridges wherever we cross water or run high above the ground.
+    const over = ground.map((g, i) => g < SEA || s[i] - g > 0.45);
+    const bridges: Bridge[] = [];
+    for (let i = 0; i < N; i++) {
+      if (!over[i]) continue;
+      const from = Math.max(0, i - 1);
+      let j = i;
+      while (j + 1 < N && over[j + 1]) j++;
+      const to = Math.min(N - 1, j + 1);
+      const last = bridges[bridges.length - 1];
+      if (last && from - last.to <= 3) last.to = to; else bridges.push({ from, to, type: bridgeType });
+      i = j;
+    }
+    // Bridge decks run straight between their abutments, never sagging in the middle.
+    for (const br of bridges) {
+      const y0 = s[br.from], y1 = s[br.to];
+      for (let k = br.from + 1; k < br.to; k++) {
+        const u = (k - br.from) / (br.to - br.from);
+        s[k] = Math.max(floor[k], y0 + (y1 - y0) * u);
+        pts[k].y = s[k];
+      }
+    }
+    let rise = 0;
+    for (let i = 1; i < N; i++) rise += Math.abs(s[i] - s[i - 1]);
+    const bt = B.bridgeById(bridgeType);
+    const bridgeLen = bridges.reduce((a, br) => a + bridgeLength(br), 0);
+    const len = pathLength(pts);
+    const maxSlope = maxSlopeOf(pts);
+    const cost = Math.round((len * B.TRACK_PER_UNIT + rise * B.EARTHWORK_PER_UNIT_RISE + bridgeLen * bt.costPerUnit) / 100) * 100;
+    const plan: Plan = { pts, len, maxSlope, bridgeLen, cost, valid: true, bridges };
+    const bad = (reason: string) => ({ ...plan, valid: false, reason });
+
+    if (start.kind === 'node' && end.kind === 'node' && start.nodeId === end.nodeId) return bad('Pick a different end point');
+    if (start.kind === 'edge' && end.kind === 'edge' && start.edgeId === end.edgeId) return bad('Cannot join a track to itself');
+    if (L < 1.5) return bad('Too short');
+    if (L > MAX_LEN) return bad('Too long: build in shorter pieces');
+    if (tA === 'sharp' || tB === 'sharp') return bad('Angle too sharp to join here');
+    if (pts.some((p) => !hm.inside(p.x, p.z, 1))) return bad('Too close to the map edge');
+    for (let i = 4; i + 4 < N; i++) {
+      const a = v2(pts[i].x - pts[i - 4].x, pts[i].z - pts[i - 4].z);
+      const b = v2(pts[i + 4].x - pts[i].x, pts[i + 4].z - pts[i].z);
+      const ang = Math.acos(Math.max(-1, Math.min(1, a.dot(b) / (a.length() * b.length() || 1))));
+      if (ang > 1 / MIN_RADIUS) return bad('Curve too sharp');
+    }
+    if (maxSlope > MAX_SLOPE) return bad(`Too steep (${(maxSlope * GRADE_DISPLAY).toFixed(1)}% grade)`);
+    if (this.crossesTrack(pts, start, end)) return bad('Crosses existing track: join it instead');
+    const longest = Math.max(0, ...bridges.map(bridgeLength));
+    if (longest > bt.maxLen) return bad(`${longest.toFixed(1)} mi is too long for a ${bt.name.toLowerCase()} (max ${bt.maxLen} mi). Pick a sturdier bridge.`);
+    return plan;
+  }
+
+  private crossesTrack(pts: THREE.Vector3[], start: Endpoint, end: Endpoint): boolean {
+    const skip = new Set<number>();
+    for (const ep of [start, end]) {
+      if (ep.kind === 'edge') skip.add(ep.edgeId);
+      if (ep.kind === 'node') for (const id of this.nodes.get(ep.nodeId)!.edges) skip.add(id);
+    }
+    const A = pts[0], Bp = pts[pts.length - 1];
+    const test = pts.filter((p) => Math.hypot(p.x - A.x, p.z - A.z) > 1 && Math.hypot(p.x - Bp.x, p.z - Bp.z) > 1);
+    if (!test.length) return false;
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (const p of test) { minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x); minZ = Math.min(minZ, p.z); maxZ = Math.max(maxZ, p.z); }
+    for (const e of this.edges.values()) {
+      if (skip.has(e.id)) continue;
+      for (const q of e.pts) {
+        if (q.x < minX - 1 || q.x > maxX + 1 || q.z < minZ - 1 || q.z > maxZ + 1) continue;
+        for (const p of test) if (Math.abs(p.x - q.x) < 0.4 && Math.abs(p.z - q.z) < 0.4) return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Shortest path between nodes that a train can actually drive: at every
+   * junction it may only continue at a gentle angle, never reverse.
+   */
+  findRoute(from: number, to: number): { edge: TEdge; forward: boolean }[] | null {
+    if (from === to) return null;
+    type S = { key: number; edge: TEdge; forward: boolean; d: number; prev: number | null };
+    const best = new Map<number, S>();
+    const open: S[] = [];
+    const done = new Set<number>();
+    const push = (edge: TEdge, forward: boolean, d: number, prev: number | null) => {
+      const key = edge.id * 2 + (forward ? 1 : 0);
+      const cur = best.get(key);
+      if (cur && cur.d <= d) return;
+      const s = { key, edge, forward, d, prev };
+      best.set(key, s); open.push(s);
+    };
+    for (const id of this.nodes.get(from)!.edges) {
+      const e = this.edges.get(id)!;
+      push(e, e.a === from, e.len, null);
+    }
+    while (open.length) {
+      let bi = 0;
+      for (let i = 1; i < open.length; i++) if (open[i].d < open[bi].d) bi = i;
+      const s = open.splice(bi, 1)[0];
+      if (done.has(s.key) || best.get(s.key) !== s) continue;
+      done.add(s.key);
+      const at = s.forward ? s.edge.b : s.edge.a;
+      if (at === to) {
+        const out: { edge: TEdge; forward: boolean }[] = [];
+        let cur: S | undefined = s;
+        while (cur) { out.unshift({ edge: cur.edge, forward: cur.forward }); cur = cur.prev !== null ? best.get(cur.prev) : undefined; }
+        return out;
+      }
+      const d1 = this.arrivingDir(s.edge, s.forward);
+      const node = this.nodes.get(at)!;
+      for (const id of node.edges) {
+        if (id === s.edge.id) continue;
+        const e2 = this.edges.get(id)!;
+        if (d1.dot(this.leavingDir(at, e2)) < 0.3) continue;
+        push(e2, e2.a === at, s.d + e2.len, s.key);
+      }
+    }
+    return null;
+  }
+
+  buildLeg(route: { edge: TEdge; forward: boolean }[]): Leg {
+    const pts: THREE.Vector3[] = [];
+    const startIdx: number[] = [];
+    let lane: number[] = [];
+    const limit: number[] = [];
+    for (const { edge, forward } of route) {
+      const p = forward ? edge.pts : edge.pts.slice().reverse();
+      let caps = edge.pts.map(() => Infinity);
+      for (const br of edge.bridges) {
+        const cap = B.bridgeById(br.type).speedCap;
+        for (let k = br.from; k <= br.to; k++) caps[k] = Math.min(caps[k], cap);
+      }
+      if (!forward) caps = caps.reverse();
+      startIdx.push(Math.max(0, pts.length - 1));
+      const first = pts.length === 0;
+      const add = first ? p : p.slice(1);
+      pts.push(...add);
+      limit.push(...(first ? caps : caps.slice(1)));
+      for (let i = 0; i < add.length; i++) lane.push(edge.double ? LANE : 0);
+    }
+    // Ease between single and double track.
+    for (let pass = 0; pass < 4; pass++) {
+      lane = lane.map((_, i) => {
+        let s = 0, c = 0;
+        for (let j = Math.max(0, i - 3); j <= Math.min(lane.length - 1, i + 3); j++) { s += lane[j]; c++; }
+        return s / c;
+      });
+    }
+    const cum = [0];
+    for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + pts[i].distanceTo(pts[i - 1]));
+    return {
+      pts, cum, len: cum[cum.length - 1], lane, limit,
+      edges: route.map((r) => r.edge.id), dirs: route.map((r) => r.forward), starts: startIdx.map((i) => cum[i]),
+    };
+  }
+}
+
+function legIndex(leg: Leg, s: number): number {
+  let lo = 0, hi = leg.cum.length - 1;
+  while (lo < hi - 1) {
+    const mid = (lo + hi) >> 1;
+    if (leg.cum[mid] <= s) lo = mid; else hi = mid;
+  }
+  return lo;
+}
+
+export function legPos(leg: Leg, s: number, out: THREE.Vector3): THREE.Vector3 {
+  s = Math.max(0, Math.min(leg.len, s));
+  const i = legIndex(leg, s);
+  const j = Math.min(i + 1, leg.pts.length - 1);
+  const seg = leg.cum[j] - leg.cum[i] || 1;
+  return out.copy(leg.pts[i]).lerp(leg.pts[j], (s - leg.cum[i]) / seg);
+}
+
+export function legLane(leg: Leg, s: number): number {
+  const i = legIndex(leg, Math.max(0, Math.min(leg.len, s)));
+  return leg.lane[i] ?? 0;
+}
+
+/**
+ * Fastest speed allowed now: every speed limit the train is on or is
+ * about to reach, given how hard it can brake.
+ */
+export function legSpeedCap(leg: Leg, d: number, trainLen: number, decel: number, v: number): number {
+  let cap = Infinity;
+  const i0 = legIndex(leg, Math.max(0, d - trainLen));
+  const look = d + (v * v) / (2 * decel) + 0.5;
+  for (let i = i0; i < leg.pts.length && leg.cum[i] <= look; i++) {
+    const lim = leg.limit[i];
+    if (lim === Infinity) continue;
+    const ahead = Math.max(0, leg.cum[i] - d);
+    cap = Math.min(cap, Math.sqrt(lim * lim + 2 * decel * ahead));
+  }
+  return cap;
+}
+
+export function legSlope(leg: Leg, s: number): number {
+  const i = legIndex(leg, Math.max(0, Math.min(leg.len, s)));
+  const j = Math.min(i + 4, leg.pts.length - 1);
+  if (j === i) return 0;
+  return (leg.pts[j].y - leg.pts[i].y) / (leg.cum[j] - leg.cum[i] || 1);
+}
