@@ -261,34 +261,44 @@ export class TrackNet {
     const eA = this.endpointY(start), eB = this.endpointY(end);
     if (eA !== null) { floor[0] = eA; wet[0] = false; }
     if (eB !== null) { floor[N - 1] = eB; wet[N - 1] = false; }
-    // Across water, hold the line straight from bank to bank instead of dipping to the waterline.
+    const smooth = (fl: number[]) => {
+      let s = fl.slice();
+      for (let pass = 0; pass < 6; pass++) {
+        const t = s.slice();
+        for (let i = 1; i < N - 1; i++) {
+          let sum = 0, c = 0;
+          for (let j = Math.max(0, i - 6); j <= Math.min(N - 1, i + 6); j++) { sum += s[j]; c++; }
+          t[i] = sum / c;
+          if (pass >= 3) t[i] = Math.max(t[i], fl[i]);
+        }
+        s = t; s[0] = fl[0]; s[N - 1] = fl[N - 1];
+      }
+      return s;
+    };
+    // First guess, then hold water crossings level with the approaching track instead of
+    // dipping to the waterline: carry the highest nearby approach height out over the
+    // low banks and run straight from one side to the other.
+    const s0 = smooth(floor);
+    const W = 8; // how far back (in points) to look for the approach height
     for (let i = 0; i < N; i++) {
       if (!wet[i]) continue;
       let j = i;
       while (j + 1 < N && wet[j + 1]) j++;
       const a = i - 1, b = j + 1;
-      const hA = a >= 0 ? floor[a] : undefined;
-      const hB = b < N ? floor[b] : undefined;
+      let mA = -1, mB = -1;
+      for (let k = Math.max(0, a - W); k <= a; k++) if (mA < 0 || s0[k] > s0[mA]) mA = k;
+      for (let k = Math.min(N - 1, b + W); k >= b && b < N; k--) if (mB < 0 || s0[k] > s0[mB]) mB = k;
+      const hA = mA >= 0 ? s0[mA] : undefined, hB = mB >= 0 ? s0[mB] : undefined;
       const l = hA ?? hB ?? DECK, r = hB ?? hA ?? DECK;
-      for (let k = i; k <= j; k++) {
-        const u = (k - a) / (b - a);
-        floor[k] = Math.max(DECK, l + (r - l) * u);
+      const x0 = mA >= 0 ? mA : i, x1 = mB >= 0 ? mB : j;
+      for (let k = x0; k <= x1; k++) {
+        if ((k === 0 && eA !== null) || (k === N - 1 && eB !== null)) continue; // joins keep their height
+        const u = x1 > x0 ? (k - x0) / (x1 - x0) : 0;
+        floor[k] = Math.max(floor[k], DECK, l + (r - l) * u);
       }
       i = j;
     }
-    const yA = floor[0], yB = floor[N - 1];
-    let s = floor.slice();
-    s[0] = yA; s[N - 1] = yB;
-    for (let pass = 0; pass < 6; pass++) {
-      const t = s.slice();
-      for (let i = 1; i < N - 1; i++) {
-        let sum = 0, c = 0;
-        for (let j = Math.max(0, i - 6); j <= Math.min(N - 1, i + 6); j++) { sum += s[j]; c++; }
-        t[i] = sum / c;
-        if (pass >= 3) t[i] = Math.max(t[i], floor[i]);
-      }
-      s = t; s[0] = yA; s[N - 1] = yB;
-    }
+    const s = smooth(floor);
     const pts = flat.map((p, i) => new THREE.Vector3(p.x, s[i], p.y));
 
     // Bridges wherever we cross water or run high above the ground.
