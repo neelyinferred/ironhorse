@@ -14,6 +14,7 @@ import { RouteView } from './routeView';
 import { SignalView } from './signalView';
 import { smoothstep } from '../core/util';
 import * as B from '../game/balance';
+import { planOf, tableAngle } from '../game/runaround';
 import { fmtMoney } from '../core/util';
 
 /** Everything 3D for a running game, kept in sync with game events. */
@@ -31,6 +32,14 @@ export class GameView {
   route: RouteView;
   private signals: SignalView;
   private sidingsDirty = true;
+  /** End-of-line turntables, by station: the deck turns with the engine on it. */
+  private tables = new Map<number, { deck: THREE.Group; yaw: number }>();
+  private tableGroup = new THREE.Group();
+  private tableMats = {
+    pit: new THREE.MeshStandardMaterial({ color: 0x6f6a62, roughness: 1 }),
+    deck: new THREE.MeshStandardMaterial({ color: 0x5a4030, roughness: 0.9 }),
+    rail: new THREE.MeshStandardMaterial({ color: 0x77716b, roughness: 0.45, metalness: 0.6 }),
+  };
   private dying: StationView[] = [];
   private floaters = new Floaters();
   private cursor: THREE.Mesh;
@@ -365,7 +374,62 @@ export class GameView {
       for (const o of [-LANE, LANE]) crossings.push(this.offsetAlong(line, -R, R, (u) => o * (1 - 2 * smoothstep(-R, R, u))));
       clear(line.map((x) => x.p));
     }
+    this.rebuildTables(paths, clear);
     this.track.setSidings(paths, crossings);
+  }
+
+  /**
+   * End of the line: every station track runs on straight past the station point, then they draw
+   * together into a turntable where engines turn for the trip back.
+   */
+  private rebuildTables(paths: THREE.Vector3[][], clear: (pts: THREE.Vector3[]) => void) {
+    const g = this.game;
+    for (const o of [...this.tableGroup.children]) {
+      this.tableGroup.remove(o);
+      o.traverse((m) => { if (m instanceof THREE.Mesh) m.geometry.dispose(); });
+    }
+    this.tables.clear();
+    if (!this.tableGroup.parent) this.view.scene.add(this.tableGroup);
+    const SS = B.STUB_STRAIGHT, CV = B.STUB_CONVERGE, R = B.TURNTABLE_R;
+    for (const st of g.stations.values()) {
+      const node = g.net.nodes.get(st.nodeId);
+      if (!node || !g.terminus(st)) continue;
+      const first = this.walkLine(node.id, node.edges[0], 0.5)[0];
+      if (!first) continue;
+      const ux = -first.t.x, uz = -first.t.y; // on past the station point
+      const vx = st.dir.y, vz = -st.dir.x; // across, away from the depot
+      const c = g.tableLane(st);
+      const rise = g.tableLift(st); // climbing to the table where the ground rises
+      const at = (w: number, lat: number) => new THREE.Vector3(node.x + ux * w + vx * lat, node.y + rise * smoothstep(SS, SS + CV, w), node.z + uz * w + vz * lat);
+      for (const x of g.stationLanes(st)) {
+        const pts: THREE.Vector3[] = [];
+        for (let w = 0; w <= SS + CV + 1e-6; w += 0.1) pts.push(at(w, x + (c - x) * smoothstep(SS, SS + CV, w)));
+        paths.push(pts);
+        clear(pts);
+      }
+      const centre = at(SS + CV + R, c);
+      const pit = new THREE.Mesh(new THREE.CylinderGeometry(R + 0.07, R + 0.12, 0.6, 40), this.tableMats.pit);
+      pit.position.copy(centre).setY(centre.y - 0.28); // walls run down into the ground on a slope
+      pit.receiveShadow = true;
+      const deck = new THREE.Group();
+      deck.position.copy(centre);
+      const plank = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.05, R * 2), this.tableMats.deck);
+      plank.position.y = 0.035;
+      deck.add(plank);
+      for (const x of [-0.11, 0.11]) {
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.035, R * 2), this.tableMats.rail);
+        rail.position.set(x, 0.08, 0);
+        deck.add(rail);
+      }
+      deck.traverse((m) => { if (m instanceof THREE.Mesh) { m.castShadow = true; m.receiveShadow = true; } });
+      const yaw = Math.atan2(ux, uz);
+      deck.rotation.y = yaw;
+      this.tableGroup.add(pit, deck);
+      this.tables.set(st.id, { deck, yaw });
+      const ring: THREE.Vector3[] = [];
+      for (let i = 0; i < 16; i++) { const a = (i / 16) * Math.PI * 2; ring.push(centre.clone().add(new THREE.Vector3(Math.cos(a) * R, 0, Math.sin(a) * R))); }
+      clear([centre, ...ring]);
+    }
   }
 
   /** Finely spaced points along a walked line between distances u0 and u1, shifted sideways by off(u). */
@@ -468,6 +532,13 @@ export class GameView {
         for (let i = 0; i < puffs; i++) this.fx.chimney(tv.smokeOrigin(tmp), t.state === 'running' ? 1 : 0.4);
         this.smokeAcc.set(id, acc - puffs);
       }
+    }
+    // Turntables face down the line, except while an engine is turning on one.
+    for (const tb of this.tables.values()) tb.deck.rotation.y = tb.yaw;
+    for (const t of g.trains.values()) {
+      if (t.state === 'running' || t.turn?.mode !== 'table' || t.at.station === null) continue;
+      const tb = this.tables.get(t.at.station);
+      if (tb) tb.deck.rotation.y = tb.yaw + tableAngle(planOf(t), t.turn.clock ?? t.dwell);
     }
     for (const sv of this.stations.values()) sv.setCrowd(g.stations.get(sv.station.id)?.waiting ?? 0);
     this.fx.update(dt);

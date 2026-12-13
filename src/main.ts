@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import * as B from './game/balance';
 import './style.css';
 import { showMenu } from './ui/menu';
 import type { MapConfig } from './world/regions';
@@ -88,6 +89,16 @@ function start(cfg: MapConfig, company: string, save?: SaveData) {
     // ?focus=N aims at the Nth station (0-based).
     const fs = new URLSearchParams(location.search).get('focus');
     if (fs && /^\d+$/.test(fs)) st = [...game.stations.values()][Number(fs)] ?? st;
+    // ?focus=tableN aims at the turntable of the Nth station (an end of the line).
+    const tm = fs?.match(/^table(\d+)$/);
+    const ts = tm ? [...game.stations.values()][Number(tm[1])] : undefined;
+    const tn = ts && game.net.nodes.get(ts.nodeId);
+    const te = tn && game.net.edges.get(tn.edges[0]);
+    if (ts && tn && te) {
+      const q = te.a === tn.id ? te.pts[1] : te.pts[te.pts.length - 2];
+      const ux = tn.x - q.x, uz = tn.z - q.z, l = Math.hypot(ux, uz) || 1, w = B.STUB_STRAIGHT + B.STUB_CONVERGE;
+      st = { x: tn.x + (ux / l) * w, y: tn.y, z: tn.z + (uz / l) * w };
+    }
     if (st) {
       const c = view.view.controls;
       const off = view.view.camera.position.clone().sub(c.target).setLength(Number(new URLSearchParams(location.search).get('dist')) || 28);

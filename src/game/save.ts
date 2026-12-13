@@ -120,6 +120,8 @@ export function restore(game: Game, d: SaveData) {
     // Saves from before passengers had destinations: everyone aboard rides to the next stop.
     if (!t.riders) t.riders = t.pax > 0 ? [{ to: t.target ?? t.stops[t.next % t.stops.length], n: t.pax, ride: 0 }] : [];
     t.alighting ??= 0;
+    t.pull ??= 0;
+    t.turn ??= null;
     game.trains.set(t.id, t);
   }
   // The caller runs game.restored() once the view is listening, to rebuild signals and draw it all.

@@ -80,6 +80,20 @@ export function trainLength(cars: number, engineId = 'light') {
   const k = engineById(engineId).scale;
   return (LOCO_LEN + TENDER_LEN) * k + GAP + cars * (GAP + CAR_LEN);
 }
+/** Engine plus tender, front to back. */
+export function engineGroupLen(engineId = 'light') {
+  const k = engineById(engineId).scale;
+  return LOCO_LEN * k + GAP + TENDER_LEN * k;
+}
+// End-of-line stations: the tracks run on past the station point, then draw together into a
+// turntable where engines turn for the trip back.
+export const STUB_STRAIGHT = 2.35; // room for a train to pull up an engine's length past the station point
+export const STUB_CONVERGE = 1.4; // where the tracks draw together into the turntable
+export const TURNTABLE_R = 1.15; // fits the longest engine and tender
+export const RUNAROUND_SPEED = 6; // a light engine on its own, units per day
+export const TURN_DAYS = 0.6; // half a turn of the table
+export const SWAP_DAYS = 1.5; // no room to run round: the engine is uncoupled and a fresh one couples on the far end
+
 /** Station sidings are sized for a train of this many cars behind a mid-size engine. */
 export const SIDING_CARS = 5;
 export const SIDING_LEN = trainLength(SIDING_CARS, 'mogul');

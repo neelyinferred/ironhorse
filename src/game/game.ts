@@ -4,6 +4,7 @@ import { townRadius } from '../world/worldgen';
 import { TrackNet, legSlope, legSpeedCap, bridgeLength, LANE, type Endpoint, type Leg, type Plan, type TEdge } from './track';
 import { BlockSystem, throatKey, type Run } from './blocks';
 import * as B from './balance';
+import { runAroundDays, runAroundGate, planOf } from './runaround';
 import { clamp, fmtMoney } from '../core/util';
 
 export interface Station {
@@ -131,6 +132,33 @@ export interface Train {
   waitOff: { x: number; z: number } | null;
   waitAt: number;
   waitBlend: number;
+  // --- end of the line
+  /** How far past the leg's end the train pulls up (end-of-line stations: an engine's length onto the stub). */
+  pull?: number;
+  /** Turning back at this station: how the engine gets to the other end. */
+  turn?: TurnPlan | null;
+}
+
+/**
+ * A train turning back at a station. 'table': its engine runs round on platform track `slot`
+ * by way of the turntable. 'swap': no room for that, so the engine is changed end for end.
+ * The train leaves with its front `dDep` along the new leg, its cars where they stood.
+ */
+export interface TurnPlan {
+  mode: 'table' | 'swap';
+  slot: number | null;
+  days: number;
+  dDep: number;
+  offB: { x: number; z: number } | null; // sideways to track `slot`, world space
+  table: { x: number; z: number } | null; // sideways to the turntable centre, world space
+  lift?: number; // how far the turntable stands above the station point (rising ground)
+  /** Days of the run-round done: it stops while the engine waits on the table for the line. */
+  clock?: number;
+  /** The engine is out on the line beyond the platform: holding that track and the station throat. */
+  holding?: boolean;
+  /** Changed from a run-round to an engine swap this far into the stop (the line was busy). */
+  swapAt?: number;
+  fromTable?: boolean;
 }
 
 export type GameEvent =
@@ -265,6 +293,17 @@ export class Game {
       if (to !== null) t.xoEnd = this.platformLen(to);
       const end = t.state === 'running' ? t.target : t.at.station; // standing trains sit at the end of the leg they came in on
       if (end !== null && t.endSlot !== null) t.endOff = this.slotOffset(end, t.endSlot);
+      // An engine running round follows the station's tracks wherever they now lie.
+      const here = t.turn?.mode === 'table' && t.at.station !== null ? this.stations.get(t.at.station) : undefined;
+      if (t.turn && here) {
+        if (!this.terminus(here)) t.turn = { ...t.turn, mode: 'swap', slot: null, offB: null, table: null };
+        else {
+          const c = this.tableLane(here);
+          t.turn.offB = this.slotOffset(here.id, t.turn.slot ?? 0) ?? { x: 0, z: 0 };
+          t.turn.table = { x: here.dir.y * c, z: -here.dir.x * c };
+          t.turn.lift = this.tableLift(here);
+        }
+      }
     }
     for (const t of this.trains.values()) {
       t.held = [];
@@ -650,7 +689,7 @@ export class Game {
       capacity: 0, cars: 0, engine: engineId, consist: [], pending: null, earnings: 0, lastTrip: 0,
       livery: LIVERIES[(this.trainNo - 2) % LIVERIES.length],
       runs: [], runIdx: 0, held: [], gates: [], gateIdx: 0, holds: [], stopAt: null, waitSince: null, warned: false,
-      slotAt: 0, endSlot: null, startOff: null, endOff: null, waitOff: null, waitAt: 0, waitBlend: 0,
+      slotAt: 0, endSlot: null, startOff: null, endOff: null, waitOff: null, waitAt: 0, waitBlend: 0, pull: 0, turn: null,
     };
     this.applyConsist(t, engineId, consist);
     t.slotAt = this.freeSlot(stops[first], t.id);
@@ -781,6 +820,7 @@ export class Game {
     for (const o of this.trains.values()) {
       if (o.id === self) continue;
       if (o.state !== 'running' && o.at.station === stationId) add(o.slotAt, o.id);
+      if (o.state !== 'running' && o.at.station === stationId && o.turn?.mode === 'table' && o.turn.slot !== null && (o.turn.clock ?? 0) < o.turn.days) add(o.turn.slot, o.id); // its engine is running round
       if (o.state === 'running' && o.target === stationId && o.endSlot !== null) add(o.endSlot, o.id);
       for (const h of o.holds ?? []) if (h.station === stationId && h.kind === 'pass') add(h.slot, o.id);
     }
@@ -1066,7 +1106,16 @@ export class Game {
       return;
     }
     const from = t.at.station !== null ? this.stations.get(t.at.station) : undefined;
-    t.d = Math.min(this.trainLen(t), leg.len * 0.4);
+    // Leave from where the train stands. Carrying straight on, its front is at the station point
+    // (its tail still on the track it came in on). Turning back, the engine has run round (or been
+    // changed) to the other end, and the train starts with its front that far along the way out.
+    const node = this.net.nodes.get(t.at.node);
+    const end = prevLeg?.pts[prevLeg.pts.length - 1];
+    const cameIn = !!(prevLeg && node && end && Math.hypot(end.x - node.x, end.z - node.z) < 0.01);
+    const back = cameIn && prevLeg!.edges[prevLeg!.edges.length - 1] === leg.edges[0];
+    if (cameIn && !back) t.d = t.pull ?? 0; // (it pulled up that far past the station point)
+    else if (back && t.turn) t.d = Math.min(t.turn.dDep, leg.len * 0.4);
+    else t.d = Math.min(this.trainLen(t), leg.len * 0.4);
     // Never start beyond the next place where we might have to wait.
     const next = Math.min(t.runs[t.runIdx]?.sStart ?? Infinity, t.gates[t.gateIdx]?.s ?? Infinity);
     if (next > 0.2 && next < Infinity) t.d = Math.min(t.d, next - 0.1);
@@ -1078,6 +1127,14 @@ export class Game {
     t.xoStart = from ? this.platformLen(from.id) : undefined;
     t.xoEnd = this.platformLen(to.id);
     t.mergedLeg = from ? this.loopsMerged(from.id, to.id, leg.len) : false;
+    // Leaving from a loop joined to the next station's: stay on it the whole way if its far end
+    // is free (picked now, so the train never swaps tracks partway); else run on the main line.
+    if (t.mergedLeg) {
+      if (t.startOff && !this.stationDouble(to) && !this.slotsUsed(to.id, t.id).has(1)) { t.endSlot = 1; t.endOff = this.slotOffset(to.id, 1); }
+      else t.mergedLeg = false;
+    }
+    t.turn = null;
+    t.pull = this.turnsBackAt(t, to, leg) ? B.engineGroupLen(t.engine) + B.GAP : 0;
     t.v = 0; t.state = 'running'; t.status = `To ${to.name}`;
   }
 
@@ -1127,6 +1184,125 @@ export class Game {
     }
     t.state = 'loading';
     t.status = at ? `Unloading at ${at.name}` : 'Stopped';
+    t.turn = at ? this.planTurn(t, at) : null;
+  }
+
+  /**
+   * Will the train turn back at `to` (the end of the line, or a route that doubles back)? Then it
+   * pulls up an engine's length past the station point, so that with the engine moved to the other
+   * end the whole train still stands at the platform.
+   */
+  private turnsBackAt(t: Train, to: Station, leg: Leg): boolean {
+    if (this.terminus(to)) return true;
+    const after = this.stations.get(t.stops[(t.next + 1) % t.stops.length]);
+    const route = after && after.nodeId !== to.nodeId ? this.net.findRoute(to.nodeId, after.nodeId) : null;
+    if (!route) return false;
+    return this.net.buildLeg(route).edges[0] === leg.edges[leg.edges.length - 1];
+  }
+
+  /** End of the line: one track in, and a stub on to the turntable. */
+  terminus(st: Station): boolean {
+    return this.net.nodes.get(st.nodeId)?.edges.length === 1;
+  }
+
+  /** Sideways positions of a station's tracks (along its away-from-depot direction). */
+  stationLanes(st: Station): number[] {
+    if (this.stationDouble(st)) return [...Array(this.stationTracks(st)).keys()].map((k) => (k === 0 ? -LANE : LANE + (k - 1) * 2 * LANE));
+    return [0, this.sidingOffset(st)];
+  }
+
+  /** Sideways position of an end-of-line station's turntable: centred across its tracks. */
+  tableLane(st: Station): number {
+    const lanes = this.stationLanes(st);
+    return (Math.min(...lanes) + Math.max(...lanes)) / 2;
+  }
+
+  /**
+   * How far above the station point an end-of-line turntable sits: level with the highest ground
+   * under it and the converging tracks, so it never sinks into a rising hillside.
+   */
+  tableLift(st: Station): number {
+    const node = this.net.nodes.get(st.nodeId), e = node && this.net.edges.get(node.edges[0]);
+    if (!node || !e) return 0;
+    const q = e.a === node.id ? e.pts[1] : e.pts[e.pts.length - 2];
+    const l = Math.hypot(node.x - q.x, node.z - q.z) || 1, ux = (node.x - q.x) / l, uz = (node.z - q.z) / l;
+    const vx = st.dir.y, vz = -st.dir.x, c = this.tableLane(st), R = B.TURNTABLE_R;
+    let top = -Infinity;
+    for (let w = B.STUB_STRAIGHT; w <= B.STUB_STRAIGHT + B.STUB_CONVERGE + 2 * R + 0.2; w += 0.25)
+      for (let k = -R; k <= R + 1e-6; k += R / 2) top = Math.max(top, this.world.hm.get(node.x + ux * w + vx * (c + k), node.z + uz * w + vz * (c + k)));
+    return Math.max(0, top + 0.02 - node.y);
+  }
+
+  /**
+   * Step an engine's run-round. Before it heads back past its train and out beyond the platform
+   * it must have that stretch of line (and, at a double-track station, the throat) to itself.
+   * If another train has it, the engine is changed end for end instead: waiting could deadlock
+   * with a train that is itself waiting for a platform here.
+   */
+  private advanceTurn(t: Train, dt: number) {
+    const turn = t.turn!;
+    if (turn.mode !== 'table') return;
+    const clock = turn.clock ?? 0;
+    if (clock >= turn.days) return;
+    const gate = runAroundGate(planOf(t));
+    if (!turn.holding && clock + dt >= gate) {
+      if (!this.claimTurnZone(t)) {
+        Object.assign(turn, { mode: 'swap', slot: null, swapAt: t.dwell, fromTable: true, days: t.dwell + B.SWAP_DAYS });
+        return;
+      }
+      turn.holding = true;
+    }
+    if (turn.holding) this.claimTurnZone(t, true); // (again after a track change rebuilt the blocks)
+    turn.clock = Math.min(turn.days, clock + dt);
+    if (turn.clock >= turn.days && turn.holding) {
+      turn.holding = false;
+      this.blocks.releaseAll(t.id);
+      t.holds = [];
+    }
+  }
+
+  /** The line just beyond the station, as the train came in on it, and the throat there. */
+  private claimTurnZone(t: Train, force = false): boolean {
+    const leg = t.leg, st = t.at.station !== null ? this.stations.get(t.at.station) : undefined;
+    if (!leg || !st) return false;
+    const runs = this.blocks.runs(leg), last = runs[runs.length - 1];
+    if (!last) return true;
+    const seg = last.blocks[last.blocks.length - 1];
+    const key = this.blocks.blocks.get(seg.block)?.double ? throatKey(st.nodeId, seg.block) : null;
+    if (!force && (!this.blocks.canReserve(t.id, last) || (key && !this.throatFree(key, 'both', t.id)))) return false;
+    for (const s of last.blocks) this.blocks.reserve(t.id, s);
+    if (key && !t.holds.some((h) => h.throats.some((x) => x.key === key)))
+      t.holds.push({ kind: 'dep', station: st.id, slot: t.slotAt, at: 0, plat: 0, off: null, release: Infinity, throats: [{ key, mode: 'both' }] });
+    return true;
+  }
+
+  /** Will the train turn back here, and how does its engine get round to the other end? */
+  private planTurn(t: Train, st: Station): TurnPlan | null {
+    const came = t.leg;
+    const to = this.stations.get(t.stops[t.next % t.stops.length]);
+    const route = came && to && to.nodeId !== st.nodeId ? this.net.findRoute(st.nodeId, to.nodeId) : null;
+    if (!came || !route) return null;
+    const leg = this.net.buildLeg(route);
+    if (leg.edges[0] !== came.edges[came.edges.length - 1]) return null; // carries straight on
+    const L = this.trainLen(t), G = B.engineGroupLen(t.engine);
+    // (Come in along a loop joined to the last station's: nowhere near to cross back, so no run-round.)
+    if ((t.pull ?? 0) > 0 && this.terminus(st) && !t.mergedLeg) {
+      // Pulled up onto the stub: the cars stand just where the train will leave from.
+      const dDep = Math.min(L, leg.len * 0.4);
+      const used = this.slotsUsed(st.id, t.id);
+      const n = this.stationLanes(st).length;
+      const slot = [0, 1].find((k) => k !== t.slotAt && k < n && !used.has(k));
+      if (slot !== undefined) {
+        const sx = st.dir.y, sz = -st.dir.x, c = this.tableLane(st);
+        const offB = this.slotOffset(st.id, slot) ?? { x: 0, z: 0 };
+        const days = runAroundDays({ pull: t.pull!, group: G, platform: this.platformLen(st.id), dDep });
+        return { mode: 'table', slot, days, dDep, offB, table: { x: sx * c, z: sz * c }, lift: this.tableLift(st), clock: 0 };
+      }
+      return { mode: 'swap', slot: null, days: B.SWAP_DAYS, dDep, offB: null, table: null };
+    }
+    if ((t.pull ?? 0) > 0) return { mode: 'swap', slot: null, days: B.SWAP_DAYS, dDep: Math.min(L, leg.len * 0.4), offB: null, table: null };
+    // Turning back at a through station: the engine is changed end for end beyond the last car.
+    return { mode: 'swap', slot: null, days: B.SWAP_DAYS, dDep: Math.min(L + G + B.GAP, leg.len * 0.4), offB: null, table: null };
   }
 
   /**
@@ -1198,7 +1374,9 @@ export class Game {
     const full = t.pax >= t.capacity - 1e-6;
     const waitFull = travelling && idx >= 0 && !!t.waitFull[idx];
     const seats = `${Math.floor(t.pax)}/${t.capacity}`;
-    const minDone = t.dwell >= B.MIN_DWELL_DAYS;
+    if (t.turn) this.advanceTurn(t, dt);
+    const turned = !t.turn || (t.turn.mode === 'table' ? (t.turn.clock ?? 0) >= t.turn.days : t.dwell >= t.turn.days);
+    const minDone = t.dwell >= B.MIN_DWELL_DAYS && turned; // and the engine has got round to the other end
     const ready = minDone && (full || !travelling || (!waitFull && st!.waiting < 1));
     if (!ready) {
       if (waitFull && minDone && st!.waiting < 1) {
@@ -1264,7 +1442,8 @@ export class Game {
     const load = t.cars / eng.maxCars; // a full engine struggles more on hills
     const gradeFactor = slope > 0 ? clamp(1 - slope * 2.4 * (0.5 + load), 0.25, 1) : Math.min(1.15, 1 - slope * 0.6);
     const accel = B.ACCEL * clamp(1.3 - load * 0.6, 0.6, 1.3);
-    const stopPoint = t.stopAt ?? leg.len;
+    const end = leg.len + (t.pull ?? 0);
+    const stopPoint = t.stopAt ?? end;
     const brake = Math.sqrt(2 * B.DECEL * Math.max(0, stopPoint - t.d)) + (t.stopAt !== null ? 0 : 0.15);
     const limit = legSpeedCap(leg, t.d, L, B.DECEL, t.v); // bridges
     const target = Math.min(eng.vmax * gradeFactor, brake, limit);
@@ -1297,7 +1476,7 @@ export class Game {
       const to = t.target !== null ? this.stations.get(t.target) : undefined;
       t.status = `To ${to?.name ?? '?'}`;
     }
-    if (t.d >= leg.len - 1e-6) { t.d = leg.len; this.arrive(t); }
+    if (t.d >= end - 1e-6) { t.d = end; this.arrive(t); }
   }
 
   // -------------------------------------------------------------- deadlock

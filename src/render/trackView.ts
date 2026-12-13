@@ -59,6 +59,9 @@ export class TrackView {
       ties.setMatrixAt(i, o.matrix);
     });
     ties.receiveShadow = true;
+    // Bound every tie now: three.js caches this sphere the first time it culls, and the
+    // construction animation starts with count = 0, which would leave it empty for good.
+    ties.computeBoundingSphere();
     return ties;
   }
 
