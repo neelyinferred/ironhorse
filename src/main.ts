@@ -1,3 +1,4 @@
+import { fmtMoney } from './core/util';
 import * as THREE from 'three';
 import * as B from './game/balance';
 import { showFinance } from './ui/finance';
@@ -15,14 +16,17 @@ import { showSaveDialog } from './ui/saves';
 
 const app = document.getElementById('app')!;
 
-function start(cfg: MapConfig, company: string, save?: SaveData) {
+function start(cfg: MapConfig, company: string, save?: SaveData | string) {
   const world = generateWorld(cfg);
-  const game = new Game(world, company);
+  const kind = typeof save === 'string' ? save : undefined;
+  if (typeof save === 'string') save = undefined;
+  const game = new Game(world, company, kind);
   if (save) restore(game, save);
   const view = new GameView(app, game);
   const hud = new Hud(game, app);
   const ctrl = new Controller(game, view, hud);
   const dev = !!new URLSearchParams(location.search).get('demo');
+  if (!save && game.money < 0) game.message(`${company} starts ${fmtMoney(-game.money)} in debt to its backers. Open Finances (click the balance, or F) and borrow from the bank to lay your first line.`, 'info');
   if (save) {
     game.restored(); // draws the saved network now that the view is listening
     const st = [...game.stations.values()][0];
@@ -125,9 +129,11 @@ function start(cfg: MapConfig, company: string, save?: SaveData) {
   // Handy for poking at the game from the browser console.
   (window as unknown as { ironhorse: unknown }).ironhorse = { game, view };
 
-  // Dev: ?days=N runs the simulation ahead N days, ?saveslot=1 then saves into that slot.
+  // Dev: ?days=N runs the simulation ahead N days (&borrow=N borrows partway), ?saveslot=1 then saves into that slot.
   const days = Number(new URLSearchParams(location.search).get('days')) || 0;
-  for (let d = 0; d < days; d++) game.tick(1);
+  // &borrow=N takes N loans halfway through those days.
+  const loans = Number(new URLSearchParams(location.search).get('borrow')) || 0;
+  for (let d = 0; d < days; d++) { if (d === Math.floor(days / 2)) for (let k = 0; k < loans; k++) game.borrow(); game.tick(1); }
   const slotParam = new URLSearchParams(location.search).get('saveslot') as Slot | null;
   if (slotParam) writeSlot(game, slotParam);
 
@@ -170,5 +176,5 @@ const loadSave = (slot: Slot) => {
 };
 const queued = takeQueuedLoad() ?? (params.get('load') as Slot | null); // ?load=1 for testing
 if (queued) loadSave(queued);
-else if (quick) start({ kind: 'region', regionId: quick, seed: Number(params.get('seed')) || 1 }, 'Ironhorse Rail Co.');
+else if (quick) start({ kind: 'region', regionId: quick, seed: Number(params.get('seed')) || 1 }, 'Ironhorse Rail Co.', params.get('start') ?? undefined);
 else showMenu(app, start, loadSave);

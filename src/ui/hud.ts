@@ -1,3 +1,4 @@
+import * as B from '../game/balance';
 import type { Game } from '../game/game';
 import { el, fmtMoney } from '../core/util';
 
@@ -17,6 +18,8 @@ export class Hud {
   root = el('div', 'hud');
   private money = el('div', 'stat money');
   private date = el('div', 'stat date');
+  /** Shown under the balance while it is below zero: the way to the bank. */
+  private overdrawn = el('button', 'money-note');
   private speedBtns: HTMLButtonElement[] = [];
   private toolBtns = new Map<Tool, HTMLButtonElement>();
   panel = el('div', 'panel');
@@ -50,7 +53,11 @@ export class Hud {
     this.money.tabIndex = 0;
     this.money.onclick = () => this.onFinance();
     this.money.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); this.onFinance(); } };
-    bar.append(title, this.money, this.date, speed, saveBtn, menuBtn);
+    const moneyBox = el('div', 'money-box');
+    this.overdrawn.hidden = true;
+    this.overdrawn.onclick = () => this.onFinance();
+    moneyBox.append(this.money, this.overdrawn);
+    bar.append(title, moneyBox, this.date, speed, saveBtn, menuBtn);
 
     const toolbar = el('div', 'toolbar');
     for (const t of TOOLS) {
@@ -112,6 +119,13 @@ export class Hud {
     const g = this.game;
     this.money.textContent = fmtMoney(g.money);
     this.money.classList.toggle('neg', g.money < 0);
+    const over = g.money < 0;
+    if (this.overdrawn.hidden === over) { this.overdrawn.hidden = !over; this.root.classList.toggle('overdrawn', over); }
+    if (over) {
+      const more = g.creditLimit() - g.debt >= B.LOAN_STEP;
+      const text = more ? 'Overdrawn: borrow from the bank in Finances &rsaquo;' : 'Overdrawn and at the credit limit: sell what you can spare';
+      if (this.overdrawn.innerHTML !== text) this.overdrawn.innerHTML = text;
+    }
     this.money.title = `Last month: fares ${fmtMoney(g.lastMonth.income)}, upkeep ${fmtMoney(g.lastMonth.upkeep)}, construction ${fmtMoney(g.lastMonth.build)}. Click for the finance report (F)`;
     this.date.textContent = g.dateLabel();
   }

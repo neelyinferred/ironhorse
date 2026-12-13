@@ -31,7 +31,7 @@ export interface SaveData {
   meta: SaveMeta;
   config: MapConfig;
   company: string;
-  game: { money: number; day: number; speed: number; month: Game['month']; lastMonth: Game['month']; nextId: number; trainNo: number; books?: Books };
+  game: { money: number; debt?: number; start?: string; day: number; speed: number; month: Game['month']; lastMonth: Game['month']; nextId: number; trainNo: number; books?: Books };
   towns: { pop: number; base: number; drift: number; history: number[] }[];
   net: { nextId: number; nodes: TNode[]; edges: SavedEdge[]; splitFrom: [number, [number, number]][] };
   stations: (Omit<Station, 'dir'> & { dir: [number, number] })[];
@@ -62,7 +62,7 @@ export function serialize(game: Game, slot: Slot): SaveData {
     meta,
     config: game.world.config,
     company: game.company,
-    game: { money: game.money, day: game.day, speed: game.speed, month: { ...game.month }, lastMonth: { ...game.lastMonth }, nextId: game.nextId, trainNo: game.trainNo, books: structuredClone(game.books) },
+    game: { money: game.money, debt: game.debt, start: game.start, day: game.day, speed: game.speed, month: { ...game.month }, lastMonth: { ...game.lastMonth }, nextId: game.nextId, trainNo: game.trainNo, books: structuredClone(game.books) },
     towns: game.world.towns.map((t) => ({ pop: t.pop, base: t.base ?? t.pop, drift: t.drift ?? 0, history: t.history ?? [t.pop] })),
     net: {
       nextId: game.net.nextId,
@@ -84,7 +84,7 @@ export function serialize(game: Game, slot: Slot): SaveData {
 /** Load a save into a freshly made Game (built from the save's config), before the view exists. */
 export function restore(game: Game, d: SaveData) {
   const g = d.game;
-  game.money = g.money; game.day = g.day; game.speed = g.speed;
+  game.money = g.money; game.debt = g.debt ?? 0; game.start = g.start; game.day = g.day; game.speed = g.speed;
   game.month = { ...g.month }; game.lastMonth = { ...g.lastMonth };
   game.nextId = g.nextId; game.trainNo = g.trainNo;
 

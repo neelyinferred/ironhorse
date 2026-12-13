@@ -57,6 +57,7 @@ export function showFinance(root: HTMLElement, game: Game, onClose: () => void, 
       <h3>Finances <small>${escapeHtml(game.company)} &middot; ${game.dateLabel()}</small></h3>
       <div class="fin-tabs" role="group" aria-label="Period">${tabs}</div>
       ${tiles(tot, plabel)}
+      ${bank()}
       <div class="fin-chart">${chart()}</div>
       <div class="fin-grid">
         <section><h4>Income and expenses <small>${plabel}</small></h4>${statement(tot)}</section>
@@ -72,11 +73,33 @@ export function showFinance(root: HTMLElement, game: Game, onClose: () => void, 
     const best = [...tot.trains].filter(([, v]) => v.fares > 0).sort((a, b) => b[1].profit - a[1].profit)[0];
     const busy = [...tot.stations].sort((a, b) => b[1] - a[1])[0];
     const tile = (label: string, value: string, sub: string, cls = '') => `<div class="fin-tile ${cls}"><span>${label}</span><b>${value}</b><small>${sub}</small></div>`;
+    const worth = game.netWorth();
     return `<div class="fin-tiles">
+      ${tile('Net worth', money(worth), `${short(game.assets())} owned${game.debt ? `, ${short(game.debt)} owed` : ''}`, worth < 0 ? 'neg' : '')}
       ${tile('Cash', money(game.money), `${since >= 0 ? '+' : '−'}${short(Math.abs(since)).replace('−', '')} since records began`)}
       ${tile(tot.profit >= 0 ? 'Profit' : 'Loss', money(Math.abs(tot.profit)), `${plabel}: ${short(tot.income)} in, ${short(tot.expenses)} out`, tot.profit < 0 ? 'neg' : '')}
       ${tile('Best train', best ? escapeHtml(books.trains[best[0]]?.name ?? 'A train') : '—', best ? `${money(best[1].profit)} profit ${plabel}` : `no fares ${plabel} yet`)}
       ${tile('Busiest station', busy ? escapeHtml(stationName(busy[0])) : '—', busy ? `${money(busy[1])} in fares ${plabel}` : `no fares ${plabel} yet`)}
+    </div>`;
+  };
+
+  // ---------------------------------------------------------------- bank
+  const bank = () => {
+    const limit = game.creditLimit(), room = Math.max(0, limit - game.debt);
+    const rate = game.interestRate(), monthly = Math.round((game.debt * rate) / 12);
+    const step = B.LOAN_STEP, nextRate = game.interestRate(game.debt + step);
+    const canBorrow = room >= step, canRepay = game.debt > 0 && game.money >= Math.min(step, game.debt);
+    const owed = game.debt
+      ? `<b>${money(game.debt)}</b> owed at ${(rate * 100).toFixed(1)}% (${money(monthly)}/mo)`
+      : '<b>No debt</b>';
+    const more = room > 0 ? `${money(room)} more available` : 'at the credit limit';
+    return `<div class="fin-bank" role="group" aria-label="Bank">
+      <span class="fin-bank-label">Bank</span>
+      <span title="The bank lends up to ${Math.round(B.CREDIT_SHARE * 100)}% of what the company owns (at least ${money(B.CREDIT_MIN)}). Interest runs from ${(B.RATE_MIN * 100).toFixed(0)}% to ${(B.RATE_MAX * 100).toFixed(0)}% a year, dearer the nearer the limit, and is paid monthly.">${owed} &middot; ${more} &middot; limit ${money(limit)}</span>
+      <span class="fin-bank-btns">
+        <button class="btn" data-act="borrow" ${canBorrow ? '' : 'disabled'} title="${canBorrow ? `The rate on all debt would be ${(nextRate * 100).toFixed(1)}%` : 'At the credit limit'}">Borrow ${short(step)}</button>
+        <button class="btn" data-act="repay" ${canRepay ? '' : 'disabled'}>Repay ${short(Math.min(step, game.debt || step))}</button>
+      </span>
     </div>`;
   };
 
@@ -89,14 +112,17 @@ export function showFinance(root: HTMLElement, game: Game, onClose: () => void, 
     const pts: { x: number; v: number }[] = [{ x: first, v: books.startCash }];
     for (const m of books.months) pts.push({ x: m.i + 1, v: m.cash });
     pts.push({ x: open.i + dayFrac, v: game.money });
+    // Net worth, for the months it was recorded.
+    const wpts: { x: number; v: number }[] = books.months.filter((m) => m.worth !== undefined).map((m) => ({ x: m.i + 1, v: m.worth! }));
+    wpts.push({ x: open.i + dayFrac, v: game.netWorth() });
     const x0 = first, x1 = Math.max(open.i + 1, first + 1);
     const X = (x: number) => L + ((x - x0) / (x1 - x0)) * PW;
-    let lo = Math.min(0, ...pts.map((p) => p.v)), hi = Math.max(...pts.map((p) => p.v));
+    let lo = Math.min(0, ...pts.map((p) => p.v), ...wpts.map((p) => p.v)), hi = Math.max(...pts.map((p) => p.v), ...wpts.map((p) => p.v));
     if (hi - lo < 1) hi = lo + 1;
     const pad = (hi - lo) * 0.08; hi += pad; if (lo < 0) lo -= pad;
     const Y = (v: number) => T + (1 - (v - lo) / (hi - lo)) * CH;
     const ins = months.map((m) => m.fares + m.sales);
-    const outs = months.map((m) => Object.values(m.upkeep).reduce((a, b) => a + b, 0) + Object.values(m.build).reduce((a, b) => a + b, 0));
+    const outs = months.map((m) => Object.values(m.upkeep).reduce((a, b) => a + b, 0) + (m.interest ?? 0) + Object.values(m.build).reduce((a, b) => a + b, 0));
     // Scale to ordinary months: a big build (like the first month's) is cut off and labelled
     // rather than flattening every other bar.
     const sorted = [...ins, ...outs].filter((v) => v > 0).sort((a, b) => a - b);
@@ -113,7 +139,13 @@ export function showFinance(root: HTMLElement, game: Game, onClose: () => void, 
     const zeroCash = lo < 0 ? `<line class="zero" x1="${L}" x2="${L + PW}" y1="${Y(0).toFixed(1)}" y2="${Y(0).toFixed(1)}"/>` : '';
     const line = pts.map((p, i) => `${i ? 'L' : 'M'}${X(p.x).toFixed(1)},${Y(p.v).toFixed(1)}`).join('');
     const last = pts[pts.length - 1];
-    const cashLabel = `<text class="direct" x="${(X(last.x) + 8).toFixed(1)}" y="${(Y(last.v) + 4).toFixed(1)}">Cash</text>`;
+    const wline = wpts.map((p, i) => `${i ? 'L' : 'M'}${X(p.x).toFixed(1)},${Y(p.v).toFixed(1)}`).join('');
+    const wlast = wpts[wpts.length - 1];
+    // End labels, nudged apart when the two lines end close together.
+    let cy = Y(last.v) + 4, wy = Y(wlast.v) + 4;
+    if (Math.abs(cy - wy) < 13) { const mid = (cy + wy) / 2, up = wy <= cy ? -1 : 1; wy = mid + up * 6.5; cy = mid - up * 6.5; }
+    const cashLabel = `<text class="direct" x="${(X(last.x) + 8).toFixed(1)}" y="${cy.toFixed(1)}">Cash</text>
+      <text class="direct" x="${(X(wlast.x) + 8).toFixed(1)}" y="${wy.toFixed(1)}">Net worth</text>`;
 
     const n = months.length;
     const slot = PW / (x1 - x0);
@@ -153,6 +185,8 @@ export function showFinance(root: HTMLElement, game: Game, onClose: () => void, 
         const rows = [
           `${monthLabel(m.i)}${isOpen ? ' (so far)' : ''}`,
           `Cash ${isOpen ? 'now' : 'at month end'}: ${money(cash)}`,
+          ...(isOpen ? [`Net worth: ${money(game.netWorth())}`] : m.worth !== undefined ? [`Net worth: ${money(m.worth)}`] : []),
+          ...((isOpen ? game.debt : m.debt ?? 0) > 0 ? [`Owed: ${money(isOpen ? game.debt : m.debt!)}`] : []),
           `Income: ${money(ins[k])}`,
           `Expenses: ${money(outs[k])}`,
           `${ins[k] - outs[k] >= 0 ? 'Profit' : 'Loss'}: ${money(Math.abs(ins[k] - outs[k]))}`,
@@ -164,9 +198,9 @@ export function showFinance(root: HTMLElement, game: Game, onClose: () => void, 
           ${rows.map((r, j) => `<text x="${(tx + 8).toFixed(1)}" y="${T + 20 + j * 15}"${j === 0 ? ' class="b"' : ''}>${r}</text>`).join('')}</g>`;
       }
     }
-    const aria = `Cash from ${monthLabel(x0)} (${money(books.startCash)}) to now (${money(game.money)}), with income and expenses for each of ${n} months.`;
+    const aria = `Cash and net worth from ${monthLabel(x0)} (${money(books.startCash)}) to now (${money(game.money)}), with income and expenses for each of ${n} months.`;
     return `<svg class="finchart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${aria}" data-x0="${x0}" data-x1="${x1}">
-      ${shade}${grid}${zeroCash}<path class="cash" d="${line}"/>
+      ${shade}${grid}${zeroCash}${wpts.length > 1 ? `<path class="worth" d="${wline}"/>` : ''}<path class="cash" d="${line}"/>
       <circle class="dot" cx="${X(last.x).toFixed(1)}" cy="${Y(last.v).toFixed(1)}" r="4"/>${cashLabel}
       ${bAxis}${bars}${years.join('')}${legend}${tip}
       <rect class="hit" x="${L}" y="0" width="${PW}" height="${H}"/>
@@ -184,9 +218,11 @@ export function showFinance(root: HTMLElement, game: Game, onClose: () => void, 
     return `<table class="fin-table stmt">
       <tbody><tr class="head"><td colspan="3">Income</td></tr>
         ${row('Fares', tot.fares, tot.income, 'inc')}${row('Sales and salvage', tot.sales, tot.income, 'inc')}${total('Total income', tot.income)}</tbody>
-      <tbody><tr class="head"><td colspan="3">Running costs</td></tr>${up}${total('Total running costs', tot.running)}</tbody>
+      <tbody><tr class="head"><td colspan="3">Running costs</td></tr>${up}${row('Interest on loans', tot.interest, tot.expenses, 'exp')}${total('Total running costs', tot.running)}</tbody>
       <tbody><tr class="head"><td colspan="3">Building and buying</td></tr>${bu}${total('Total building and buying', tot.construction)}</tbody>
       <tbody><tr class="net ${tot.profit < 0 ? 'neg' : ''}"><td>${tot.profit >= 0 ? 'Net profit' : 'Net loss'}</td><td class="num">${money(Math.abs(tot.profit))}</td><td></td></tr></tbody>
+      ${tot.borrowed || tot.repaid ? `<tbody><tr class="head"><td colspan="3">Loans <small>(not income or expenses)</small></td></tr>
+        ${row('Borrowed', tot.borrowed, Math.max(tot.borrowed, tot.repaid), 'inc')}${row('Repaid', tot.repaid, Math.max(tot.borrowed, tot.repaid), 'exp')}</tbody>` : ''}
     </table>`;
   };
 
@@ -256,6 +292,8 @@ export function showFinance(root: HTMLElement, game: Game, onClose: () => void, 
       return;
     }
     if (t.closest('[data-act="close"]')) close();
+    const act = t.closest<HTMLElement>('[data-act="borrow"], [data-act="repay"]')?.dataset.act;
+    if (act) { if (act === 'borrow') game.borrow(); else game.repay(); render(); card.querySelector<HTMLElement>(`[data-act="${act}"]`)?.focus(); }
   });
   // Hover readout: the month under the pointer.
   card.addEventListener('pointermove', (e) => {

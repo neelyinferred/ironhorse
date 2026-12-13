@@ -12,8 +12,13 @@ npm run dev
 
 Then open the URL Vite prints (usually http://localhost:5173).
 
+A new game starts one of three ways: **Family Fortune** ($1,000,000), **Shoestring**
+($125,000: about enough for one short line) or **Deep in Debt** (−$25,000: borrow from
+the bank to get going). Loans are in the finance report.
+
 Dev shortcuts: `?map=valley&seed=42` skips the menu (maps: valley, ridge,
-coast, lakes); add `&demo=1` to start with a line and a train already running.
+coast, lakes); add `&start=debt` (or fortune, shoestring) to pick the start, or
+`&demo=1` to start with a line and a train already running.
 
 ## Tests
 
@@ -34,7 +39,7 @@ is repeatable. Shared setup (demo lines, double track, collision checks) lives i
 | Pan / rotate / zoom | Left-drag / right-drag / scroll (or WASD, Q/E) |
 | Tools | 1 Inspect, 2 Lay Track (pick a bridge style in the side panel), 3 Station, 4 Double Track, 5 Crossover, 6 Bulldoze, T Trains |
 | Save / load | Save button in the top bar, or Ctrl/Cmd+S. Three slots plus an autosave every month; Continue and Load game on the main menu |
-| Finance report | Click the balance in the top bar, or F. Cash over time, income and expenses, and earnings by train, station and route for this month, last month, this year, last year or all time |
+| Finance report | Click the balance in the top bar, or F. Cash and net worth over time, income and expenses, and earnings by train, station and route for this month, last month, this year, last year or all time. Borrow from or repay the bank here |
 | Cancel | Esc or right-click |
 | Pause | Space |
 

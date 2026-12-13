@@ -28,6 +28,11 @@ export interface MonthBook {
   cash: number; // at the end of the month (kept current while the month is open)
   fares: number;
   sales: number; // trains sold, track and stations demolished: what came back
+  interest?: number; // on loans
+  borrowed?: number;
+  repaid?: number;
+  debt?: number; // owed at the end of the month (kept current while the month is open)
+  worth?: number; // net worth at the end of the month
   upkeep: Record<UpkeepKey, number>;
   build: Record<BuildKey, number>;
   trains: Record<number, { fares: number; upkeep: number }>;
@@ -47,7 +52,7 @@ export interface Books {
 const zero = <K extends string>(o: Record<K, string>) => Object.fromEntries(Object.keys(o).map((k) => [k, 0])) as Record<K, number>;
 
 export function newMonth(i: number, cash: number): MonthBook {
-  return { i, cash, fares: 0, sales: 0, upkeep: zero(UPKEEP), build: zero(BUILD), trains: {}, stations: {}, routes: {} };
+  return { i, cash, fares: 0, sales: 0, interest: 0, borrowed: 0, repaid: 0, upkeep: zero(UPKEEP), build: zero(BUILD), trains: {}, stations: {}, routes: {} };
 }
 
 export function newBooks(i: number, cash: number): Books {
@@ -63,7 +68,10 @@ export interface Totals {
   income: number;
   upkeep: Record<UpkeepKey, number>;
   build: Record<BuildKey, number>;
-  running: number; // all upkeep
+  interest: number;
+  borrowed: number;
+  repaid: number;
+  running: number; // all upkeep, and interest
   construction: number; // all building and buying
   expenses: number;
   profit: number;
@@ -76,9 +84,10 @@ export function addUp(months: MonthBook[]): Totals {
   const upkeep = zero(UPKEEP), build = zero(BUILD);
   const trains = new Map<number, { fares: number; upkeep: number; profit: number }>();
   const stations = new Map<number, number>(), routes = new Map<string, number>();
-  let fares = 0, sales = 0;
+  let fares = 0, sales = 0, interest = 0, borrowed = 0, repaid = 0;
   for (const m of months) {
     fares += m.fares; sales += m.sales;
+    interest += m.interest ?? 0; borrowed += m.borrowed ?? 0; repaid += m.repaid ?? 0;
     for (const k of Object.keys(upkeep) as UpkeepKey[]) upkeep[k] += m.upkeep[k] ?? 0;
     for (const k of Object.keys(build) as BuildKey[]) build[k] += m.build[k] ?? 0;
     for (const [id, v] of Object.entries(m.trains)) {
@@ -89,10 +98,10 @@ export function addUp(months: MonthBook[]): Totals {
     for (const [id, v] of Object.entries(m.stations)) stations.set(+id, (stations.get(+id) ?? 0) + v);
     for (const [k, v] of Object.entries(m.routes)) routes.set(k, (routes.get(k) ?? 0) + v);
   }
-  const running = Object.values(upkeep).reduce((a, b) => a + b, 0);
+  const running = Object.values(upkeep).reduce((a, b) => a + b, 0) + interest;
   const construction = Object.values(build).reduce((a, b) => a + b, 0);
   const income = fares + sales, expenses = running + construction;
-  return { fares, sales, income, upkeep, build, running, construction, expenses, profit: income - expenses, trains, stations, routes };
+  return { fares, sales, income, interest, borrowed, repaid, upkeep, build, running, construction, expenses, profit: income - expenses, trains, stations, routes };
 }
 
 export type Period = 'month' | 'lastMonth' | 'year' | 'lastYear' | 'all';

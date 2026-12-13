@@ -4,6 +4,7 @@ import { serialize, restore } from '../src/game/save';
 import { Game } from '../src/game/game';
 import { generateWorld } from '../src/world/worldgen';
 import { demoGame, seedRandom } from './helpers';
+import * as B from '../src/game/balance';
 
 describe('the books', () => {
   let g: Game;
@@ -16,12 +17,18 @@ describe('the books', () => {
     while (g.day < 800) {
       g.tick(0.1);
       if (!sold && g.day > 200) { g.sellTrain([...g.trains.values()][0].id); sold = true; }
+      if (Math.abs(g.day - 100) < 0.05) { g.borrow(); g.borrow(); }
+      if (Math.abs(g.day - 500) < 0.05) g.repay();
     }
   });
 
-  it('balance: starting cash + income − expenses = cash in hand', () => {
+  it('balance: starting cash + income − expenses + borrowed − repaid = cash in hand', () => {
     const all = addUp(monthsIn(g.books, 'all'));
-    expect(g.books.startCash + all.profit).toBeCloseTo(g.money, 0);
+    expect(all.borrowed).toBe(2 * B.LOAN_STEP);
+    expect(all.repaid).toBe(B.LOAN_STEP);
+    expect(all.interest).toBeGreaterThan(0);
+    expect(g.books.startCash + all.profit + all.borrowed - all.repaid).toBeCloseTo(g.money, 0);
+    expect(g.debt).toBe(B.LOAN_STEP);
   });
 
   it('fares add up the same by train, by station and by route', () => {

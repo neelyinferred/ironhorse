@@ -5,7 +5,8 @@ import { REGIONS, type MapConfig } from '../world/regions';
 import { generateWorld, type World } from '../world/worldgen';
 import { SEA } from '../world/heightmap';
 import { randomSeed } from '../core/rng';
-import { el } from '../core/util';
+import { el, fmtMoney } from '../core/util';
+import { STARTS } from '../game/balance';
 
 /** Draw a top-down color preview of a generated world. */
 function drawPreview(canvas: HTMLCanvasElement, world: World) {
@@ -36,7 +37,7 @@ function drawPreview(canvas: HTMLCanvasElement, world: World) {
   }
 }
 
-export function showMenu(root: HTMLElement, onStart: (cfg: MapConfig, company: string) => void, onLoad?: (slot: Slot) => void) {
+export function showMenu(root: HTMLElement, onStart: (cfg: MapConfig, company: string, start: string) => void, onLoad?: (slot: Slot) => void) {
   const wrap = el('div', 'menu');
   wrap.innerHTML = `
     <div class="menu-card">
@@ -48,6 +49,10 @@ export function showMenu(root: HTMLElement, onStart: (cfg: MapConfig, company: s
           <div class="menu-blurb"></div>
           <div class="menu-opts"></div>
         </div>
+      </div>
+      <div class="menu-starts" role="radiogroup" aria-label="How the company starts">
+        ${STARTS.map((s, i) => `<button class="start-btn${i === 0 ? ' active' : ''}" role="radio" aria-checked="${i === 0}" data-start="${s.id}">
+          <b>${s.name} <em>${s.tag}</em></b><span class="start-cash${s.cash < 0 ? ' neg' : ''}">${fmtMoney(s.cash).replace('-', '−')}</span><small>${s.blurb}</small></button>`).join('')}
       </div>
       <div class="menu-foot">
         <label>Company <input class="menu-company" maxlength="32" value="Ironhorse Rail Co."></label>
@@ -132,9 +137,14 @@ export function showMenu(root: HTMLElement, onStart: (cfg: MapConfig, company: s
   }
   loadBtn.hidden = !latest || !onLoad;
   loadBtn.onclick = () => showSaveDialog(root, { canSave: false, onLoad: load });
+  let start = STARTS[0].id;
+  for (const b of wrap.querySelectorAll<HTMLButtonElement>('.start-btn')) b.onclick = () => {
+    start = b.dataset.start!;
+    for (const o of wrap.querySelectorAll<HTMLButtonElement>('.start-btn')) { o.classList.toggle('active', o === b); o.setAttribute('aria-checked', String(o === b)); }
+  };
   wrap.querySelector<HTMLButtonElement>('.menu-start')!.onclick = () => {
     const name = wrap.querySelector<HTMLInputElement>('.menu-company')!.value.trim() || 'Ironhorse Rail Co.';
     wrap.remove();
-    onStart(config(), name);
+    onStart(config(), name, start);
   };
 }

@@ -1,7 +1,16 @@
 // All the tunable numbers in one place.
 
 export const START_YEAR = 1830;
-export const START_MONEY = 300_000;
+export const START_MONEY = 300_000; // (tests and dev games)
+
+/** How a new company is founded: sets the money it starts with. */
+export interface StartKind { id: string; name: string; tag: string; cash: number; blurb: string }
+export const STARTS: StartKind[] = [
+  { id: 'fortune', name: 'Family Fortune', tag: 'Easy', cash: 1_000_000, blurb: 'You inherit a fortune. Build as you please; the bank is there if you overreach.' },
+  { id: 'shoestring', name: 'Shoestring', tag: 'Hard', cash: 125_000, blurb: 'Just enough for a short line, two small stations and a light engine. Every dollar counts.' },
+  { id: 'debt', name: 'Deep in Debt', tag: 'Tycoon', cash: -25_000, blurb: 'You start owing your backers. Borrow from the bank to lay your first track, and earn your way out.' },
+];
+export const startById = (id: string | undefined) => STARTS.find((s) => s.id === id);
 
 // Construction
 export const TRACK_PER_UNIT = 1_000;
@@ -14,6 +23,13 @@ export const PLATFORM_TRACK_COST = 15_000;
 export const MAX_PLATFORM_TRACKS = 4;
 export const TRAIN_COST = 40_000;
 export const REFUND = 0.5;
+
+// Loans
+export const LOAN_STEP = 50_000; // borrowed and repaid in steps this big
+export const CREDIT_SHARE = 0.6; // the bank lends up to this share of what the company owns...
+export const CREDIT_MIN = 200_000; // ...and at least this much (enough to found a small line)
+export const RATE_MIN = 0.05; // yearly interest with little borrowed...
+export const RATE_MAX = 0.09; // ...rising to this at the credit limit
 
 // Upkeep (per month)
 export const TRACK_MAINT = 40; // per unit of track

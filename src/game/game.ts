@@ -197,6 +197,8 @@ export class Game {
   stations = new Map<number, Station>();
   trains = new Map<number, Train>();
   money = B.START_MONEY;
+  /** Owed to the bank. */
+  debt = 0;
   day = 0;
   speed = 1;
   paused = false;
@@ -213,7 +215,12 @@ export class Game {
   trainNo = 1;
   private listeners: ((e: GameEvent) => void)[] = [];
 
-  constructor(public world: World, public company: string) {
+  /** How the company was founded (a STARTS id); undefined for dev and test games. */
+  start?: string;
+
+  constructor(public world: World, public company: string, start?: string) {
+    const kind = B.startById(start);
+    if (kind) { this.start = kind.id; this.money = kind.cash; }
     this.net = new TrackNet(world.hm);
     this.blocks = new BlockSystem(this.net, (nid) => this.net.nodes.get(nid)?.stationId, (sid) => this.platformLen(sid) + B.XO_END);
     this.blocks.homeGreen = (sig) => this.throatClear(sig.throat ?? '');
@@ -365,6 +372,51 @@ export class Game {
 
   date(): Date { return new Date(Date.UTC(B.START_YEAR, 0, 1) + Math.floor(this.day) * 86_400_000); }
   dateLabel(): string { const d = this.date(); return `${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`; }
+
+  // ---------------------------------------------------------------- loans and worth
+
+  /** What the company owns, at what it cost: track and bridges, stations, crossovers, trains. */
+  assets(): number {
+    let v = 0;
+    for (const e of this.net.edges.values()) v += e.cost;
+    for (const n of this.net.nodes.values()) if (n.crossover) v += B.CROSSOVER_COST;
+    for (const st of this.stations.values()) v += B.STATION_COST + Math.max(0, (st.tracks ?? 2) - 2) * B.PLATFORM_TRACK_COST;
+    for (const t of this.trains.values()) v += this.consistCost(t.engine, t.consist);
+    return v;
+  }
+
+  /** Cash and what the company owns, less what it owes. */
+  netWorth(): number { return this.money + this.assets() - this.debt; }
+
+  /** The most the bank will lend in all. */
+  creditLimit(): number {
+    return Math.max(B.CREDIT_MIN, Math.floor((this.assets() * B.CREDIT_SHARE) / B.LOAN_STEP) * B.LOAN_STEP);
+  }
+
+  /** Yearly interest on the whole debt: dearer the nearer it is to the limit. */
+  interestRate(debt = this.debt): number {
+    const use = Math.min(1, debt / Math.max(1, this.creditLimit()));
+    return B.RATE_MIN + (B.RATE_MAX - B.RATE_MIN) * use;
+  }
+
+  borrow(amount = B.LOAN_STEP): boolean {
+    const room = this.creditLimit() - this.debt;
+    if (room < amount) { this.message(room > 0 ? `The bank will lend only ${fmtMoney(room)} more` : 'The bank will lend no more until the company owns more', 'bad'); return false; }
+    this.debt += amount; this.money += amount;
+    const b = this.books.open;
+    b.borrowed = (b.borrowed ?? 0) + amount; b.debt = this.debt; b.cash = this.money;
+    return true;
+  }
+
+  repay(amount = B.LOAN_STEP): boolean {
+    amount = Math.min(amount, this.debt);
+    if (amount <= 0) return false;
+    if (amount > this.money) { this.message(`Not enough cash to repay ${fmtMoney(amount)}`, 'bad'); return false; }
+    this.debt -= amount; this.money -= amount;
+    const b = this.books.open;
+    b.repaid = (b.repaid ?? 0) + amount; b.debt = this.debt; b.cash = this.money;
+    return true;
+  }
 
   private spend(amount: number, kind: BuildKey) {
     this.money -= amount; this.month.build += amount;
@@ -1721,9 +1773,18 @@ export class Game {
       const row = (page.trains[t.id] ??= { fares: 0, upkeep: 0 });
       row.upkeep += eng + cars;
     }
+    // Interest on what is owed.
+    const interest = Math.round((this.debt * this.interestRate()) / 12);
+    page.interest = (page.interest ?? 0) + interest;
+    upkeep += interest;
     this.money -= upkeep;
     this.month.upkeep += upkeep;
     page.cash = this.money;
+    page.debt = this.debt;
+    page.worth = this.netWorth();
+    if (this.money < 0) this.message(this.debt + B.LOAN_STEP <= this.creditLimit()
+      ? `${this.company} is overdrawn: borrow from the bank in the finance report (F) to cover it`
+      : `${this.company} is overdrawn and the bank will lend no more: sell trains or track you can spare`, 'bad');
     this.books.months.push(page);
     this.books.open = newMonth(page.i + 1, this.money);
     if (this.books.open.i % 12 === 0) this.yearEnd(Math.floor(page.i / 12));
