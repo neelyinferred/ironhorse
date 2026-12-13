@@ -26,6 +26,7 @@ export class Hud {
   onTool: (t: Tool) => void = () => {};
   onTrains: () => void = () => {};
   onSaves: () => void = () => {};
+  onFinance: () => void = () => {};
   panelPressed = false;
 
   constructor(private game: Game, parent: HTMLElement) {
@@ -45,6 +46,10 @@ export class Hud {
     saveBtn.onclick = () => this.onSaves();
     const menuBtn = el('button', 'btn small', 'Menu');
     menuBtn.onclick = () => { if (confirm('Leave this game and return to the main menu? Anything since your last save is lost.')) location.reload(); };
+    this.money.setAttribute('role', 'button');
+    this.money.tabIndex = 0;
+    this.money.onclick = () => this.onFinance();
+    this.money.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); this.onFinance(); } };
     bar.append(title, this.money, this.date, speed, saveBtn, menuBtn);
 
     const toolbar = el('div', 'toolbar');
@@ -107,7 +112,7 @@ export class Hud {
     const g = this.game;
     this.money.textContent = fmtMoney(g.money);
     this.money.classList.toggle('neg', g.money < 0);
-    this.money.title = `Last month: fares ${fmtMoney(g.lastMonth.income)}, upkeep ${fmtMoney(g.lastMonth.upkeep)}, construction ${fmtMoney(g.lastMonth.build)}`;
+    this.money.title = `Last month: fares ${fmtMoney(g.lastMonth.income)}, upkeep ${fmtMoney(g.lastMonth.upkeep)}, construction ${fmtMoney(g.lastMonth.build)}. Click for the finance report (F)`;
     this.date.textContent = g.dateLabel();
   }
 }

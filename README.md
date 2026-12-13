@@ -22,6 +22,7 @@ coast, lakes); add `&demo=1` to start with a line and a train already running.
 | Pan / rotate / zoom | Left-drag / right-drag / scroll (or WASD, Q/E) |
 | Tools | 1 Inspect, 2 Lay Track (pick a bridge style in the side panel), 3 Station, 4 Double Track, 5 Crossover, 6 Bulldoze, T Trains |
 | Save / load | Save button in the top bar, or Ctrl/Cmd+S. Three slots plus an autosave every month; Continue and Load game on the main menu |
+| Finance report | Click the balance in the top bar, or F. Cash over time, income and expenses, and earnings by train, station and route for this month, last month, this year, last year or all time |
 | Cancel | Esc or right-click |
 | Pause | Space |
 

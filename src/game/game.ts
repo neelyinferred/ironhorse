@@ -5,6 +5,7 @@ import { TrackNet, legSlope, legSpeedCap, bridgeLength, LANE, type Endpoint, typ
 import { BlockSystem, throatKey, type Run } from './blocks';
 import * as B from './balance';
 import { runAroundDays, runAroundGate, planOf } from './runaround';
+import { newBooks, newMonth, routeKey, addUp, type Books, type BuildKey } from './finance';
 import { clamp, fmtMoney } from '../core/util';
 
 export interface Station {
@@ -33,7 +34,7 @@ export interface LoopPartner {
 /** Loops this close (along the track) would overlap, so they are joined instead. */
 export const LOOP_MERGE = 2 * (B.SIDING_LEN + 2.7);
 
-export interface Rider { to: number; n: number; ride: number }
+export interface Rider { to: number; n: number; ride: number; from?: number } // from: where they boarded
 
 export type TrainState = 'loading' | 'running' | 'blocked';
 
@@ -193,6 +194,8 @@ export class Game {
   paused = false;
   month = { income: 0, upkeep: 0, build: 0 };
   lastMonth = { income: 0, upkeep: 0, build: 0 };
+  /** The company's books, month by month (see finance.ts). */
+  books!: Books;
   /** Neighbouring stations whose passing loops join up, per station. */
   loopPartners = new Map<number, LoopPartner[]>();
   /** Platform length per station: long enough for the longest train that stops there. */
@@ -207,6 +210,13 @@ export class Game {
     this.blocks = new BlockSystem(this.net, (nid) => this.net.nodes.get(nid)?.stationId, (sid) => this.platformLen(sid) + B.XO_END);
     this.blocks.homeGreen = (sig) => this.throatClear(sig.throat ?? '');
     for (const t of world.towns) { t.base = t.pop; t.drift = 0; t.history = [t.pop]; }
+    this.books = newBooks(0, this.money);
+  }
+
+  /** Months since January of the start year. */
+  monthIndex(): number {
+    const d = this.date();
+    return (d.getUTCFullYear() - B.START_YEAR) * 12 + d.getUTCMonth();
   }
 
   /** Recompute blocks after any track or station change, keeping reservations of trains on the move. */
@@ -340,7 +350,16 @@ export class Game {
   date(): Date { return new Date(Date.UTC(B.START_YEAR, 0, 1) + Math.floor(this.day) * 86_400_000); }
   dateLabel(): string { const d = this.date(); return `${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`; }
 
-  private spend(amount: number) { this.money -= amount; this.month.build += amount; }
+  private spend(amount: number, kind: BuildKey) {
+    this.money -= amount; this.month.build += amount;
+    this.books.open.build[kind] += amount;
+  }
+
+  /** Money back from selling or demolishing. */
+  private refund(amount: number) {
+    this.money += amount;
+    this.books.open.sales += amount;
+  }
 
   // ---------------------------------------------------------------- track
 
@@ -365,7 +384,10 @@ export class Game {
     pts[0] = new THREE.Vector3(na.x, na.y, na.z);
     pts[pts.length - 1] = new THREE.Vector3(nb.x, nb.y, nb.z);
     const edge = this.net.addEdge(a, b, pts, plan.cost, plan.bridges.map((br) => ({ ...br })));
-    this.spend(plan.cost);
+    // The bridges' share of the bill goes down as bridges.
+    const bridges = Math.min(plan.cost, plan.bridges.reduce((sum, br) => sum + bridgeLength(br) * B.bridgeById(br.type).costPerUnit, 0));
+    if (bridges > 0) this.spend(bridges, 'bridges');
+    this.spend(plan.cost - bridges, 'track');
     this.emit({ type: 'edgeAdded', edge, built: true });
     this.netChanged();
     return b;
@@ -381,7 +403,7 @@ export class Game {
       }
     }
     this.net.removeEdge(id);
-    this.money += e.cost * B.REFUND;
+    this.refund(e.cost * B.REFUND);
     this.emit({ type: 'edgeRemoved', id, demolished: e.pts });
     for (const nid of [e.a, e.b]) {
       const n = this.net.nodes.get(nid);
@@ -413,7 +435,7 @@ export class Game {
     if (cost > this.money) { this.message(`Not enough money (${fmtMoney(cost)} needed)`, 'bad'); return false; }
     br.type = type;
     e.cost += cost;
-    this.spend(cost);
+    this.spend(cost, 'bridges');
     // Trains pick up the new speed limit on their next trip.
     this.emit({ type: 'bridgeChanged', edge: e, index });
     this.message(`Bridge rebuilt as a ${to.name.toLowerCase()}`, 'good');
@@ -430,7 +452,7 @@ export class Game {
     if (cost > this.money) { this.message(`Not enough money (${fmtMoney(cost)} needed)`, 'bad'); return false; }
     e.double = true;
     e.cost += cost;
-    this.spend(cost);
+    this.spend(cost, 'double');
     this.emit({ type: 'edgeUpgraded', edge: e });
     this.netChanged();
     return true;
@@ -459,7 +481,7 @@ export class Game {
     const cost = this.platformTrackCost(st);
     if (cost > this.money) { this.message(`Not enough money (${fmtMoney(cost)} needed)`, 'bad'); return false; }
     st.tracks = this.stationTracks(st) + 1;
-    this.spend(cost);
+    this.spend(cost, 'platforms');
     this.netChanged();
     this.message(`${st.name} now has ${st.tracks} platform tracks`, 'good');
     return true;
@@ -494,7 +516,7 @@ export class Game {
     this.emit({ type: 'edgeAdded', edge: e1 });
     this.emit({ type: 'edgeAdded', edge: e2 });
     node.crossover = true;
-    this.spend(B.CROSSOVER_COST);
+    this.spend(B.CROSSOVER_COST, 'crossovers');
     this.netChanged();
     return true;
   }
@@ -503,7 +525,7 @@ export class Game {
     const n = this.net.nodes.get(nodeId);
     if (!n?.crossover) return false;
     delete n.crossover;
-    this.money += B.CROSSOVER_COST * B.REFUND;
+    this.refund(B.CROSSOVER_COST * B.REFUND);
     this.netChanged();
     return true;
   }
@@ -547,7 +569,8 @@ export class Game {
     node.stationId = st.id;
     this.stations.set(st.id, st);
     this.updateLoops(); // face it so its loop lines up with any close neighbour
-    this.spend(B.STATION_COST);
+    this.spend(B.STATION_COST, 'stations');
+    this.books.stations[st.id] = { name: st.name };
     this.emit({ type: 'stationAdded', station: st });
     if (!towns.length) this.message(`${st.name} has no town nearby, so no passengers will use it`, 'info');
     this.netChanged();
@@ -575,7 +598,9 @@ export class Game {
     this.stations.delete(id);
     const node = this.net.nodes.get(st.nodeId);
     if (node) delete node.stationId;
-    this.money += B.STATION_COST * B.REFUND;
+    this.refund(B.STATION_COST * B.REFUND);
+    const bs = this.books.stations[id];
+    if (bs) bs.gone = true;
     this.emit({ type: 'stationRemoved', id });
     for (const t of this.trains.values()) {
       if (t.at.station === id) t.at.station = null;
@@ -656,7 +681,7 @@ export class Game {
     if (consist.length < 1 || consist.length > eng.maxCars) { this.message(`The ${eng.name} can pull 1 to ${eng.maxCars} cars`, 'bad'); return false; }
     const cost = this.changeCost(t, engineId, consist);
     if (cost > this.money) { this.message(`Not enough money (${fmtMoney(cost)} needed)`, 'bad'); return false; }
-    if (cost > 0) this.spend(cost); else this.money -= cost;
+    if (cost > 0) this.spend(cost, 'trains'); else this.refund(-cost);
     if (t.state === 'running') {
       t.pending = { engine: engineId, consist: consist.slice() };
       this.message(`${t.name} will be refitted at its next station`, 'info');
@@ -696,7 +721,8 @@ export class Game {
     t.startOff = this.slotOffset(stops[first], t.slotAt);
     this.planLeg(t);
     this.trains.set(t.id, t);
-    this.spend(price);
+    this.spend(price, 'trains');
+    this.books.trains[t.id] = { name: t.name };
     this.emit({ type: 'trainAdded', train: t });
     this.checkPlatforms();
     return t;
@@ -707,7 +733,9 @@ export class Game {
     if (!t) return;
     this.trains.delete(id);
     this.blocks.releaseAll(id);
-    this.money += this.consistCost(t.engine, t.consist) * B.REFUND;
+    this.refund(this.consistCost(t.engine, t.consist) * B.REFUND);
+    const bt = this.books.trains[id];
+    if (bt) bt.sold = true;
     this.emit({ type: 'trainRemoved', id });
   }
 
@@ -1161,14 +1189,19 @@ export class Game {
     const hop = at ? Math.hypot(at.x - fromX, at.z - fromZ) : 0;
     let revenue = 0, off = 0;
     const ahead = new Set(t.stops);
+    const paid: { from?: number; fare: number }[] = [];
     t.riders = (t.riders ?? []).filter((r) => {
       r.ride += hop;
       if (at && r.to !== at.id && ahead.has(r.to)) return true;
-      revenue += r.n * r.ride * B.FARE_PER_UNIT;
+      const fare = r.n * r.ride * B.FARE_PER_UNIT;
+      revenue += fare;
+      paid.push({ from: r.from, fare });
       off += r.n;
       return false;
     });
+    const raw = revenue;
     revenue = Math.round(revenue);
+    if (revenue > 0 && at) this.bookFares(t, at.id, paid, revenue / raw);
     t.alighting = off;
     if (revenue > 0 && at) {
       this.money += revenue; this.month.income += revenue; t.earnings += revenue;
@@ -1366,7 +1399,7 @@ export class Game {
         st!.waiting -= n;
         for (const d of dests) {
           const g = t.riders.find((r) => r.to === d.station && r.ride === 0);
-          if (g) g.n += n * d.share; else t.riders.push({ to: d.station, n: n * d.share, ride: 0 });
+          if (g) g.n += n * d.share; else t.riders.push({ to: d.station, n: n * d.share, ride: 0, from: st!.id });
         }
       }
     }
@@ -1568,6 +1601,39 @@ export class Game {
     return cap > 0 && s.waiting < cap ? this.stationPop(s) * B.PAX_PER_POP_PER_DAY * (1 - 0.6 * s.waiting / cap) : 0;
   }
 
+  /** A train's fares into the books: by train, by station (half each end) and by route. */
+  private bookFares(t: Train, here: number, paid: { from?: number; fare: number }[], scale: number) {
+    const page = this.books.open;
+    let total = 0;
+    for (const p of paid) {
+      const fare = p.fare * scale;
+      total += fare;
+      if (p.from !== undefined && p.from !== here) {
+        page.stations[p.from] = (page.stations[p.from] ?? 0) + fare / 2;
+        page.stations[here] = (page.stations[here] ?? 0) + fare / 2;
+      } else page.stations[here] = (page.stations[here] ?? 0) + fare;
+      const k = routeKey(p.from === here ? undefined : p.from, here);
+      page.routes[k] = (page.routes[k] ?? 0) + fare;
+    }
+    page.fares += Math.round(total);
+    const row = (page.trains[t.id] ??= { fares: 0, upkeep: 0 });
+    row.fares += Math.round(total);
+    this.books.trains[t.id] ??= { name: t.name };
+  }
+
+  /** A year closed: what it made, against the year before, and the train that did best. */
+  private yearEnd(year: number) {
+    const of = (y: number) => this.books.months.filter((m) => Math.floor(m.i / 12) === y);
+    const now = addUp(of(year));
+    if (now.income === 0 && now.expenses === 0) return;
+    const before = of(year - 1).length ? addUp(of(year - 1)) : null;
+    const best = [...now.trains].sort((a, b) => b[1].profit - a[1].profit)[0];
+    const name = best ? this.books.trains[best[0]]?.name : undefined;
+    const change = before ? ` (${now.profit >= before.profit ? 'up' : 'down'} ${fmtMoney(Math.abs(now.profit - before.profit))} on ${B.START_YEAR + year - 1})` : '';
+    const star = best && name && best[1].profit > 0 ? ` Best train: ${name}, ${fmtMoney(best[1].profit)} profit.` : '';
+    this.message(`${B.START_YEAR + year} closed with a ${now.profit >= 0 ? 'profit' : 'loss'} of ${fmtMoney(Math.abs(now.profit))}${change}.${star} Click your balance for the full report.`, now.profit >= 0 ? 'good' : 'info');
+  }
+
   trainUpkeep(t: Train) {
     return B.engineById(t.engine).upkeep + t.consist.reduce((a, c) => a + B.carById(c).upkeep, 0);
   }
@@ -1585,9 +1651,25 @@ export class Game {
   }
 
   private monthEnd() {
-    const upkeep = Math.round(this.trackLength() * B.TRACK_MAINT + this.bridgeUpkeep() + this.stations.size * B.STATION_MAINT + [...this.trains.values()].reduce((a, t) => a + this.trainUpkeep(t), 0));
+    // Running costs, kind by kind and train by train.
+    const page = this.books.open;
+    const u = page.upkeep;
+    u.track += Math.round(this.trackLength() * B.TRACK_MAINT);
+    u.bridges += Math.round(this.bridgeUpkeep());
+    u.stations += Math.round(this.stations.size * B.STATION_MAINT);
+    let upkeep = u.track + u.bridges + u.stations;
+    for (const t of this.trains.values()) {
+      const eng = B.engineById(t.engine).upkeep, cars = t.consist.reduce((a, c) => a + B.carById(c).upkeep, 0);
+      u.engines += eng; u.cars += cars; upkeep += eng + cars;
+      const row = (page.trains[t.id] ??= { fares: 0, upkeep: 0 });
+      row.upkeep += eng + cars;
+    }
     this.money -= upkeep;
     this.month.upkeep += upkeep;
+    page.cash = this.money;
+    this.books.months.push(page);
+    this.books.open = newMonth(page.i + 1, this.money);
+    if (this.books.open.i % 12 === 0) this.yearEnd(Math.floor(page.i / 12));
     this.lastMonth = this.month;
     this.month = { income: 0, upkeep: 0, build: 0 };
 

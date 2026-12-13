@@ -35,6 +35,7 @@ export function buildDemo(game: Game, level = 1, bridge = 'trestle', engine = 'l
   if (level >= 2) {
     // Two trains head-on, with a passing station halfway.
     game.money += 200_000;
+    game.books.startCash += 200_000; // a grant, so the books still balance
     const mid = [...game.net.nodes.values()].find((n) => n.edges.length === 2 && !n.stationId);
     if (mid) game.buildStation({ kind: 'node', nodeId: mid.id, x: mid.x, z: mid.z });
     game.buyTrain([s2.id, s1.id]);

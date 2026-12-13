@@ -1,3 +1,4 @@
+import { newBooks, type Books } from './finance';
 import * as THREE from 'three';
 import type { MapConfig } from '../world/regions';
 import { townRadius } from '../world/worldgen';
@@ -30,7 +31,7 @@ export interface SaveData {
   meta: SaveMeta;
   config: MapConfig;
   company: string;
-  game: { money: number; day: number; speed: number; month: Game['month']; lastMonth: Game['month']; nextId: number; trainNo: number };
+  game: { money: number; day: number; speed: number; month: Game['month']; lastMonth: Game['month']; nextId: number; trainNo: number; books?: Books };
   towns: { pop: number; base: number; drift: number; history: number[] }[];
   net: { nextId: number; nodes: TNode[]; edges: SavedEdge[]; splitFrom: [number, [number, number]][] };
   stations: (Omit<Station, 'dir'> & { dir: [number, number] })[];
@@ -61,7 +62,7 @@ export function serialize(game: Game, slot: Slot): SaveData {
     meta,
     config: game.world.config,
     company: game.company,
-    game: { money: game.money, day: game.day, speed: game.speed, month: { ...game.month }, lastMonth: { ...game.lastMonth }, nextId: game.nextId, trainNo: game.trainNo },
+    game: { money: game.money, day: game.day, speed: game.speed, month: { ...game.month }, lastMonth: { ...game.lastMonth }, nextId: game.nextId, trainNo: game.trainNo, books: structuredClone(game.books) },
     towns: game.world.towns.map((t) => ({ pop: t.pop, base: t.base ?? t.pop, drift: t.drift ?? 0, history: t.history ?? [t.pop] })),
     net: {
       nextId: game.net.nextId,
@@ -123,6 +124,13 @@ export function restore(game: Game, d: SaveData) {
     t.pull ??= 0;
     t.turn ??= null;
     game.trains.set(t.id, t);
+  }
+  // Saves from before the books were kept start them now, naming what the company already owns.
+  if (g.books) game.books = structuredClone(g.books);
+  else {
+    game.books = newBooks(game.monthIndex(), game.money);
+    for (const t of game.trains.values()) game.books.trains[t.id] = { name: t.name };
+    for (const st of game.stations.values()) game.books.stations[st.id] = { name: st.name };
   }
   // The caller runs game.restored() once the view is listening, to rebuild signals and draw it all.
 }

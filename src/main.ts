@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import * as B from './game/balance';
+import { showFinance } from './ui/finance';
 import './style.css';
 import { showMenu } from './ui/menu';
 import type { MapConfig } from './world/regions';
@@ -50,6 +51,19 @@ function start(cfg: MapConfig, company: string, save?: SaveData) {
     });
   };
   hud.onSaves = openSaves;
+  // The finance report: click the balance, or press F. The clock holds while it is open.
+  const openFinance = (start?: Parameters<typeof showFinance>[3]) => {
+    if (dialogOpen) return;
+    dialogOpen = true;
+    const resume = game.paused ? 0 : game.speed;
+    hud.setSpeed(0);
+    showFinance(app, game, () => { dialogOpen = false; hud.setSpeed(resume); }, start);
+  };
+  hud.onFinance = () => openFinance();
+  window.addEventListener('keydown', (e) => {
+    const tag = (e.target as HTMLElement)?.tagName;
+    if (e.key.toLowerCase() === 'f' && !e.ctrlKey && !e.metaKey && !e.altKey && tag !== 'INPUT' && tag !== 'TEXTAREA') openFinance();
+  });
   window.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); openSaves(); }
   });
@@ -129,6 +143,9 @@ function start(cfg: MapConfig, company: string, save?: SaveData) {
   if (town) { c.selection = { kind: 'town', id: town }; c.chartHover = Number(new URLSearchParams(location.search).get('hover')) || null; }
   if (selT || town) c.renderPanel(true);
   if (new URLSearchParams(location.search).get('saves')) openSaves();
+  // ?finance=year (or month, lastMonth, lastYear, all) opens the report there; &finhover=N points at month N.
+  const fin = new URLSearchParams(location.search).get('finance');
+  if (fin) openFinance({ period: (['month', 'lastMonth', 'year', 'lastYear', 'all'].includes(fin) ? fin : 'year') as never, hover: Number(new URLSearchParams(location.search).get('finhover')) || undefined });
 
   let last = performance.now();
   const loop = (now: number) => {
