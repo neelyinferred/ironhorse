@@ -646,7 +646,7 @@ export class Controller {
     const trains = [...g.trains.values()].filter((t) => t.stops.includes(st.id))
       .map((t) => `<li class="clickable" data-act="select-train" data-id="${t.id}">${escapeHtml(t.name)}</li>`).join('');
     const kind = g.stopKind(st);
-    const what = kind === 'grain' ? 'Grain elevator' : kind === 'livestock' ? 'Stock pens' : kind === 'both' ? 'Grain elevator and stock pens' : 'Goods dock';
+    const what = kind === 'grain' ? 'Grain elevator' : kind === 'livestock' ? 'Stock pens' : kind === 'both' ? 'Grain elevator and stock pens' : kind === 'fish' ? 'Fish house' : 'Goods dock';
     return `<h3>${escapeHtml(st.name)}</h3>
       <p class="muted">${what}: a freight stop. Trains load and unload freight here; no passengers.</p>
       ${g.stationDouble(st) ? `<dl><dt>Platform tracks</dt><dd>${g.stationTracks(st)} of ${B.MAX_PLATFORM_TRACKS}</dd></dl>` : ''}
@@ -741,7 +741,7 @@ export class Controller {
       const tooSmall = e.maxCars < total, older = i < baseIdx;
       const price = baseEng ? (i === baseIdx ? 'current' : i < baseIdx ? '' : '+' + fmtMoney(e.cost - baseEng.cost)) : fmtMoney(e.cost);
       return `<li class="opt ${this.draftEngine === e.id ? 'on' : ''} ${tooSmall || older ? 'off' : ''}" ${tooSmall || older ? '' : `data-act="pick-engine" data-id="${i}"`}>
-        <div><b>${e.name}</b><small>up to ${e.maxCars} cars &middot; ${Math.round(e.vmax * B.DISPLAY_MPH)} mph (fares ${Math.round(B.speedFare(e.id) * 100)}%) &middot; ${fmtMoney(e.upkeep)}/mo</small></div><em>${price}</em></li>`;
+        <div><b>${e.name}</b><small>up to ${e.maxCars} cars &middot; ${Math.round(e.vmax * B.DISPLAY_MPH)} mph${total ? `, ${Math.round(B.topSpeed(e.id, total) * B.DISPLAY_MPH)} with ${total} car${total === 1 ? '' : 's'}` : ''} (fares ${Math.round(B.speedFare(e.id) * 100)}%) &middot; ${fmtMoney(e.upkeep)}/mo</small></div><em>${price}</em></li>`;
     }).join('');
     const maxCars = B.ENGINES[B.ENGINES.length - 1].maxCars;
     const cars = B.CAR_TYPES.map((ct, i) => {

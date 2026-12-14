@@ -398,3 +398,16 @@ button.sort:focus-visible { outline: 2px solid var(--brass); outline-offset: 1px
 .tool-group.open .flyout { display: flex; }
 .tool-group .flyout .tool { width: 70px; }
 .tool-group > .tool.active::after { content: ''; position: absolute; right: -7px; top: 50%; margin-top: -5px; border: 5px solid transparent; border-left-color: #1e3123; }
+
+/* The guide: a card of first-game hints, bottom left. */
+.guide { position: absolute; left: 14px; bottom: 14px; width: 330px; background: var(--paper); border: 1px solid #b9a77e; border-left: 4px solid #2f4a35; border-radius: 6px; padding: 10px 14px 10px; box-shadow: 0 4px 14px rgba(0,0,0,0.35); font-size: 13px; line-height: 1.4; z-index: 5; }
+.guide[hidden], .guide-open[hidden] { display: none; }
+.guide-head { display: flex; justify-content: space-between; align-items: center; font: 600 10.5px var(--sans); letter-spacing: 0.06em; text-transform: uppercase; color: #6b5d43; }
+.guide h4 { margin: 4px 0 4px; font: 700 16px var(--serif); color: #1e3123; text-transform: none; letter-spacing: 0; }
+.guide p { margin: 0 0 8px; }
+.guide kbd { font: 600 11px var(--sans); background: #fff; border: 1px solid #b9a77e; border-radius: 3px; padding: 0 4px; }
+.guide-foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.guide-foot > span { display: flex; gap: 6px; }
+.guide-open { position: absolute; left: 14px; bottom: 14px; z-index: 5; }
+.guide.pulse { animation: guidePulse 0.9s ease-out; }
+@keyframes guidePulse { 0% { box-shadow: 0 0 0 0 rgba(212,169,58,0.9); } 100% { box-shadow: 0 0 0 14px rgba(212,169,58,0); } }

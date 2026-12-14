@@ -33,6 +33,9 @@ const M = {
   tin: new THREE.MeshStandardMaterial({ color: 0xaeb3b6, roughness: 0.5, metalness: 0.35, flatShading: true }),
   shed: new THREE.MeshStandardMaterial({ color: 0x7d6a52, roughness: 0.9, flatShading: true }),
   dirt: new THREE.MeshStandardMaterial({ color: 0x9a8364, roughness: 1 }),
+  slate: new THREE.MeshStandardMaterial({ color: 0x8c9ba3, roughness: 0.9, flatShading: true }),
+  slateRoof: new THREE.MeshStandardMaterial({ color: 0x4d5a62, roughness: 0.8, flatShading: true }),
+  ice: new THREE.MeshStandardMaterial({ color: 0xe6f2f7, roughness: 0.3 }),
 };
 const HIDES = [0x6b4228, 0x2b2420, 0xe8e0d0, 0x8a5a35].map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.9, flatShading: true }));
 
@@ -234,6 +237,20 @@ export class StationView {
         cow.position.set(x0 + 0.18 + r(1) * (x1 - x0 - 0.36), 0.06, z0 + 0.2 + r(2) * (z1 - z0 - 0.4));
         cow.rotation.y = r(3) * Math.PI * 2;
         this.inner.add(cow);
+      }
+    }
+
+    if (k === 'fish') {
+      // Fish house: a clapboard packing shed with a dark roof, a white ice house beside it, and
+      // barrels of iced fish waiting on the dock.
+      box(1.1, 0.46, 0.66, M.slate, -0.2, 0.29, 1.2);
+      this.add(gableGeo(1.2, 0.78, 0.24), M.slateRoof, -0.2, 0.52, 1.2);
+      box(0.4, 0.32, 0.02, M.plankDark, -0.2, 0.27, 0.865); // door onto the dock
+      box(0.46, 0.4, 0.46, M.trim, 0.7, 0.26, 1.25); // ice house
+      this.add(gableGeo(0.52, 0.54, 0.16), M.slateRoof, 0.7, 0.46, 1.25);
+      for (let i = 0; i < 5; i++) {
+        this.add(new THREE.CylinderGeometry(0.055, 0.05, 0.14, 10), M.plank, -0.75 + i * 0.15, 0.18, 0.5 + (i % 2) * 0.1);
+        this.add(new THREE.CylinderGeometry(0.054, 0.054, 0.02, 10), M.ice, -0.75 + i * 0.15, 0.26, 0.5 + (i % 2) * 0.1);
       }
     }
 

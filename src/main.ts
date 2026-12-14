@@ -12,6 +12,7 @@ import { Hud } from './ui/hud';
 import { Controller } from './ui/controller';
 import { buildDemo } from './dev/demo';
 import { buildFarmDemo } from './dev/farmDemo';
+import { Guide } from './ui/guide';
 import { restore, readSlot, writeSlot, queueLoad, takeQueuedLoad, type SaveData, type Slot } from './game/save';
 import { showSaveDialog } from './ui/saves';
 
@@ -27,6 +28,8 @@ function start(cfg: MapConfig, company: string, save?: SaveData | string) {
   const hud = new Hud(game, app);
   const ctrl = new Controller(game, view, hud);
   const dev = !!new URLSearchParams(location.search).get('demo');
+  // The guide: hints for a first game (not in dev scenes unless asked for with ?guide=1).
+  const guide = dev && !new URLSearchParams(location.search).get('guide') ? null : new Guide(app, game, !save);
   if (!save && game.money < 0) game.message(`${company} starts ${fmtMoney(-game.money)} in debt to its backers. Open Finances (click the balance, or F) and borrow from the bank to lay your first line.`, 'info');
   if (save) {
     game.restored(); // draws the saved network now that the view is listening
@@ -217,6 +220,7 @@ function start(cfg: MapConfig, company: string, save?: SaveData | string) {
     ctrl.update(dt);
     view.frame(dt);
     hud.update();
+    guide?.update();
     requestAnimationFrame(loop);
   };
   requestAnimationFrame(loop);

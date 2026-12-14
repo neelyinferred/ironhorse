@@ -28,7 +28,7 @@ export interface Station {
 }
 
 /** What a freight stop is built to load, from the farms it serves. */
-export type StopKind = 'grain' | 'livestock' | 'both' | 'goods';
+export type StopKind = 'grain' | 'livestock' | 'both' | 'fish' | 'goods';
 
 /** Another station close enough along the line that the two passing loops join up. */
 export interface LoopPartner {
@@ -480,7 +480,8 @@ export class Game {
   stopKind(st: Station): StopKind {
     const farms = this.industriesAt(st, undefined, true);
     const g = farms.some((f) => cargoOf(f) === 'grain'), l = farms.some((f) => cargoOf(f) === 'livestock');
-    return g && l ? 'both' : g ? 'grain' : l ? 'livestock' : 'goods';
+    const f = farms.some((x) => cargoOf(x) === 'fish');
+    return g && l ? 'both' : g ? 'grain' : l ? 'livestock' : f ? 'fish' : 'goods';
   }
 
   /** The nearest plant a farm's wagons can reach by road, if any. */
@@ -1749,7 +1750,7 @@ export class Game {
     const accel = B.ACCEL * clamp(1.3 - load * 0.6, 0.6, 1.3);
     const brake = Math.sqrt(2 * B.DECEL * Math.max(0, stopPoint - d)) + (signal ? 0 : 0.15);
     const limit = legSpeedCap(leg, d, L, B.DECEL, v); // bridges
-    const target = Math.min(eng.vmax * gradeFactor, brake, limit);
+    const target = Math.min(B.topSpeed(t.engine, t.cars) * gradeFactor, brake, limit);
     return v < target ? Math.min(target, v + accel * dt) : Math.max(target, v - B.DECEL * 1.5 * dt);
   }
 

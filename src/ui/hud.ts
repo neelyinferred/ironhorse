@@ -86,10 +86,10 @@ export class Hud {
     this.tracksGroup.append(this.tracksBtn, fly);
     toolbar.appendChild(this.tracksGroup);
     toolbar.appendChild(button(byId('station')));
-    toolbar.appendChild(button(byId('industry')));
     const trains = el('button', 'tool', `<i>&#128642;</i><span>Trains</span><kbd>T</kbd>`);
     trains.onclick = () => this.onTrains();
     toolbar.appendChild(trains);
+    toolbar.appendChild(button(byId('industry')));
 
     this.panel.addEventListener('pointerdown', () => (this.panelPressed = true));
     window.addEventListener('pointerup', () => setTimeout(() => (this.panelPressed = false), 0));
@@ -168,7 +168,7 @@ export class Hud {
       const text = more ? 'Overdrawn: borrow from the bank in Finances &rsaquo;' : 'Overdrawn and at the credit limit: sell what you can spare';
       if (this.overdrawn.innerHTML !== text) this.overdrawn.innerHTML = text;
     }
-    this.money.title = `Last month: fares ${fmtMoney(g.lastMonth.income)}, upkeep ${fmtMoney(g.lastMonth.upkeep)}, construction ${fmtMoney(g.lastMonth.build)}. Click for the finance report (F)`;
+    this.money.title = `Last month: income ${fmtMoney(g.lastMonth.income)}, upkeep ${fmtMoney(g.lastMonth.upkeep)}, construction ${fmtMoney(g.lastMonth.build)}. Click for the finance report (F)`;
     this.date.textContent = g.dateLabel();
   }
 }

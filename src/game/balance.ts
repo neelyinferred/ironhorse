@@ -77,12 +77,16 @@ export interface EngineType {
 }
 
 export const ENGINES: EngineType[] = [
-  { id: 'light', name: 'Light 4-4-0', cost: 30_000, maxCars: 3, vmax: 2.8, power: 1.0, upkeep: 900, scale: 1.0 },
-  { id: 'mogul', name: 'Mogul 2-6-0', cost: 52_000, maxCars: 5, vmax: 2.6, power: 1.5, upkeep: 1_400, scale: 1.12 },
-  { id: 'consolidation', name: 'Consolidation 2-8-0', cost: 80_000, maxCars: 8, vmax: 2.35, power: 2.1, upkeep: 2_000, scale: 1.25 },
+  { id: 'light', name: 'Light 4-4-0', cost: 30_000, maxCars: 3, vmax: 2.6, power: 1.0, upkeep: 900, scale: 1.0 },
+  { id: 'mogul', name: 'Mogul 2-6-0', cost: 52_000, maxCars: 5, vmax: 2.85, power: 1.5, upkeep: 1_400, scale: 1.12 },
+  { id: 'consolidation', name: 'Consolidation 2-8-0', cost: 80_000, maxCars: 8, vmax: 3.15, power: 2.1, upkeep: 2_000, scale: 1.25 },
 ];
 export const engineById = (id: string) => ENGINES.find((e) => e.id === id) ?? ENGINES[0];
-/** Fare multiplier for an engine's top speed. */
+/** Each car slows an engine a little: by CAR_DRAG of its top speed when pulling all it can. */
+export const CAR_DRAG = 0.15;
+/** An engine's top speed on the level with this many cars behind it. */
+export const topSpeed = (engineId: string, cars: number) => { const e = engineById(engineId); return e.vmax * (1 - CAR_DRAG * Math.min(cars, e.maxCars) / e.maxCars); };
+/** Fare multiplier for an engine's top speed (its rating: a heavier load costs time, not fare). */
 export const speedFare = (engineId: string) => (engineById(engineId).vmax / REF_VMAX) ** SPEED_EXP;
 /** Cheapest engine that can pull this many cars (null if none can). */
 export const engineFor = (cars: number) => ENGINES.find((e) => e.maxCars >= cars) ?? null;

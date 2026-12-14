@@ -37,7 +37,8 @@ is repeatable. Shared setup (demo lines, double track, collision checks) lives i
 | Action | Input |
 | --- | --- |
 | Pan / rotate / zoom | Left-drag / right-drag / scroll (or WASD, Q/E) |
-| Tools | 1 Inspect, 2 Tracks, 3 Station (or a Freight stop, picked in the side panel), 4 Farms & Industry, T Trains. **Tracks** opens Lay Track (pick a bridge style in the side panel), Double Track, Crossover and Bulldoze beside it; press 2 again to step through them. Bulldoze removes track only: stations, farms and plants have a Demolish button in their panels |
+| Guide | A new game opens a hint card (bottom left): a first line (track, stations, a train, watching demand), then farms and food. Steps tick themselves off as you do them, in any order; Next skips, × hides it, and **Show guide** brings it back |
+| Tools | 1 Inspect, 2 Tracks, 3 Station (or a Freight stop, picked in the side panel), T Trains, 4 Farms & Industry. **Tracks** opens Lay Track (pick a bridge style in the side panel), Double Track, Crossover and Bulldoze beside it; press 2 again to step through them. Bulldoze removes track only: stations, farms and plants have a Demolish button in their panels |
 | Save / load | Save button in the top bar, or Ctrl/Cmd+S. Three slots plus an autosave every month; Continue and Load game on the main menu |
 | Finance report | Click the balance in the top bar, or F. Cash and net worth over time, income and expenses, and earnings by train, station and route for this month, last month, this year, last year or all time. Borrow from or repay the bank here |
 | Land | Click open ground with Inspect to see what it is, what it costs to build on and what raw materials are near. **Map key** (bottom right) explains the colours and markers |
