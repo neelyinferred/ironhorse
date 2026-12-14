@@ -54,7 +54,7 @@ export interface Books {
   open: MonthBook; // this month so far
   first: number; // month the records begin (the game's start, or when an older save was first loaded)
   startCash: number;
-  trains: Record<number, { name: string; sold?: boolean }>;
+  trains: Record<number, { name: string; sold?: boolean; consist?: string[] }>; // consist: kept once it's sold
   stations: Record<number, { name: string; gone?: boolean }>;
 }
 

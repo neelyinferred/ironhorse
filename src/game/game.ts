@@ -710,11 +710,81 @@ export class Game {
       if (sid === here) break;
       const st = this.stations.get(sid);
       if (!st) continue;
-      const plant = this.industriesAt(st, cargo, false).length > 0;
-      // Fish and timber also sell straight to the stores in any town.
-      if (madeInTown(cargo) ? st.towns.some((id) => !madeIn.has(id)) : plant || (forStores(cargo) && st.towns.length > 0)) return sid;
+      if (this.takesAt(st, cargo, madeIn)) return sid;
     }
     return null;
+  }
+
+  /**
+   * Whether a station takes this cargo: a plant for it, or (fish, timber, coal) the stores of a
+   * town; food and furniture sell in any town but the ones they were made in.
+   */
+  private takesAt(st: Station, cargo: B.Cargo, madeIn: Set<number> = new Set()): boolean {
+    if (madeInTown(cargo)) return st.towns.some((id) => !madeIn.has(id));
+    return this.industriesAt(st, cargo, false).length > 0 || (forStores(cargo) && st.towns.length > 0);
+  }
+  /** The town good a cargo sells to the stores as. */
+  private storeGood(cargo: B.Cargo): 'food' | 'coal' | 'timber' | 'furniture' | null {
+    switch (cargo) {
+      case 'fish': case 'food': return 'food';
+      case 'coal': return 'coal';
+      case 'timber': return 'timber';
+      case 'furniture': return 'furniture';
+      default: return null;
+    }
+  }
+  /** How much of a cargo a station could take this month: room in its plants and its towns' stores. */
+  freightDemand(st: Station, cargo: B.Cargo, madeIn: Set<number> = new Set()): number {
+    let d = 0;
+    if (!madeInTown(cargo)) {
+      for (const p of this.industriesAt(st, cargo, false)) d += this.plantRoom(p) / inputPer(p, cargo);
+    }
+    const good = this.storeGood(cargo);
+    if (good && (madeInTown(cargo) || forStores(cargo))) {
+      for (const id of st.towns) {
+        if (madeInTown(cargo) && madeIn.has(id)) continue;
+        const town = this.world.towns[id - 1];
+        if (town) d += Math.max(0, this.townWant(town, good) - this.townHas(town, good));
+      }
+    }
+    return d;
+  }
+  /** The towns a lot of freight was made in (food and furniture don't go back there). */
+  private madeInOf(cargo: B.Cargo, from?: number): Set<number> {
+    if (!madeInTown(cargo) || from === undefined) return new Set();
+    const st = this.stations.get(from);
+    return new Set(st ? this.freightSources(st, cargo).map((p) => p.town ?? -1) : []);
+  }
+  /**
+   * The other stops ahead that take a cargo, in route order, before the train is back where it was
+   * loaded (each once).
+   */
+  private takersAhead(t: Train, cargo: B.Cargo, madeIn: Set<number>, from: number | undefined, here: number): number[] {
+    const n = t.stops.length, out: number[] = [];
+    for (let k = 0; k < n; k++) {
+      const sid = t.stops[(t.next + k) % n];
+      if (sid === from) break;
+      if (sid === here || out.includes(sid)) continue;
+      const st = this.stations.get(sid);
+      if (st && this.takesAt(st, cargo, madeIn)) out.push(sid);
+    }
+    return out;
+  }
+  /** Deliver freight into the plants and stores here. Returns what they couldn't take. */
+  private deliver(at: Station, cargo: B.Cargo, n: number): number {
+    const c = B.CARGO[cargo];
+    if (madeInTown(cargo)) return this.sellToStores(at, cargo as 'food' | 'furniture', n, c.price);
+    // Into the plants here, the most room first; then fish, timber and coal to the stores in town.
+    for (const p of this.industriesAt(at, cargo, false).sort((a, b) => this.plantRoom(b) - this.plantRoom(a))) {
+      const took = Math.min(n, this.plantRoom(p) / inputPer(p, cargo));
+      if (took <= 0) continue;
+      this.receive(p, cargo, took, 'rail');
+      n -= took;
+    }
+    if (n > 0 && cargo === 'fish') n = this.sellToStores(at, 'food', n, B.FISH_STORE_PRICE);
+    if (n > 0 && cargo === 'timber') n = this.sellToStores(at, 'timber', n, B.WOOD_STORE_PRICE);
+    if (n > 0 && cargo === 'coal') n = this.sellToStores(at, 'coal', n, B.COAL_STORE_PRICE);
+    return n;
   }
 
   /** Whether any stop on a train's route takes this cargo (a plant for it, or a town's stores). */
@@ -788,7 +858,12 @@ export class Game {
     return out;
   }
 
-  /** Unload freight bound here into the plants the station serves, and charge for carrying it. */
+  /**
+   * Unload freight at a station. A load is shared out between the stops ahead that take it, each
+   * its share of what they all could take this month (as passengers spread over the towns ahead),
+   * and whatever is still aboard at the last of them, before the train is back where it loaded,
+   * comes off there. Each part pays for the distance it rode.
+   */
   private unloadFreight(t: Train, at: Station, hop: number, ahead: Set<number>): number {
     if (!t.freight?.length) return 0;
     const rate = Game.fareFactor(t);
@@ -796,35 +871,36 @@ export class Game {
     let total = 0;
     t.freight = t.freight.filter((l) => {
       l.ride += hop;
-      if (l.to !== at.id && ahead.has(l.to)) return true;
       const c = B.CARGO[l.cargo];
+      const madeIn = this.madeInOf(l.cargo, l.from);
+      const back = at.id === l.from;
+      const later = back ? [] : this.takersAhead(t, l.cargo, madeIn, l.from, at.id);
+      const takes = this.takesAt(at, l.cargo, madeIn);
+      // Not a stop for it: ride on to the next one that is.
+      if (!takes && later.length) { l.to = later[0]; return true; }
+      if (!takes && l.to !== at.id && ahead.has(l.to) && !back) return true;
       let left = l.n;
-      if (madeInTown(l.cargo)) {
-        // Sold in the towns here, those that want it most first; what they can't take goes cheap.
-        left = this.sellToStores(at, l.cargo, left, c.price);
-        this.earnGoods(left * c.price * B.FOOD_GLUT);
-        const fare = l.n * l.ride * c.freight * rate;
-        total += fare;
-        paid.push({ from: l.from, fare });
-        return false;
+      if (takes) {
+        let share = left;
+        if (later.length) {
+          const here = this.freightDemand(at, l.cargo, madeIn);
+          const there = later.reduce((a, sid) => a + this.freightDemand(this.stations.get(sid)!, l.cargo, madeIn), 0);
+          const part = here + there > 0 ? here / (here + there) : 1 / (1 + later.length);
+          // Its share, or more if the stops ahead couldn't take the rest anyway.
+          share = Math.min(left, Math.max(left * part, left - there));
+        }
+        left = left - share + this.deliver(at, l.cargo, share);
       }
-      // Into the plants here, the most room first; anything left over is sold off locally
-      // (fish to the stores in town, where they're eaten).
-      for (const p of this.industriesAt(at, l.cargo, false).sort((a, b) => this.plantRoom(b) - this.plantRoom(a))) {
-        const per = inputPer(p, l.cargo);
-        const took = Math.min(left, this.plantRoom(p) / per);
-        if (took <= 0) continue;
-        this.receive(p, l.cargo, took, 'rail');
-        left -= took;
+      // The last stop for it: what nobody would take is sold off cheap here.
+      if (!later.length && left > 0) {
+        this.earnGoods(left * c.price * (madeInTown(l.cargo) ? B.FOOD_GLUT : B.LOCAL_SALE));
+        left = 0;
       }
-      if (left > 0 && l.cargo === 'fish') left = this.sellToStores(at, 'food', left, B.FISH_STORE_PRICE);
-      if (left > 0 && l.cargo === 'timber') left = this.sellToStores(at, 'timber', left, B.WOOD_STORE_PRICE);
-      if (left > 0 && l.cargo === 'coal') left = this.sellToStores(at, 'coal', left, B.COAL_STORE_PRICE);
-      if (left > 0) this.earnGoods(left * c.price * B.LOCAL_SALE);
-      const fare = l.n * l.ride * c.freight * rate;
-      total += fare;
-      paid.push({ from: l.from, fare });
-      return false;
+      const fare = (l.n - left) * l.ride * c.freight * rate;
+      if (fare > 0) { total += fare; paid.push({ from: l.from, fare }); }
+      if (left <= 1e-6) return false;
+      l.n = left; l.to = later[0];
+      return true;
     });
     const charged = Math.round(total);
     if (charged > 0) {
@@ -1350,7 +1426,7 @@ export class Game {
     this.blocks.releaseAll(id);
     this.refund(this.consistCost(t.engine, t.consist) * B.REFUND);
     const bt = this.books.trains[id];
-    if (bt) bt.sold = true;
+    if (bt) { bt.sold = true; bt.consist = [...t.consist]; }
     this.emit({ type: 'trainRemoved', id });
   }
 

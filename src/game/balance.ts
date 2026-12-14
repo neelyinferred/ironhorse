@@ -112,6 +112,16 @@ export const CAR_TYPES: CarType[] = [
   { id: 'logs', name: 'Log car', cost: 4_500, capacity: 30, unit: 'tons of timber', upkeep: 90, cargo: 'timber' },
   { id: 'boxcar', name: 'Boxcar', cost: 6_000, capacity: 30, unit: 'pieces of furniture', upkeep: 110, cargo: 'furniture' },
 ];
+/** Icon for passengers, beside the cargo icons. */
+export const PAX_ICON = '👥';
+/** A car's icon: what it carries. */
+export const carIcon = (id: string) => { const c = carById(id).cargo; return c ? CARGO[c].icon : PAX_ICON; };
+/** The cars of a train by kind, in the order they first appear. */
+export function carGroups(consist: string[]): { id: string; n: number }[] {
+  const out: { id: string; n: number }[] = [];
+  for (const id of consist) { const g = out.find((x) => x.id === id); if (g) g.n++; else out.push({ id, n: 1 }); }
+  return out;
+}
 /** The car that carries a cargo. */
 export const carFor = (cargo: Cargo) => CAR_TYPES.find((c) => c.cargo === cargo)!;
 export const carById = (id: string) => CAR_TYPES.find((c) => c.id === id) ?? CAR_TYPES[0];

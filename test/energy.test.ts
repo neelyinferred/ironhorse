@@ -156,4 +156,37 @@ describe('coal, timber and energy', () => {
     expect(g2.world.towns[town.id - 1].energy).toEqual(town.energy);
     expect([...g2.industries.values()].length).toBe(4);
   });
+
+  it('a coal train shares its load between the gasworks towns ahead, and is empty before it is back at the mine', () => {
+    seedRandom(2);
+    const g = new Game(generateWorld(VALLEY), 'T', 'fortune');
+    g.money += 1e6;
+    buildDemo(g);
+    buildEnergyDemo(g);
+    const sts = [...g.stations.values()];
+    const coalStop = sts.find((x) => x.freight && g.stopKind(x) === 'coal')!;
+    const works1 = [...g.industries.values()].find((i) => i.kind === 'gasworks')!;
+    const town1 = sts.find((x) => !x.freight && g.industriesAt(x, 'coal', false).includes(works1))!;
+    const town2 = sts.find((x) => !x.freight && x !== town1 && x.towns.length && !x.towns.some((id) => town1.towns.includes(id)))!;
+    const works2 = plantNear(g, 'gasworks', town2);
+    works1.stock = 0; works2.stock = 0;
+    const t = [...g.trains.values()].find((x) => x.consist.includes('coal'))!;
+    t.stops = [coalStop.id, town1.id, town2.id];
+    t.freight = [{ cargo: 'coal', to: town1.id, n: 140, ride: 0, from: coalStop.id }];
+    const unload = (at: typeof town1, next: number) => {
+      t.next = next;
+      return (g as unknown as { unloadFreight: (...a: unknown[]) => number }).unloadFreight(t, at, 10, new Set(t.stops));
+    };
+    // First town: its share comes off, the rest rides on to the second.
+    expect(unload(town1, 2)).toBeGreaterThan(0);
+    const got1 = works1.stock;
+    expect(got1).toBeGreaterThan(20);
+    expect(t.freight.length).toBe(1);
+    expect(t.freight[0].to).toBe(town2.id);
+    expect(t.freight[0].n).toBeGreaterThan(20);
+    // Second (last) town before the mine: everything comes off.
+    expect(unload(town2, 0)).toBeGreaterThan(0);
+    expect(works2.stock).toBeGreaterThan(20);
+    expect(t.freight.length).toBe(0);
+  });
 });

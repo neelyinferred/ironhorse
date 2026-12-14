@@ -241,13 +241,21 @@ export function showFinance(root: HTMLElement, game: Game, onClose: () => void, 
   };
   const empty = (what: string) => `<p class="muted small">No ${what} in this period.</p>`;
 
+  /** A train's cars by what they carry: an icon each, with how many in brackets. */
+  const cars = (consist: string[]) => {
+    const groups = B.carGroups(consist);
+    if (!groups.length) return '';
+    const tip = groups.map((g) => `${g.n} × ${B.carById(g.id).name.toLowerCase()}`).join(', ');
+    return `<span class="fin-cars" title="${escapeHtml(tip)}">${groups.map((g) => `<span>${B.carIcon(g.id)}<small>(${g.n})</small></span>`).join('')}</span>`;
+  };
+
   const trainTable = (tot: Totals) => {
-    const rows = [...tot.trains].map(([id, v]) => ({ id, name: books.trains[id]?.name ?? 'A train', sold: !!books.trains[id]?.sold || !game.trains.has(id), ...v }));
+    const rows = [...tot.trains].map(([id, v]) => ({ id, name: books.trains[id]?.name ?? 'A train', sold: !!books.trains[id]?.sold || !game.trains.has(id), cars: game.trains.get(id)?.consist ?? books.trains[id]?.consist ?? [], ...v }));
     if (!rows.length) return empty('train income or running costs');
     const max = Math.max(...rows.map((r) => Math.abs(r.profit)));
-    order(rows, 'trains', (r, c) => (c === 'name' ? r.name : (r as never)[c]));
-    return `<div class="fin-scroll"><table class="fin-table">${head('trains', [{ key: 'name', label: 'Train' }, { key: 'fares', label: 'Fares', num: true }, { key: 'upkeep', label: 'Running costs', num: true }, { key: 'profit', label: 'Profit', num: true }])}
-      ${rows.map((r) => `<tr class="${r.sold ? 'gone' : ''}"><td>${escapeHtml(r.name)}${r.sold ? ' <em>sold</em>' : ''}</td><td class="num">${money(r.fares)}</td><td class="num">${money(r.upkeep)}</td>
+    order(rows, 'trains', (r, c) => (c === 'name' ? r.name : c === 'cars' ? B.carGroups(r.cars).map((g) => g.id).join() : (r as never)[c]));
+    return `<div class="fin-scroll"><table class="fin-table">${head('trains', [{ key: 'name', label: 'Train' }, { key: 'cars', label: 'Cars' }, { key: 'fares', label: 'Fares', num: true }, { key: 'upkeep', label: 'Running costs', num: true }, { key: 'profit', label: 'Profit', num: true }])}
+      ${rows.map((r) => `<tr class="${r.sold ? 'gone' : ''}"><td>${escapeHtml(r.name)}${r.sold ? ' <em>sold</em>' : ''}</td><td class="cars">${cars(r.cars)}</td><td class="num">${money(r.fares)}</td><td class="num">${money(r.upkeep)}</td>
         <td class="num ${r.profit < 0 ? 'neg' : ''}">${r.profit < 0 ? '−' + money(-r.profit).replace('−', '') : money(r.profit)}</td><td class="barcell">${bar(r.profit, max, r.profit < 0 ? 'exp' : 'inc')}${r.profit < 0 ? '<span class="loss">loss</span>' : ''}</td></tr>`).join('')}
     </table></div>`;
   };
