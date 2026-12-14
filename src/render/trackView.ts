@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { LANE, underground, type TEdge } from '../game/track';
+import { CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+import { LANE, underground, GRADE_DISPLAY, type TEdge, type Plan } from '../game/track';
 import type { HeightField } from '../world/heightmap';
 import { SEA } from '../world/heightmap';
 import { bandGeometry, yawForX, VERTS_PER_BAND_SEGMENT, type Band } from './geom';
@@ -37,6 +38,9 @@ export class TrackView {
     bad: new THREE.MeshBasicMaterial({ color: 0xe05a4a, transparent: true, opacity: 0.55, depthWrite: false }),
   };
   private highlight: THREE.Mesh | null = null;
+  /** Notes over the preview: what each stretch costs, and the grade of the steep ones. */
+  private notes = new THREE.Group();
+  private steepMat = new THREE.MeshBasicMaterial({ color: 0xf0a830, transparent: true, opacity: 0.75, depthWrite: false });
   private building = new Map<number, Build>();
   /** Called as the work head passes new points (for dust and clearing trees). */
   onWork: (pts: THREE.Vector3[], head: THREE.Vector3, side: THREE.Vector3) => void = () => {};
@@ -215,12 +219,42 @@ export class TrackView {
     }
   }
 
-  showPreview(pts: THREE.Vector3[] | null, ok: boolean) {
+  showPreview(pts: THREE.Vector3[] | null, ok: boolean, plan?: Pick<Plan, 'sections' | 'steep'>) {
     if (this.preview) { this.group.remove(this.preview); this.preview.geometry.dispose(); this.preview = null; }
+    this.clearNotes();
     if (!pts || pts.length < 2) return;
     this.preview = new THREE.Mesh(bandGeometry(pts, [{ offset: 0, width: 0.55, y: 0.02, height: 0.1 }]), ok ? this.previewMats.ok : this.previewMats.bad);
     this.preview.renderOrder = 2;
     this.group.add(this.preview);
+    if (!plan) return;
+    if (!this.notes.parent) this.group.add(this.notes);
+    const mid = (from: number, to: number) => pts[Math.round((from + to) / 2)];
+    const note = (cls: string, html: string, p: THREE.Vector3, lift: number) => {
+      const div = document.createElement('div');
+      div.className = `track-note ${cls}`;
+      div.innerHTML = html;
+      const obj = new CSS2DObject(div);
+      obj.position.set(p.x, p.y + lift, p.z);
+      this.notes.add(obj);
+    };
+    // Cost of each stretch, on the ribbon (only worth it when there's more than one).
+    const secs = plan.sections ?? [];
+    if (secs.length > 1) for (const s of secs) note('cost', `${money(s.cost)} <small>${s.what.toLowerCase()}</small>`, mid(s.from, s.to), 0.15);
+    // Steep stretches show amber, with their grade above them.
+    for (const r of plan.steep ?? []) {
+      const band = new THREE.Mesh(bandGeometry(pts.slice(r.from, r.to + 1), [{ offset: 0, width: 0.26, y: 0.035, height: 0.11 }]), this.steepMat);
+      band.renderOrder = 3;
+      this.notes.add(band);
+      const pct = r.slope * GRADE_DISPLAY;
+      note(pct >= 4 ? 'grade hard' : 'grade', `&#9650; ${pct.toFixed(1)}% grade`, mid(r.from, r.to), 1.1);
+    }
+  }
+
+  private clearNotes() {
+    for (const o of [...this.notes.children]) {
+      this.notes.remove(o);
+      if (o instanceof THREE.Mesh) o.geometry.dispose();
+    }
   }
 
   showHighlight(e: TEdge | null, ok = false, range?: { from: number; to: number }) {
@@ -232,4 +266,9 @@ export class TrackView {
     this.highlight.renderOrder = 2;
     this.group.add(this.highlight);
   }
+}
+
+/** Money, short: $850, $4.2k, $36k. */
+function money(v: number): string {
+  return v >= 1e4 ? `$${Math.round(v / 1000)}k` : v >= 1000 ? `$${(v / 1000).toFixed(1)}k` : `$${Math.round(v / 10) * 10}`;
 }

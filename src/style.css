@@ -419,3 +419,15 @@ button.sort:focus-visible { outline: 2px solid var(--brass); outline-offset: 1px
 .fin-table .fin-cars { font-size: 12px; }
 .fin-table .fin-cars > span + span { margin-left: 5px; }
 .fin-table .fin-cars small { font-size: 10.5px; color: #8a7a5c; margin-left: 1px; }
+/* Notes over a track being planned: what each stretch costs, and the grade of the steep ones. */
+.track-note { pointer-events: none; white-space: nowrap; font: 600 10.5px var(--sans); padding: 1px 5px; border-radius: 3px; }
+.track-note.cost { color: #2b2116; background: rgba(243, 234, 214, 0.88); border: 1px solid rgba(120, 100, 60, 0.4); }
+.track-note.cost small { font-weight: 400; color: #6b5a40; font-size: 9.5px; }
+.track-note.grade { color: #3a2608; background: #f3c060; border: 1px solid #b07a18; box-shadow: 0 1px 2px rgba(0,0,0,0.3); }
+.track-note.grade.hard { color: #fff; background: #c8482e; border-color: #8a2a18; }
+/* A train's name, in the new-train, route and refit panels. */
+.name-field { display: flex; align-items: center; gap: 8px; margin: 4px 0 8px; }
+.name-field span { font-size: 12px; color: #6b5a40; }
+.name-field input { flex: 1; min-width: 0; font: 600 13px var(--sans); color: #2b2116; background: #fffaf0; border: 1px solid #cdbb90; border-radius: 4px; padding: 4px 7px; }
+.name-field input:focus { outline: none; border-color: var(--brass); box-shadow: 0 0 0 2px rgba(201, 163, 71, 0.35); }
+.name-field input::placeholder { color: #a8987a; font-weight: 400; }

@@ -9,6 +9,26 @@ interface Item {
   z: number;
   parts: { mesh: THREE.InstancedMesh; index: number }[];
   gone: boolean;
+  /** Houses: the town it belongs to, and how to stand it somewhere else. */
+  town?: { x: number; z: number; radius: number };
+  put?: (x: number, z: number) => void;
+}
+
+/** Ground that has been cleared (track, stations, plants), kept in a coarse grid. */
+class Cleared {
+  private cells = new Map<string, { x: number; z: number; r: number }[]>();
+  add(x: number, z: number, r: number) {
+    for (let i = Math.floor(x - r); i <= Math.floor(x + r); i++) for (let j = Math.floor(z - r); j <= Math.floor(z + r); j++) {
+      const k = `${i},${j}`;
+      let c = this.cells.get(k);
+      if (!c) this.cells.set(k, (c = []));
+      c.push({ x, z, r });
+    }
+  }
+  has(x: number, z: number, pad: number): boolean {
+    const c = this.cells.get(`${Math.floor(x)},${Math.floor(z)}`);
+    return !!c && c.some((o) => (o.x - x) ** 2 + (o.z - z) ** 2 < (o.r + pad) ** 2);
+  }
 }
 
 /** Instanced decorations (trees, houses) that can be cleared where track goes. */
@@ -16,12 +36,17 @@ export class Scatter {
   group = new THREE.Group();
   private items: Item[] = [];
   private zero = new THREE.Matrix4().makeScale(0, 0, 0);
+  private cleared = new Cleared();
+  private rand = mulberry32(7);
+  /** Where a house may stand (dry, not too steep); set for towns. */
+  canStand?: (x: number, z: number) => boolean;
 
   add(item: Item) { this.items.push(item); }
 
   /** Take in another scatter's things (new land's trees or towns). */
   absorb(other: Scatter) {
     this.items.push(...other.items);
+    this.canStand ??= other.canStand;
     for (const c of [...other.group.children]) this.group.add(c);
   }
 
@@ -36,7 +61,32 @@ export class Scatter {
       it.gone = true;
       for (const part of it.parts) { part.mesh.setMatrixAt(part.index, this.zero); dirty.add(part.mesh); }
     }
+    // Remember the cleared ground, then move the houses that stood there elsewhere in their town.
+    if (this.canStand) for (const p of pts) this.cleared.add(p.x, p.z, r);
+    for (const it of this.items) {
+      if (!it.gone || !it.put || !it.town || !this.canStand) continue;
+      if (!pts.some((p) => (p.x - it.x) ** 2 + (p.z - it.z) ** 2 < r * r)) continue;
+      const spot = this.newSpot(it.town);
+      if (!spot) continue;
+      it.x = spot.x; it.z = spot.z; it.gone = false;
+      it.put(spot.x, spot.z);
+      for (const part of it.parts) dirty.add(part.mesh);
+    }
     for (const m of dirty) m.instanceMatrix.needsUpdate = true;
+  }
+
+  /** An open spot in a town for a house: not on cleared ground, clear of the other houses. */
+  private newSpot(town: { x: number; z: number; radius: number }): { x: number; z: number } | null {
+    for (const reach of [1, 1.2, 1.45]) {
+      for (let k = 0; k < 60; k++) {
+        const ang = this.rand() * Math.PI * 2, r = town.radius * reach * Math.sqrt(this.rand());
+        const x = town.x + Math.cos(ang) * r, z = town.z + Math.sin(ang) * r;
+        if (!this.canStand!(x, z) || this.cleared.has(x, z, 0.25)) continue;
+        if (this.items.some((o) => !o.gone && o.put && (o.x - x) ** 2 + (o.z - z) ** 2 < 0.55 * 0.55)) continue;
+        return { x, z };
+      }
+    }
+    return null;
   }
 }
 
@@ -85,6 +135,7 @@ export function buildTowns(world: World, hm: HeightField, towns = world.towns): 
   const sc = new Scatter();
   type House = { x: number; z: number; y: number; rot: number; w: number; d: number; h: number; roof: number; wall: number; roofC: number; spire?: boolean };
   const houses: House[] = [];
+  const townOf = new Map<House, { x: number; z: number; radius: number }>();
   for (const town of towns) {
     const rand = mulberry32(world.config.seed * 31 + town.id);
     const grid = rand() * Math.PI;
@@ -107,19 +158,32 @@ export function buildTowns(world: World, hm: HeightField, towns = world.towns): 
         wall: WALLS[Math.floor(rand() * WALLS.length)], roofC: ROOFS[Math.floor(rand() * ROOFS.length)],
       });
     }
+    for (const h of placed) townOf.set(h, town);
     houses.push(...placed);
   }
   const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85, flatShading: true });
   const walls = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), mat, houses.length);
   const roofs = new THREE.InstancedMesh(hipRoof(), mat, houses.length);
   const c = new THREE.Color();
-  houses.forEach((h, i) => {
+  const stand = (h: House, i: number) => {
     place(walls, i, h.x, h.y - 0.05, h.z, h.rot, h.w, h.h + 0.05, h.d);
-    walls.setColorAt(i, c.setHex(h.wall));
     place(roofs, i, h.x, h.y + h.h, h.z, h.rot, h.w * 1.12, h.roof, h.d * 1.12);
+  };
+  houses.forEach((h, i) => {
+    stand(h, i);
+    walls.setColorAt(i, c.setHex(h.wall));
     roofs.setColorAt(i, c.setHex(h.roofC));
-    sc.add({ x: h.x, z: h.z, gone: false, parts: [{ mesh: walls, index: i }, { mesh: roofs, index: i }] });
+    const town = townOf.get(h)!;
+    // A house that has to make way is rebuilt elsewhere in town; a tall one out of the centre
+    // comes down to an ordinary house.
+    const put = (x: number, z: number) => {
+      h.x = x; h.z = z; h.y = hm.get(x, z);
+      if (!h.spire && h.h > 0.45 && Math.hypot(x - town.x, z - town.z) > town.radius * 0.45) h.h /= 1.8;
+      stand(h, i);
+    };
+    sc.add({ x: h.x, z: h.z, gone: false, town: { x: town.x, z: town.z, radius: town.radius }, put, parts: [{ mesh: walls, index: i }, { mesh: roofs, index: i }] });
   });
+  sc.canStand = (x, z) => hm.get(x, z) >= 0.3 && hm.slope(x, z) <= 0.6;
   for (const m of [walls, roofs]) { m.castShadow = true; m.receiveShadow = true; sc.group.add(m); }
   return sc;
 }

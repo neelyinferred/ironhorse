@@ -112,6 +112,8 @@ export const CAR_TYPES: CarType[] = [
   { id: 'logs', name: 'Log car', cost: 4_500, capacity: 30, unit: 'tons of timber', upkeep: 90, cargo: 'timber' },
   { id: 'boxcar', name: 'Boxcar', cost: 6_000, capacity: 30, unit: 'pieces of furniture', upkeep: 110, cargo: 'furniture' },
 ];
+/** Longest name a train can have. */
+export const TRAIN_NAME_MAX = 32;
 /** Icon for passengers, beside the cargo icons. */
 export const PAX_ICON = '👥';
 /** A car's icon: what it carries. */

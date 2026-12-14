@@ -124,4 +124,16 @@ describe('oil', () => {
     expect(g.knownDeposits().some((d) => d.kind === 'oil')).toBe(true);
     expect(said.some((t) => /Oil struck near/.test(t))).toBe(true);
   });
+  it('a track plan breaks its cost down by the ground it crosses, and marks the steep stretches', () => {
+    const g = new Game(generateWorld({ kind: 'region', regionId: 'valley', seed: 42 }), 'T', 'fortune');
+    const p = g.net.plan(free(76.5, 44.5), free(78.8, 26.7));
+    expect(p.valid).toBe(true);
+    const secs = p.sections!;
+    expect(secs.length).toBeGreaterThan(1);
+    expect(new Set(secs.map((s) => s.what)).size).toBe(secs.length); // neighbours differ
+    expect(Math.abs(secs.reduce((a, s) => a + s.cost, 0) - p.cost)).toBeLessThan(100); // the parts add up
+    for (let k = 1; k < secs.length; k++) expect(secs[k].from).toBe(secs[k - 1].to);
+    expect(p.steep!.length).toBeGreaterThan(0);
+    expect(Math.max(...p.steep!.map((r) => r.slope))).toBeCloseTo(p.maxSlope, 2);
+  });
 });

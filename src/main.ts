@@ -203,6 +203,12 @@ function start(cfg: MapConfig, company: string, save?: SaveData | string) {
     ctl.target.set(look[0], Math.max(0, game.world.hm.get(look[0], look[1])), look[1]);
     view.view.camera.position.copy(ctl.target).add(off);
   }
+  // ?plan=x1,z1,x2,z2 shows the track tool's preview for track between those points.
+  const planAt = P.get('plan')?.split(',').map(Number);
+  if (planAt?.length === 4) {
+    const pl = game.net.plan({ kind: 'free', x: planAt[0], z: planAt[1] }, { kind: 'free', x: planAt[2], z: planAt[3] });
+    view.track.showPreview(pl.pts, pl.valid, pl);
+  }
   const selInd = P.get('selind');
   if (selInd !== null) { const ind = [...game.industries.values()][Number(selInd)]; if (ind) c.selection = { kind: 'industry', id: ind.id }; }
   // ?selst=N opens the Nth station's panel (0-based).

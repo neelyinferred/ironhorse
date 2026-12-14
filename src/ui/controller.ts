@@ -32,6 +32,8 @@ export class Controller {
   private insertAfter: number | null = null;
   /** Engine and car counts being chosen (new train or refit). */
   private draftEngine = 'light';
+  /** The name typed for the train being bought, or edited. */
+  private draftName = '';
   private draftCounts: Record<string, number> = {};
   /** What the Commodities and Industry tools build: the last picked in each. */
   private rawKind: B.IndustryKind = 'grainfarm';
@@ -97,6 +99,17 @@ export class Controller {
     hud.onTool = (t) => this.setTool(t);
     hud.onTrains = () => this.openTrains();
     hud.panel.addEventListener('click', (e) => this.panelAction(e));
+    // Typing a train's name: keep it as typed (the panel isn't redrawn while the field has focus).
+    hud.panel.addEventListener('input', (e) => {
+      const f = e.target as HTMLInputElement;
+      if (f.dataset?.field === 'train-name') this.draftName = f.value;
+    });
+    hud.panel.addEventListener('keydown', (e) => {
+      const f = e.target as HTMLInputElement;
+      if (f.dataset?.field !== 'train-name') return;
+      e.stopPropagation();
+      if (e.key === 'Enter' || e.key === 'Escape') f.blur();
+    });
     // Hover readout on the town population chart.
     hud.panel.addEventListener('pointermove', (e) => {
       const svg = (e.target as Element).closest?.('svg.popchart') as SVGSVGElement | null;
@@ -321,7 +334,7 @@ export class Controller {
       this.plan = plan;
       const afford = plan.cost <= game.money;
       const ok = plan.valid && afford;
-      gv.track.showPreview(plan.pts, ok);
+      gv.track.showPreview(plan.pts, ok, plan);
       const grade = (plan.maxSlope * GRADE_DISPLAY).toFixed(1);
       const lines = [
         `<b>${fmtMoney(plan.cost)}</b> &middot; ${(plan.len).toFixed(1)} mi &middot; grade ${grade}%`,
@@ -476,7 +489,7 @@ export class Controller {
     switch (act) {
       case 'new-train':
         this.routeDraft = []; this.routeFull = []; this.editingTrain = null;
-        this.draftEngine = 'light'; this.draftCounts = {}; this.consistNote = '';
+        this.draftEngine = 'light'; this.draftCounts = {}; this.consistNote = ''; this.draftName = '';
         this.setTool('route');
         break;
       case 'pick-engine': {
@@ -507,12 +520,12 @@ export class Controller {
         this.draftEngine = cur.engine;
         this.draftCounts = {};
         for (const c of cur.consist) this.draftCounts[c] = (this.draftCounts[c] ?? 0) + 1;
-        this.consistNote = '';
+        this.consistNote = ''; this.draftName = t.name;
         this.selection = { kind: 'consist', id };
         break;
       }
       case 'apply-refit': {
-        if (game.changeConsist(id, this.draftEngine, this.draftList())) this.selection = { kind: 'train', id };
+        if (game.changeConsist(id, this.draftEngine, this.draftList())) { game.renameTrain(id, this.draftName); this.selection = { kind: 'train', id }; }
         break;
       }
       case 'pick-tunnel': { this.tunnels = id === 1; this.hoverDirty = true; break; }
@@ -528,13 +541,14 @@ export class Controller {
         const t = game.trains.get(id);
         if (!t) break;
         this.routeDraft = t.stops.slice(); this.routeFull = t.stops.map((_, i) => !!t.waitFull[i]);
-        this.editingTrain = id; this.insertAfter = null;
+        this.editingTrain = id; this.insertAfter = null; this.draftName = t.name;
         this.setTool('route');
         break;
       }
       case 'save-route': {
         const tid = this.editingTrain;
         if (tid !== null && game.setRoute(tid, this.routeDraft, this.routeFull)) {
+          game.renameTrain(tid, this.draftName);
           const t = game.trains.get(tid)!;
           game.message(`${t.name}: route updated${t.state === 'running' ? ' (after its current trip)' : ''}`, 'good');
           this.setTool('inspect'); this.selection = { kind: 'train', id: tid };
@@ -559,7 +573,7 @@ export class Controller {
       }
       case 'insert-here': this.insertAfter = this.insertAfter === id ? null : id; break;
       case 'buy': {
-        const t = game.buyTrain(this.routeDraft, this.draftEngine, this.draftList(), this.routeFull);
+        const t = game.buyTrain(this.routeDraft, this.draftEngine, this.draftList(), this.routeFull, this.draftName);
         if (t) { this.setTool('inspect'); this.selection = { kind: 'train', id: t.id }; game.message(`${t.name} is on the line!`, 'good'); }
         break;
       }
@@ -606,6 +620,7 @@ export class Controller {
 
   private renderPanel(force: boolean) {
     if (!force && this.hud.panelPressed) return;
+    if (!force && (document.activeElement as HTMLElement | null)?.dataset?.field === 'train-name') return;
     const html = this.panelHtml();
     this.hud.showPanel(html);
     const k = this.selection?.kind;
@@ -619,6 +634,12 @@ export class Controller {
         if (st) { this.gv.setRing(st.x, st.z, st.freight ? B.STOP_REACH : B.CATCHMENT); this.gv.refreshTownLabels(new Set(st.towns)); }
       } else if (force) { this.gv.setRing(null); this.gv.refreshTownLabels(); }
     }
+  }
+
+  /** The train's name, to type over: blank keeps the name shown greyed out. */
+  private nameField(placeholder: string): string {
+    return `<label class="name-field"><span>Name</span><input type="text" data-field="train-name" maxlength="${B.TRAIN_NAME_MAX}" spellcheck="false" autocomplete="off"
+      value="${escapeHtml(this.draftName)}" placeholder="${escapeHtml(placeholder)}"></label>`;
   }
 
   private draftTotal() { return Object.values(this.draftCounts).reduce((a, b) => a + b, 0); }
@@ -880,6 +901,7 @@ export class Controller {
         : broken ? 'Connect the legs marked with &#9888; first.'
         : !editing && !this.draftTotal() ? 'Add at least one car.' : '';
       return `<h3>${editing ? `Edit route: ${escapeHtml(editing.name)}` : 'New train'}</h3>
+        ${this.nameField(editing ? editing.name : g.nextTrainName())}
         <p class="muted">${hint}</p>
         <ol class="route-edit">${rows || '<li class="muted">No stops yet</li>'}</ol>
         ${broken ? '<p class="err">Some legs have no drivable track. Connect them, or check the joins: trains cannot take sharp turns.</p>' : ''}
@@ -1034,6 +1056,7 @@ export class Controller {
       const cost = g.changeCost(t, this.draftEngine, this.draftList());
       const label = cost > 0 ? `Apply &middot; ${fmtMoney(cost)}` : cost < 0 ? `Apply &middot; refund ${fmtMoney(-cost)}` : 'Apply';
       return `${close}<h3>Refit: ${escapeHtml(t.name)}</h3>
+        ${this.nameField(t.name)}
         ${t.state === 'running' ? '<p class="muted">The train is on the move, so changes are made at its next station.</p>' : ''}
         ${this.consistHtml((t.pending ?? t).engine)}
         <p class="muted">Removed cars are sold back for half price. Engines can be upgraded but not downgraded.</p>

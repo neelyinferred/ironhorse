@@ -74,6 +74,30 @@ export interface Plan {
   /** What the ground added to the cost (clearing forest, cutting rock, filling marsh), and the land that added most. */
   landExtra: number;
   landWhy?: string;
+  /** The stretches it crosses (by ground, bridge or tunnel) and what each costs: point ranges. */
+  sections?: { from: number; to: number; cost: number; what: string }[];
+  /** Stretches steep enough to slow a train: point ranges, their steepest slope and where it is. */
+  steep?: { from: number; to: number; slope: number; at: number }[];
+}
+
+/** A slope from which trains noticeably slow (2% as shown). */
+export const STEEP_SLOPE = 0.1;
+/** Stretches shorter than this are folded into their neighbour for the cost notes. */
+const MIN_SECTION = 1.2;
+
+/** Runs of a plan's points steep enough to slow a train (gaps of a few points are bridged over). */
+function steepRuns(pts: THREE.Vector3[]): { from: number; to: number; slope: number; at: number }[] {
+  const out: { from: number; to: number; slope: number; at: number }[] = [];
+  // The same windows as maxSlopeOf, so the notes agree with the grade the tooltip gives.
+  for (let i = 0; i + 4 < pts.length; i++) {
+    const run = Math.hypot(pts[i + 4].x - pts[i].x, pts[i + 4].z - pts[i].z) || 1;
+    const g = Math.abs(pts[i + 4].y - pts[i].y) / run;
+    if (g < STEEP_SLOPE) continue;
+    const last = out[out.length - 1];
+    if (last && i - last.to <= 8) { last.to = i + 4; if (g > last.slope) { last.slope = g; last.at = i + 2; } }
+    else out.push({ from: i, to: i + 4, slope: g, at: i + 2 });
+  }
+  return out.filter((r) => r.to > r.from);
 }
 
 export interface Leg {
@@ -383,6 +407,14 @@ export class TrackNet {
     for (const sp of [...bridges, ...tunnels]) for (let k = sp.from + 1; k <= sp.to; k++) spanned[k] = 1;
     let ground$ = 0, landExtra = 0;
     const extraBy = new Map<string, number>();
+    const bt = B.bridgeById(bridgeType);
+    // The cost notes: one stretch per run of the same ground (or a bridge or tunnel).
+    const raw: { from: number; to: number; cost: number; what: string; len: number; span?: boolean }[] = [];
+    const addTo = (i: number, what: string, cost: number, span = false) => {
+      const last = raw[raw.length - 1], step = pts[i].distanceTo(pts[i - 1]);
+      if (last && last.what === what) { last.to = i; last.cost += cost; last.len += step; }
+      else raw.push({ from: i - 1, to: i, cost, what, len: step, span });
+    };
     for (let i = 1; i < N; i++) {
       if (spanned[i]) continue;
       const base = pts[i].distanceTo(pts[i - 1]) * B.TRACK_PER_UNIT + Math.abs(s[i] - s[i - 1]) * B.EARTHWORK_PER_UNIT_RISE;
@@ -390,15 +422,29 @@ export class TrackNet {
       const m = li?.trackCost ?? 1;
       ground$ += base * m;
       if (li && m > 1) { landExtra += base * (m - 1); extraBy.set(li.name, (extraBy.get(li.name) ?? 0) + base * (m - 1)); }
+      addTo(i, li?.name ?? 'Track', base * m);
     }
-    const bt = B.bridgeById(bridgeType);
+    for (const br of bridges) raw.push({ from: br.from, to: br.to, cost: bridgeLength(br) * bt.costPerUnit, what: bt.name, len: bridgeLength(br), span: true });
+    for (const tu of tunnels) raw.push({ from: tu.from, to: tu.to, cost: tunnelLength(tu) * B.TUNNEL_PER_UNIT, what: 'Tunnel', len: tunnelLength(tu), span: true });
+    raw.sort((a, b) => a.from - b.from);
+    // Fold short runs of ground into the one before (or after): bridges and tunnels always stand alone.
+    const sections: typeof raw = [];
+    for (const r of raw) {
+      const last = sections[sections.length - 1];
+      if (last && !r.span && !last.span && (r.len < MIN_SECTION || last.what === r.what)) {
+        last.to = r.to; last.cost += r.cost; if (r.len > last.len && last.what !== r.what) last.what = r.what; last.len += r.len;
+      } else if (last && !r.span && !last.span && last.len < MIN_SECTION) {
+        last.to = r.to; last.cost += r.cost; last.what = r.what; last.len += r.len;
+      } else sections.push({ ...r });
+    }
     const bridgeLen = bridges.reduce((a, br) => a + bridgeLength(br), 0);
     const tunnelLen = tunnels.reduce((a, t) => a + tunnelLength(t), 0);
     const len = pathLength(pts);
     const maxSlope = maxSlopeOf(pts);
     const cost = Math.round((ground$ + bridgeLen * bt.costPerUnit + tunnelLen * B.TUNNEL_PER_UNIT) / 100) * 100;
     const landWhy = [...extraBy].sort((a, b) => b[1] - a[1])[0]?.[0];
-    const plan: Plan = { pts, len, maxSlope, bridgeLen, cost, valid: true, bridges, tunnels, tunnelLen, landExtra: Math.round(landExtra / 100) * 100, landWhy };
+    const plan: Plan = { pts, len, maxSlope, bridgeLen, cost, valid: true, bridges, tunnels, tunnelLen, landExtra: Math.round(landExtra / 100) * 100, landWhy,
+      sections: sections.map(({ from, to, cost, what }) => ({ from, to, cost, what })), steep: steepRuns(pts) };
     const bad = (reason: string) => ({ ...plan, valid: false, reason });
 
     if (start.kind === 'node' && end.kind === 'node' && start.nodeId === end.nodeId) return bad('Pick a different end point');

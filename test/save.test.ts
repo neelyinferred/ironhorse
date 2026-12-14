@@ -58,4 +58,22 @@ describe('save and load', () => {
   it('single track, two trains, a full-load stop', () => roundTrip(() => demoGame(2)));
   it('double track with a crossover and three trains', () => roundTrip(busyDouble(false)));
   it('double track with extra platform tracks', () => roundTrip(busyDouble(true)));
+  it('a train keeps the name it was given, and a new one', () => {
+    const g = demoGame(1);
+    const [a, b] = [...g.stations.keys()];
+    g.money += 1e6;
+    const t = g.buyTrain([a, b], 'light', ['pax'], [], '  The   Night  Mail ')!;
+    expect(t.name).toBe('The Night Mail');
+    expect(g.books.trains[t.id].name).toBe('The Night Mail');
+    const unnamed = g.buyTrain([a, b], 'light', ['pax'])!;
+    expect(unnamed.name).toMatch(/^Engine No\. \d+$/);
+    expect(g.renameTrain(t.id, '   ')).toBe(false); // blank keeps the name
+    expect(g.renameTrain(t.id, 'Valley Flyer')).toBe(true);
+    expect(g.books.trains[t.id].name).toBe('Valley Flyer');
+    const json = JSON.stringify(serialize(g, '1'));
+    const g2 = new Game(generateWorld(JSON.parse(json).config), 'T');
+    restore(g2, JSON.parse(json));
+    expect(g2.trains.get(t.id)!.name).toBe('Valley Flyer');
+    expect(g2.books.trains[t.id].name).toBe('Valley Flyer');
+  });
 });

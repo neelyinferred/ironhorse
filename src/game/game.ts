@@ -387,8 +387,12 @@ export class Game {
       t.runs = this.blocks.runs(t.leg);
       t.runIdx = t.runs.findIndex((r) => r.sStart > t.d + 0.01);
       if (t.runIdx < 0) t.runIdx = t.runs.length;
-      // Runs it had already been cleared into ahead stay cleared, if the line is still free.
-      const reach = reach0.get(t.id) ?? -Infinity;
+      // Runs it had already been cleared into ahead stay cleared, if the line is still free; but
+      // never past a station it hasn't claimed yet. Claims always go in order along the line
+      // (platform and crossovers before the track beyond): holding the track into a station
+      // while another train holds that station's platform and waits for the track deadlocks both.
+      // (A change to the station, such as another platform track, can move where that claim is made.)
+      const reach = Math.min(reach0.get(t.id) ?? -Infinity, t.gates[t.gateIdx]?.s ?? Infinity);
       while (t.runIdx < t.runs.length && t.runs[t.runIdx].sStart < reach - 0.01 && this.blocks.canReserve(t.id, t.runs[t.runIdx])) t.runIdx++;
       for (const r of t.runs.slice(0, t.runIdx)) {
         for (const seg of r.blocks) {
@@ -1385,7 +1389,20 @@ export class Game {
     return true;
   }
 
-  buyTrain(stops: number[], engineId = 'light', consist: string[] = ['pax', 'pax', 'pax'], waitFull: boolean[] = []): Train | null {
+  /** The name the next train gets if it isn't given one. */
+  nextTrainName(): string { return `Engine No. ${this.trainNo}`; }
+  /** A train name as typed: trimmed, spaces collapsed, at most TRAIN_NAME_MAX characters. */
+  static cleanName(name: string): string { return name.replace(/\s+/g, ' ').trim().slice(0, B.TRAIN_NAME_MAX); }
+  /** Rename a train (a blank name leaves it as it was). Returns whether it changed. */
+  renameTrain(id: number, name: string): boolean {
+    const t = this.trains.get(id), n = Game.cleanName(name);
+    if (!t || !n || n === t.name) return false;
+    t.name = n;
+    (this.books.trains[id] ??= { name: n }).name = n;
+    return true;
+  }
+
+  buyTrain(stops: number[], engineId = 'light', consist: string[] = ['pax', 'pax', 'pax'], waitFull: boolean[] = [], name = ''): Train | null {
     ({ stops, full: waitFull } = Game.cleanRoute(stops, waitFull));
     const err = this.checkRoute(stops);
     if (err) { this.message(err, 'bad'); return null; }
@@ -1400,13 +1417,14 @@ export class Game {
     });
     if (first < 0) { this.message('Every station on this route is full. Wait for a platform to free up', 'bad'); return null; }
     const t: Train = {
-      id: this.nextId++, name: `Engine No. ${this.trainNo++}`, stops: stops.slice(), waitFull, at: this.atStation(stops[first]), target: null, next: (first + 1) % stops.length, targetIdx: first, leg: null,
+      id: this.nextId++, name: Game.cleanName(name) || `Engine No. ${this.trainNo}`, stops: stops.slice(), waitFull, at: this.atStation(stops[first]), target: null, next: (first + 1) % stops.length, targetIdx: first, leg: null,
       d: 0, v: 0, state: 'loading', status: 'Boarding', timer: 0, pax: 0, riders: [], freight: [], alighting: 0, unloading: false, dwell: 0, fullWarned: false,
       capacity: 0, cars: 0, engine: engineId, consist: [], pending: null, earnings: 0, lastTrip: 0, onTime: 1, readyAt: null, tripStart: null,
       livery: LIVERIES[(this.trainNo - 2) % LIVERIES.length],
       runs: [], runIdx: 0, held: [], gates: [], gateIdx: 0, holds: [], stopAt: null, waitSince: null, warned: false,
       slotAt: 0, endSlot: null, startOff: null, endOff: null, waitOff: null, waitAt: 0, waitBlend: 0, pull: 0, turn: null,
     };
+    this.trainNo++;
     this.applyConsist(t, engineId, consist);
     t.slotAt = this.freeSlot(stops[first], t.id);
     t.startOff = this.slotOffset(stops[first], t.slotAt);
