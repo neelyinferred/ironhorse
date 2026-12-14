@@ -6,13 +6,13 @@ import { el, fmtMoney } from '../core/util';
 export type Tool = 'inspect' | 'track' | 'station' | 'double' | 'crossover' | 'industry' | 'bulldoze' | 'route';
 
 export const TOOLS: { id: Tool; label: string; key: string; icon: string; hint: string }[] = [
-  { id: 'inspect', label: 'Inspect', key: '1', icon: '&#9906;', hint: 'Click a train, station, town, farm or plant for details. Drag to pan, right-drag to rotate, scroll to zoom. WASD / QE also work.' },
-  { id: 'track', label: 'Lay Track', key: '2', icon: '&#9552;', hint: 'Click to start, click again to lay a section. Keep clicking to continue. Right-click or Esc to stop. Start on existing track to branch off.' },
-  { id: 'double', label: 'Double Track', key: '2', icon: '&#8214;', hint: 'Click a single-track section to lay a second track beside it. Trains keep right, so they pass each other anywhere along it. Stations on double track get two platforms and crossovers at each end.' },
-  { id: 'crossover', label: 'Crossover', key: '2', icon: '&#10799;', hint: 'Click double track to add a crossover with a signal each way. It splits a long stretch into sections, so trains following each other can run closer together.' },
-  { id: 'bulldoze', label: 'Bulldoze', key: '2', icon: '&#10006;', hint: 'Click a track section or crossover to remove it (half the cost refunded). Stations, farms and plants have a Demolish button in their panels.' },
-  { id: 'station', label: 'Station', key: '3', icon: '&#128649;', hint: 'Click on your track near a town. The circle shows which towns the station will serve. Pick Freight stop in the panel for a cheap loading dock out by the farms.' },
-  { id: 'industry', label: 'Farms & Industry', key: '4', icon: '&#127806;', hint: 'Pick what to build in the panel, then click the map. Farms go on good open land, fisheries on a shore; mills and packing plants go in a town. A station near each, and a train with the right cars between them, carries everything.' },
+  { id: 'inspect', label: 'Inspect', key: 'I', icon: '&#9906;', hint: 'Click a train, station, town, farm or plant for details. Drag to pan, right-drag to rotate, scroll to zoom. Arrow keys pan and Q/E rotate too.' },
+  { id: 'track', label: 'Lay Track', key: 'R', icon: '&#9552;', hint: 'Click to start, click again to lay a section. Keep clicking to continue. Right-click or Esc to stop. Start on existing track to branch off.' },
+  { id: 'double', label: 'Double Track', key: 'R', icon: '&#8214;', hint: 'Click a single-track section to lay a second track beside it. Trains keep right, so they pass each other anywhere along it. Stations on double track get two platforms and crossovers at each end.' },
+  { id: 'crossover', label: 'Crossover', key: 'R', icon: '&#10799;', hint: 'Click double track to add a crossover with a signal each way. It splits a long stretch into sections, so trains following each other can run closer together.' },
+  { id: 'bulldoze', label: 'Bulldoze', key: 'R', icon: '&#10006;', hint: 'Click a track section or crossover to remove it (half the cost refunded). Stations, farms and plants have a Demolish button in their panels.' },
+  { id: 'station', label: 'Station', key: 'S', icon: '&#128649;', hint: 'Click on your track near a town. The circle shows which towns the station will serve. Pick Freight stop in the panel for a cheap loading dock out by the farms.' },
+  { id: 'industry', label: 'Business', key: 'B', icon: '&#127806;', hint: 'Pick what to build in the panel, then click the map. Farms go on good open land, fisheries on a shore; mills and packing plants go in a town. A station near each, and a train with the right cars between them, carries everything.' },
 ];
 /** The tools grouped under the Tracks button, in the order key 2 steps through them. */
 export const TRACK_TOOLS: Tool[] = ['track', 'double', 'crossover', 'bulldoze'];
@@ -79,14 +79,14 @@ export class Hud {
     toolbar.appendChild(button(byId('inspect')));
     // Tracks: one button, with laying, doubling, crossovers and bulldozing in a row beside it.
     this.tracksGroup = el('div', 'tool-group');
-    this.tracksBtn = el('button', 'tool', `<i>&#128740;&#65039;</i><span>Tracks</span><kbd>2</kbd>`);
+    this.tracksBtn = el('button', 'tool', `<i>&#128740;&#65039;</i><span>Tracks</span><kbd>R</kbd>`);
     this.tracksBtn.onclick = () => this.onTool(TRACK_TOOLS.includes(this.current) ? 'inspect' : this.lastTrack);
     const fly = el('div', 'flyout');
     for (const id of TRACK_TOOLS) fly.appendChild(button(byId(id), false));
     this.tracksGroup.append(this.tracksBtn, fly);
     toolbar.appendChild(this.tracksGroup);
     toolbar.appendChild(button(byId('station')));
-    const trains = el('button', 'tool', `<i>&#128642;</i><span>Trains</span><kbd>T</kbd>`);
+    const trains = this.trainsBtn = el('button', 'tool', `<i>&#128642;</i><span>Trains</span><kbd>T</kbd>`);
     trains.onclick = () => this.onTrains();
     toolbar.appendChild(trains);
     toolbar.appendChild(button(byId('industry')));
@@ -122,12 +122,22 @@ export class Hud {
   togglePause() { this.setSpeed(this.game.paused ? this.game.speed : 0); }
 
   private current: Tool = 'inspect';
+  private trainsBtn!: HTMLElement;
+  private trainsOn = false;
+
+  /** Trains isn't a map tool: it lights up while the train list, a train or a route is open. */
+  setTrainsActive(on: boolean) {
+    if (on === this.trainsOn) return;
+    this.trainsOn = on;
+    this.trainsBtn.classList.toggle('active', on);
+    this.toolBtns.get('inspect')?.classList.toggle('active', !on && this.current === 'inspect');
+  }
 
   setTool(t: Tool) {
     this.current = t;
     const tracks = TRACK_TOOLS.includes(t);
     if (tracks) this.lastTrack = t;
-    for (const [id, b] of this.toolBtns) b.classList.toggle('active', id === t);
+    for (const [id, b] of this.toolBtns) b.classList.toggle('active', id === t && !(this.trainsOn && t === 'inspect'));
     this.tracksBtn.classList.toggle('active', tracks);
     this.tracksGroup.classList.toggle('open', tracks);
     const def = TOOLS.find((x) => x.id === t);

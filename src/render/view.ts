@@ -77,17 +77,17 @@ export class View {
     this.labels.setSize(w, h);
   }
 
-  /** WASD / arrows pan, Q/E rotate. */
+  /** Arrow keys pan, Q/E rotate. (Letters are tool shortcuts.) */
   update(dt: number) {
     const k = this.keys, cam = this.camera, tgt = this.controls.target;
     const fwd = new THREE.Vector3().subVectors(tgt, cam.position).setY(0).normalize();
     const right = new THREE.Vector3().crossVectors(fwd, cam.up).normalize();
     const speed = cam.position.distanceTo(tgt) * 0.9 * dt;
     const move = new THREE.Vector3();
-    if (k.has('w') || k.has('arrowup')) move.add(fwd);
-    if (k.has('s') || k.has('arrowdown')) move.sub(fwd);
-    if (k.has('d') || k.has('arrowright')) move.add(right);
-    if (k.has('a') || k.has('arrowleft')) move.sub(right);
+    if (k.has('arrowup')) move.add(fwd);
+    if (k.has('arrowdown')) move.sub(fwd);
+    if (k.has('arrowright')) move.add(right);
+    if (k.has('arrowleft')) move.sub(right);
     if (move.lengthSq()) {
       move.normalize().multiplyScalar(speed);
       cam.position.add(move); tgt.add(move);

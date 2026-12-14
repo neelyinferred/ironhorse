@@ -65,15 +65,16 @@ export class Controller {
 
     window.addEventListener('keydown', (e) => {
       if ((e.target as HTMLElement)?.tagName === 'INPUT') return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       const k = e.key.toLowerCase();
-      if (k === '1') this.setTool('inspect');
-      else if (k === '2') {
+      if (k === 'i') this.setTool('inspect');
+      else if (k === 'r') {
         // Tracks: the last track tool used, then each press steps to the next.
         const i = TRACK_TOOLS.indexOf(this.tool);
         this.setTool(i >= 0 ? TRACK_TOOLS[(i + 1) % TRACK_TOOLS.length] : this.hud.lastTrack);
       }
-      else if (k === '3') this.setTool('station');
-      else if (k === '4') this.setTool('industry');
+      else if (k === 's') this.setTool('station');
+      else if (k === 'b') this.setTool('industry');
       else if (k === 't') this.openTrains();
       else if (k === 'escape') this.cancel();
       else if (k === ' ') { e.preventDefault(); this.hud.togglePause(); }
@@ -100,7 +101,7 @@ export class Controller {
     hud.panel.addEventListener('pointerleave', () => { if (this.chartHover !== null) { this.chartHover = null; this.renderPanel(true); } });
     game.on((e) => { if (e.type === 'message') hud.toast(e.text, e.kind); });
     this.setTool('inspect');
-    if (game.trains.size === 0 && game.net.edges.size === 0) hud.toast('Welcome! Lay track (2) between two towns, add a station (3) at each, then buy a train (T).', 'info');
+    if (game.trains.size === 0 && game.net.edges.size === 0) hud.toast('Welcome! Lay track (R) between two towns, add a station (S) at each, then buy a train (T).', 'info');
   }
 
   setTool(t: Tool) {
@@ -599,6 +600,8 @@ export class Controller {
     if (!force && this.hud.panelPressed) return;
     const html = this.panelHtml();
     this.hud.showPanel(html);
+    const k = this.selection?.kind;
+    this.hud.setTrainsActive(this.tool === 'route' || (this.tool === 'inspect' && (k === 'trains' || k === 'train' || k === 'consist')));
     this.updateRouteOverlay();
     // Ring + town highlight for the selected station.
     if (this.tool === 'inspect') {
@@ -650,7 +653,7 @@ export class Controller {
     return `<h3>${escapeHtml(st.name)}</h3>
       <p class="muted">${what}: a freight stop. Trains load and unload freight here; no passengers.</p>
       ${g.stationDouble(st) ? `<dl><dt>Platform tracks</dt><dd>${g.stationTracks(st)} of ${B.MAX_PLATFORM_TRACKS}</dd></dl>` : ''}
-      <h4>Farms &amp; industry</h4>
+      <h4>Businesses served</h4>
       ${inds.length ? `<ul class="list plain">${inds.map((i) => {
         const c = B.CARGO[cargoOf(i)];
         const note = isFarm(i) ? `${Math.floor(i.stock)} ${c.units} waiting` : `takes ${[c.name, ...Object.keys(typeOf(i).alsoTakes ?? {}).map((k) => B.CARGO[k as B.Cargo].name)].join(' and ').toLowerCase()}${(i.out ?? 0) >= 1 ? ` &middot; ${Math.floor(i.out ?? 0)} crates of food waiting` : ''}`;
@@ -835,12 +838,17 @@ export class Controller {
       const action = editing
         ? `<button class="btn primary" data-act="save-route" ${d.length < 2 || broken ? 'disabled' : ''}>Save route</button>`
         : `<button class="btn primary" data-act="buy" ${d.length < 2 || broken || !this.draftTotal() ? 'disabled' : ''} ${!this.draftTotal() ? 'title="Add at least one car"' : ''}>Buy train &middot; ${fmtMoney(g.consistCost(this.draftEngine, this.draftList()))}</button>`;
+      // Say why the button is greyed out, rather than leaving the player to guess.
+      const why = d.length < 2 ? `Click ${d.length ? 'one more station' : 'at least two stations'} on the map to make a route.`
+        : broken ? 'Connect the legs marked with &#9888; first.'
+        : !editing && !this.draftTotal() ? 'Add at least one car.' : '';
       return `<h3>${editing ? `Edit route: ${escapeHtml(editing.name)}` : 'New train'}</h3>
         <p class="muted">${hint}</p>
         <ol class="route-edit">${rows || '<li class="muted">No stops yet</li>'}</ol>
         ${broken ? '<p class="err">Some legs have no drivable track. Connect them, or check the joins: trains cannot take sharp turns.</p>' : ''}
         ${editing ? '' : this.consistHtml(null)}
-        <div class="row">${action}<button class="btn" data-act="cancel-route">Cancel</button></div>`;
+        <div class="row">${action}<button class="btn" data-act="cancel-route">Cancel</button></div>
+        ${why ? `<p class="muted small">${why}</p>` : ''}`;
     }
     if (this.tool === 'station') {
       const opts = [
@@ -858,7 +866,7 @@ export class Controller {
       }).join('');
       const items = rows.split('</li>').slice(0, -1).map((r) => r + '</li>');
       const farmRows = items.filter((_, i) => B.INDUSTRIES[i].makes).join(''), townRows = items.filter((_, i) => !B.INDUSTRIES[i].makes).join('');
-      return `<h3>Farms &amp; Industry</h3>
+      return `<h3>Business</h3>
         <p class="muted">Towns grow when they are well fed. Farms grow grain and raise cattle, and fisheries land fish; a mill and bakery or a meat packing plant in town turns them into food. Fish can also go straight to the stores in any town.</p>
         <h4>Farms and fisheries</h4><ul class="list picks">${farmRows}</ul>
         <h4>In town</h4><ul class="list picks">${townRows}</ul>
@@ -1011,7 +1019,7 @@ export class Controller {
         ${(() => {
           const inds = g.industriesAt(st);
           if (!inds.length) return '';
-          return `<h4>Farms &amp; industry</h4><ul class="list plain">${inds.map((i) => {
+          return `<h4>Businesses served</h4><ul class="list plain">${inds.map((i) => {
             const c = B.CARGO[cargoOf(i)];
             const note = isFarm(i) ? `${Math.floor(i.stock)} ${c.units} waiting` : `takes ${[c.name, ...Object.keys(typeOf(i).alsoTakes ?? {}).map((k) => B.CARGO[k as B.Cargo].name)].join(' and ').toLowerCase()}${(i.out ?? 0) >= 1 ? ` &middot; ${Math.floor(i.out ?? 0)} crates of food waiting` : ''}`;
             return `<li class="clickable" data-act="select-industry" data-id="${i.id}">${typeOf(i).icon} ${typeOf(i).name} <small>${note}</small></li>`;
@@ -1034,7 +1042,7 @@ export class Controller {
           const inds = [...g.industries.values()].filter((i) => i.town === t.id);
           return inds.length
             ? `<ul class="list plain">${inds.map((i) => `<li class="clickable" data-act="select-industry" data-id="${i.id}">${typeOf(i).icon} ${typeOf(i).name} <small>${status(i).label}</small></li>`).join('')}</ul>`
-            : '<p class="muted small">No mill or packing plant yet. A well-fed town grows: build one here with Farms &amp; Industry.</p>';
+            : '<p class="muted small">No mill or packing plant yet. A well-fed town grows: build one here with Business.</p>';
         })()}
         <h4>Rail service</h4><ul class="list plain">${by || '<li class="muted">None yet. Build a station nearby to carry its passengers.</li>'}</ul>`;
     }
