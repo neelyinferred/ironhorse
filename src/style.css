@@ -166,6 +166,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #1d1a16; fon
 .station-label {
   font: 600 10.5px var(--sans); color: #f3e7c6; background: rgba(47, 74, 53, 0.9); padding: 1px 6px; border-radius: 3px; white-space: nowrap;
 }
+.station-label.freight { background: rgba(110, 72, 44, 0.92); font-size: 10px; }
 .float-money { font: 700 15px var(--serif); color: #ffe27a; text-shadow: 0 1px 3px #000, 0 0 2px #000; white-space: nowrap; }
 
 .route-badge {
@@ -365,3 +366,34 @@ button.sort:focus-visible { outline: 2px solid var(--brass); outline-offset: 1px
 .btn.wide { display: block; width: 100%; margin: 8px 0 4px; }
 .panel a.link { color: #3d5a3a; font-weight: 600; }
 .land-marker.show .land-tip { display: block; }
+
+/* ---------- farms and plants ---------- */
+.industry-label { font-size: 14px; line-height: 1; width: 24px; height: 24px; display: grid; place-items: center; border-radius: 50%; background: rgba(243, 234, 214, 0.92); border: 2px solid #a08a64; box-shadow: 0 1px 3px rgba(0,0,0,0.3); }
+.industry-label.good { border-color: #3f8a3a; }
+.industry-label.ok { border-color: #c9a347; }
+.industry-label.warn { border-color: #d07a2c; }
+.industry-label.bad { border-color: #b8402e; }
+.panel .split { display: flex; height: 10px; border-radius: 3px; overflow: hidden; background: #e2d7bd; margin: 4px 0 2px; }
+.panel .split i { display: block; height: 100%; }
+.panel .split .rail, .panel .key.rail { background: #3d6b8a; }
+.panel .split .road, .panel .key.road { background: #c9a347; }
+.panel .split .local, .panel .key.local { background: #b9ab8e; }
+.panel .key { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin: 0 3px 0 0; vertical-align: -1px; }
+.panel .tone-good b { color: #2f7a2c; }
+.panel .tone-ok b { color: #8a6a1f; }
+.panel .tone-warn b { color: #b8641f; }
+.panel .tone-bad b { color: #a3341f; }
+.panel small.good { color: #2f7a2c; }
+.map-key-body ul.ind { border-top: 1px solid rgba(120, 100, 60, 0.3); padding-top: 6px; }
+.map-key-body ul.ind .industry-label { display: inline-grid; width: 18px; height: 18px; font-size: 11px; border-width: 2px; margin-right: 6px; vertical-align: middle; }
+.map-key-body ul.ind li.rings { grid-column: 1 / -1; font-size: 11px; color: #6b5a40; }
+.map-key-body ul.ind li.rings b { display: inline-block; width: 9px; height: 9px; border-radius: 50%; border: 2px solid; margin: 0 2px 0 6px; vertical-align: -1px; }
+.map-key-body ul.ind li.rings b.good { border-color: #3f8a3a; } .map-key-body ul.ind li.rings b.ok { border-color: #c9a347; }
+.map-key-body ul.ind li.rings b.warn { border-color: #d07a2c; } .map-key-body ul.ind li.rings b.bad { border-color: #b8402e; }
+
+/* Tracks: one toolbar button; its tools open in a row beside it. */
+.tool-group { position: relative; }
+.tool-group .flyout { display: none; position: absolute; left: calc(100% + 6px); top: 0; gap: 6px; padding: 4px; margin: -4px; border-radius: 8px; background: rgba(43, 33, 22, 0.25); }
+.tool-group.open .flyout { display: flex; }
+.tool-group .flyout .tool { width: 70px; }
+.tool-group > .tool.active::after { content: ''; position: absolute; right: -7px; top: 50%; margin-top: -5px; border: 5px solid transparent; border-left-color: #1e3123; }

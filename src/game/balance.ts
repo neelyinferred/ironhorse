@@ -17,6 +17,8 @@ export const TRACK_PER_UNIT = 1_000;
 export const EARTHWORK_PER_UNIT_RISE = 2_500;
 export const BRIDGE_PER_UNIT = 5_000;
 export const STATION_COST = 20_000;
+/** A freight stop: a loading platform out by the farms, for freight only (no passengers). */
+export const FREIGHT_STOP_COST = 6_000;
 export const CROSSOVER_COST = 4_000;
 /** Extra platform tracks at a double-track station (it starts with its two running tracks). */
 export const PLATFORM_TRACK_COST = 15_000;
@@ -34,6 +36,7 @@ export const RATE_MAX = 0.09; // ...rising to this at the credit limit
 // Upkeep (per month)
 export const TRACK_MAINT = 40; // per unit of track
 export const STATION_MAINT = 300;
+export const FREIGHT_STOP_MAINT = 80;
 export const TRAIN_MAINT = 1_200;
 
 // Passengers
@@ -91,12 +94,17 @@ export interface CarType {
   capacity: number;
   unit: string;
   upkeep: number;
+  /** Freight cars: what they carry (passenger cars carry people). */
+  cargo?: Cargo;
 }
 
-// More car types arrive with cargo and industries.
 export const CAR_TYPES: CarType[] = [
   { id: 'pax', name: 'Passenger car', cost: 6_000, capacity: 40, unit: 'passengers', upkeep: 150 },
+  { id: 'cattle', name: 'Cattle car', cost: 5_500, capacity: 20, unit: 'head of cattle', upkeep: 110, cargo: 'livestock' },
+  { id: 'grain', name: 'Grain car', cost: 5_000, capacity: 30, unit: 'tons of grain', upkeep: 100, cargo: 'grain' },
 ];
+/** The car that carries a cargo. */
+export const carFor = (cargo: Cargo) => CAR_TYPES.find((c) => c.cargo === cargo)!;
 export const carById = (id: string) => CAR_TYPES.find((c) => c.id === id) ?? CAR_TYPES[0];
 
 export const LOCO_LEN = 1.0;
@@ -163,3 +171,78 @@ export const BRIDGE_TYPES: BridgeType[] = [
   { id: 'steelarch', name: 'Steel Arch', costPerUnit: 15_000, speedCap: Infinity, maxLen: Infinity, upkeep: 30, blurb: 'The showpiece. Crosses anything at full speed.' },
 ];
 export const bridgeById = (id: string) => BRIDGE_TYPES.find((b) => b.id === id) ?? BRIDGE_TYPES[0];
+
+// ---- Farms and food industries
+export type Cargo = 'grain' | 'livestock';
+export const CARGO: Record<Cargo, { name: string; unit: string; units: string; icon: string; price: number; freight: number }> = {
+  // price: what a processor pays for one unit; freight: the railway's rate per unit per mile
+  grain: { name: 'Grain', unit: 'ton', units: 'tons', icon: '🌾', price: 45, freight: 1.0 },
+  livestock: { name: 'Cattle', unit: 'head', units: 'head', icon: '🐄', price: 80, freight: 1.6 },
+};
+
+export type IndustryKind = 'grainfarm' | 'ranch' | 'mill' | 'packer';
+export interface IndustryType {
+  id: IndustryKind;
+  name: string;
+  icon: string;
+  cost: number;
+  upkeep: number; // per month
+  /** Farms: what they grow, and how much a month on ideal land. */
+  makes?: Cargo;
+  /** Processors: what they take, how much a month they can handle when built, and food per unit. */
+  takes?: Cargo;
+  rate: number;
+  food?: number;
+  /** Farms: how well each kind of land suits them (land key -> 0..1.2). */
+  land?: Record<string, number>;
+  blurb: string;
+}
+export const INDUSTRIES: IndustryType[] = [
+  { id: 'grainfarm', name: 'Grain farm', icon: '🌾', cost: 40_000, upkeep: 700, makes: 'grain', rate: 175,
+    land: { plains: 1, bottomland: 1.15, pasture: 0.45, scrub: 0.2 }, blurb: 'Fields of wheat and corn. Best on open plains and river bottomland.' },
+  { id: 'ranch', name: 'Cattle ranch', icon: '🐄', cost: 45_000, upkeep: 800, makes: 'livestock', rate: 95,
+    land: { pasture: 1, plains: 0.55, bottomland: 0.6, scrub: 0.45, marsh: 0.2 }, blurb: 'Fenced grazing and a barn. Best on green pasture.' },
+  { id: 'mill', name: 'Flour mill & bakery', icon: '🍞', cost: 70_000, upkeep: 1_200, takes: 'grain', rate: 150, food: 1,
+    blurb: 'Grinds grain and bakes bread for the town. Built in a town.' },
+  { id: 'packer', name: 'Meat packing plant', icon: '🥩', cost: 80_000, upkeep: 1_400, takes: 'livestock', rate: 85, food: 2,
+    blurb: 'Turns cattle into meat for the town. Built in a town.' },
+];
+export const industryById = (id: string) => INDUSTRIES.find((i) => i.id === id) ?? INDUSTRIES[0];
+
+/** Farms judge their land this far around them. Farm buildings and fields fill about this much. */
+export const FARM_RADIUS = 5;
+export const FARM_SIZE = 3.2; // half-width of a farm's fields
+export const PLANT_SIZE = 1.2; // half-width of a mill or packing plant
+export const FARM_MIN_SUIT = 0.25; // poorer land than this will not do
+/** A raw-material site of the right kind nearby: up to this much more (times its richness). */
+export const DEPOSIT_BONUS = 0.5;
+export const DEPOSIT_REACH = 9;
+/** A farm stores up to this many months of output for the railway. */
+export const FARM_STORE_MONTHS = 3;
+/** Without a train, wagons take this share of a farm's output to the nearest plant that wants
+ *  it (falling to ROAD_SHARE_FAR at ROAD_RANGE, nothing beyond)... */
+export const ROAD_SHARE = 0.25;
+export const ROAD_SHARE_FAR = 0.08;
+export const ROAD_RANGE = 45;
+/** ...and what it cannot store or send is sold off locally at this share of the price. */
+export const LOCAL_SALE = 0.3;
+/** Plants get this share of their capacity from local farmers whatever the railway does (bought at full price). */
+export const LOCAL_SUPPLY = 0.2;
+/** A plant stores up to this many months of its input. */
+export const PLANT_STORE_MONTHS = 2;
+export const FOOD_PRICE = 100; // what a unit of food sells for in town
+/** A busy plant expands: by this much a month while running above PLANT_BUSY, up to PLANT_MAX_GROWTH times its first size. */
+export const PLANT_BUSY = 0.85;
+export const PLANT_EXPAND = 0.04;
+export const PLANT_MAX_GROWTH = 3;
+/** Food a town eats, per person per month; well-fed towns grow by up to TOWN_GROWTH a month. */
+export const FOOD_PER_POP = 0.025;
+export const TOWN_GROWTH = 0.012;
+/** Freight loaded or unloaded per car per day. */
+export const LOAD_PER_CAR_DAY = 25;
+/** Industries count this far from a station (farms reach out to it from their fields). */
+export const FREIGHT_REACH = CATCHMENT + 1.5;
+/** A freight stop serves farms and plants whose land comes this close to it. */
+export const STOP_REACH = 4.5;
+/** Freight stops need only this much room from any other station or stop. */
+export const FREIGHT_STOP_GAP = 4;

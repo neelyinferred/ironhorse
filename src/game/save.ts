@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import type { MapConfig } from '../world/regions';
 import { townRadius } from '../world/worldgen';
 import type { TileKind } from '../world/expand';
+import type { Industry } from './industry';
 import type { Game, Station, Train } from './game';
 import type { Leg, TEdge, TNode } from './track';
 
@@ -33,7 +34,8 @@ export interface SaveData {
   config: MapConfig;
   company: string;
   game: { money: number; debt?: number; start?: string; day: number; speed: number; month: Game['month']; lastMonth: Game['month']; nextId: number; trainNo: number; books?: Books };
-  towns: { pop: number; base: number; drift: number; history: number[] }[];
+  towns: { pop: number; base: number; drift: number; history: number[]; fed?: number }[];
+  industries?: Industry[];
   /** Land bought, in order (replayed before the towns are restored). */
   bought?: { tx: number; tz: number; kind: string }[];
   net: { nextId: number; nodes: TNode[]; edges: SavedEdge[]; splitFrom: [number, [number, number]][] };
@@ -67,7 +69,8 @@ export function serialize(game: Game, slot: Slot): SaveData {
     company: game.company,
     game: { money: game.money, debt: game.debt, start: game.start, day: game.day, speed: game.speed, month: { ...game.month }, lastMonth: { ...game.lastMonth }, nextId: game.nextId, trainNo: game.trainNo, books: structuredClone(game.books) },
     bought: game.world.bought.map((b) => ({ ...b })),
-    towns: game.world.towns.map((t) => ({ pop: t.pop, base: t.base ?? t.pop, drift: t.drift ?? 0, history: t.history ?? [t.pop] })),
+    towns: game.world.towns.map((t) => ({ pop: t.pop, base: t.base ?? t.pop, drift: t.drift ?? 0, history: t.history ?? [t.pop], fed: t.fed })),
+    industries: [...game.industries.values()].map((i) => structuredClone(i)),
     net: {
       nextId: game.net.nextId,
       nodes: [...game.net.nodes.values()].map((n) => ({ ...n, edges: n.edges.slice() })),
@@ -96,7 +99,7 @@ export function restore(game: Game, d: SaveData) {
   d.towns.forEach((s, i) => {
     const t = game.world.towns[i];
     if (!t) return;
-    t.pop = s.pop; t.base = s.base; t.drift = s.drift; t.history = s.history.slice();
+    t.pop = s.pop; t.base = s.base; t.drift = s.drift; t.history = s.history.slice(); t.fed = s.fed;
     t.radius = townRadius(t.pop);
   });
 
@@ -120,6 +123,9 @@ export function restore(game: Game, d: SaveData) {
   game.stations.clear();
   for (const s of d.stations) game.stations.set(s.id, { ...s, dir: new THREE.Vector2(s.dir[0], s.dir[1]), towns: s.towns.slice() });
 
+  game.industries.clear();
+  for (const i of d.industries ?? []) game.industries.set(i.id, structuredClone(i));
+
   game.trains.clear();
   for (const s of d.trains) {
     const t: Train = { ...structuredClone({ ...s, leg: null }), leg: s.leg ? unpackLeg(s.leg) : null, runs: [], runIdx: 0, held: [], gates: [], gateIdx: 0 };
@@ -127,6 +133,7 @@ export function restore(game: Game, d: SaveData) {
     // Saves from before passengers had destinations: everyone aboard rides to the next stop.
     if (!t.riders) t.riders = t.pax > 0 ? [{ to: t.target ?? t.stops[t.next % t.stops.length], n: t.pax, ride: 0 }] : [];
     t.alighting ??= 0;
+    t.freight ??= [];
     t.pull ??= 0;
     t.turn ??= null;
     t.onTime ??= 1;

@@ -9,6 +9,9 @@ import { LANE } from '../game/track';
 import { SEA, TILE } from '../world/heightmap';
 import { View } from './view';
 import { TerrainView } from './terrainView';
+import { IndustryView } from './industryView';
+import * as B2 from '../game/balance';
+import { isFarm } from '../game/industry';
 import { buildForest, buildTowns, type Scatter } from './scatter';
 import { TrackView } from './trackView';
 import { StationView } from './stationView';
@@ -36,6 +39,7 @@ export class GameView {
   private depositLayer = new THREE.Group();
   /** "Buy land" markers off the map's edges. */
   private landLayer = new THREE.Group();
+  private industries = new Map<number, IndustryView>();
   private treesShown = 0;
   /** Set by the controller: a land marker was clicked. */
   onLandMarker: ((tx: number, tz: number) => void) | null = null;
@@ -136,7 +140,7 @@ export class GameView {
             const st = game.stations.get(id);
             if (!st || old.shift === this.platformShift(st)) continue;
             scene.remove(old.group); old.dispose();
-            const sv = new StationView(st, false, this.platformShift(st));
+            const sv = this.stationView(st, false);
             this.stations.set(id, sv);
             scene.add(sv.group);
           }
@@ -151,7 +155,7 @@ export class GameView {
           }
           break;
         case 'stationAdded': {
-          const sv = new StationView(e.station, !e.instant, this.platformShift(e.station));
+          const sv = this.stationView(e.station, !e.instant);
           this.stations.set(e.station.id, sv);
           scene.add(sv.group);
           const s = e.station;
@@ -168,7 +172,7 @@ export class GameView {
           // Rebuilt facing the other way, so its loop lines up with a neighbour's.
           const old = this.stations.get(e.station.id);
           if (old) { scene.remove(old.group); old.dispose(); }
-          const sv = new StationView(e.station, false, this.platformShift(e.station));
+          const sv = this.stationView(e.station, false);
           this.stations.set(e.station.id, sv);
           scene.add(sv.group);
           this.sidingsDirty = true;
@@ -206,6 +210,27 @@ export class GameView {
         case 'towns': this.refreshTownLabels(); break;
         case 'deposits': this.refreshDeposits(); break;
         case 'tileAdded': this.tileAdded(e.tx, e.tz, e.towns); break;
+        case 'industryAdded': {
+          const iv = new IndustryView(this.game.world.hm, e.industry);
+          this.industries.set(e.industry.id, iv);
+          this.view.scene.add(iv.group);
+          // Clear the ground: trees off the fields, houses off a plant's lot.
+          const ind = e.industry, half = isFarm(ind) ? B2.FARM_SIZE + 0.3 : B2.PLANT_SIZE + 0.2;
+          const pts: THREE.Vector3[] = [];
+          for (let u = -half; u <= half; u += 0.4) for (let v = -half; v <= half; v += 0.4) pts.push(new THREE.Vector3(ind.x + u, 0, ind.z + v));
+          this.forest.clearNear(pts, 0.35);
+          this.houses.clearNear(pts, 0.35);
+          if (!e.instant) for (let i = 0; i < 6; i++) this.fx.dustBurst(new THREE.Vector3(ind.x + (Math.random() - 0.5) * half * 2, this.game.world.hm.get(ind.x, ind.z), ind.z + (Math.random() - 0.5) * half * 2), 0.5, 3, 0.8);
+          this.refreshStops();
+          break;
+        }
+        case 'industryRemoved': {
+          const iv = this.industries.get(e.id);
+          if (iv) { this.view.scene.remove(iv.group); iv.dispose(); this.industries.delete(e.id); }
+          this.refreshStops();
+          break;
+        }
+        case 'industries': for (const iv of this.industries.values()) iv.refresh(); break;
         case 'monthEnd': this.refreshLandMarkers(); break;
       }
     });
@@ -357,6 +382,13 @@ export class GameView {
     return null;
   }
 
+  pickIndustry(cx: number, cy: number): number | null {
+    this.ray(cx, cy);
+    const hits = this.raycaster.intersectObjects([...this.industries.values()].map((v) => v.group), true);
+    for (const h of hits) if (h.object.userData.industryId !== undefined) return h.object.userData.industryId as number;
+    return null;
+  }
+
   pickTrain(cx: number, cy: number): number | null {
     this.ray(cx, cy);
     const hits = this.raycaster.intersectObjects([...this.trains.values()].map((t) => t.group), true);
@@ -382,6 +414,23 @@ export class GameView {
 
   /** Each station gets a passing siding on the far side from the depot. */
   private platformShift(st: Station) { return this.game.stationDouble(st) ? LANE : 0; }
+
+  private stationView(st: Station, animate: boolean): StationView {
+    const hm = this.game.world.hm;
+    return new StationView(st, animate, this.platformShift(st), st.freight ? this.game.stopKind(st) : undefined, (x, z) => hm.get(x, z));
+  }
+
+  /** A freight stop shows what it loads: rebuild any whose farms have changed. */
+  private refreshStops() {
+    for (const [id, old] of this.stations) {
+      const st = this.game.stations.get(id);
+      if (!st?.freight || old.kind === this.game.stopKind(st)) continue;
+      this.view.scene.remove(old.group); old.dispose();
+      const sv = this.stationView(st, false);
+      this.stations.set(id, sv);
+      this.view.scene.add(sv.group);
+    }
+  }
 
   /**
    * Passing loops beside each station. A loop runs alongside the platform, then curves back

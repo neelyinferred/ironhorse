@@ -4,7 +4,7 @@ import type { Train } from '../game/game';
 import { legPos, legLane } from '../game/track';
 import { smoothstep } from '../core/util';
 import * as B from '../game/balance';
-import { buildEngine, buildCoach, type Spinner, type Rod } from './rollingStock';
+import { buildEngine, buildCoach, buildCattleCar, buildGrainCar, type Spinner, type Rod } from './rollingStock';
 import { runAroundPose, swapFade, tableCentre, planOf } from '../game/runaround';
 
 // Load gauges floating over each car while a train stands at a station.
@@ -29,7 +29,7 @@ export class TrainView {
   private lastD: number | null = null;
   private lastLeg: Train['leg'] = null;
   private angle = 0;
-  private bars: { root: THREE.Group; fill: THREE.Mesh; cap: number }[] = [];
+  private bars: { root: THREE.Group; fill: THREE.Mesh; cap: number; cargo?: B.Cargo; setLoad?: (f: number) => void }[] = [];
   private barK = 0;
 
   constructor(train: Train) {
@@ -41,7 +41,9 @@ export class TrainView {
     this.spinners = built.wheels; this.rods = built.rods;
     const parts: [THREE.Group, number][] = [[built.loco, len], [built.tender, tlen]];
     for (const c of train.consist) {
-      const car = buildCoach(train.livery, B.CAR_LEN, this.spinners);
+      const ct = B.carById(c);
+      const built = ct.id === 'cattle' ? buildCattleCar(B.CAR_LEN, this.spinners) : ct.id === 'grain' ? buildGrainCar(B.CAR_LEN, this.spinners) : null;
+      const car = built ? built.obj : buildCoach(train.livery, B.CAR_LEN, this.spinners);
       const root = new THREE.Group();
       root.position.y = 0.95;
       // Thin posts tie the floating gauge to its car.
@@ -53,7 +55,7 @@ export class TrainView {
       root.add(bg, fill);
       root.visible = false;
       car.add(root);
-      this.bars.push({ root, fill, cap: B.carById(c).capacity });
+      this.bars.push({ root, fill, cap: ct.capacity, cargo: ct.cargo, setLoad: built?.setLoad });
       parts.push([car, B.CAR_LEN]);
     }
     let off = 0;
@@ -83,10 +85,14 @@ export class TrainView {
     // Gauges pop up while standing at a station and fill car by car, front to back.
     const show = train.state === 'loading';
     this.barK = dt > 0 ? THREE.MathUtils.clamp(this.barK + (show ? dt : -dt) * 5, 0, 1) : show ? 1 : 0;
-    let left = train.pax;
+    // Passengers fill the coaches in turn, and each cargo its own cars.
+    const left = new Map<string, number>([['pax', train.pax]]);
+    for (const l of train.freight ?? []) left.set(l.cargo, (left.get(l.cargo) ?? 0) + l.n);
     for (const b of this.bars) {
-      const f = THREE.MathUtils.clamp(left / b.cap, 0, 1);
-      left -= b.cap;
+      const k = b.cargo ?? 'pax', have = left.get(k) ?? 0;
+      const f = THREE.MathUtils.clamp(have / b.cap, 0, 1);
+      left.set(k, have - b.cap);
+      b.setLoad?.(f);
       b.root.visible = this.barK > 0;
       b.root.scale.setScalar(this.barK);
       b.fill.scale.z = Math.max(0.001, f);
@@ -348,12 +354,13 @@ export class TrainView {
 
   /** Which car the next passenger boards (or leaves): the one being filled or emptied. */
   activeCar(pax: number, boarding: boolean): number {
-    let acc = 0;
+    let acc = 0, last = 0;
     for (let i = 0; i < this.bars.length; i++) {
-      acc += this.bars[i].cap;
+      if (this.bars[i].cargo) continue; // freight cars carry no passengers
+      acc += this.bars[i].cap; last = i;
       if (boarding ? pax < acc : pax <= acc) return i;
     }
-    return this.bars.length - 1;
+    return last;
   }
 
   smokeOrigin(out: THREE.Vector3) {

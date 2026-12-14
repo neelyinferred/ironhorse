@@ -9,6 +9,7 @@ import * as B from './balance';
 import { runAroundDays, runAroundGate, planOf } from './runaround';
 import { newBooks, newMonth, routeKey, addUp, type Books, type BuildKey } from './finance';
 import { clamp, fmtMoney } from '../core/util';
+import { site, typeOf, isFarm, cargoOf, emptyMonth, roadShare, type Industry, type Site } from './industry';
 
 export interface Station {
   id: number;
@@ -22,7 +23,12 @@ export interface Station {
   waiting: number;
   /** Platform tracks at a double-track station: its two running tracks plus any added beside them. */
   tracks?: number;
+  /** A freight stop: loads and unloads freight only, so it serves no towns and takes no passengers. */
+  freight?: boolean;
 }
+
+/** What a freight stop is built to load, from the farms it serves. */
+export type StopKind = 'grain' | 'livestock' | 'both' | 'goods';
 
 /** Another station close enough along the line that the two passing loops join up. */
 export interface LoopPartner {
@@ -37,6 +43,8 @@ export interface LoopPartner {
 export const LOOP_MERGE = 2 * (B.SIDING_LEN + 2.7);
 
 export interface Rider { to: number; n: number; ride: number; from?: number; stops?: number } // from: where they boarded; stops: made on the way
+/** Freight aboard: so much of a cargo bound for a station. */
+export interface Lot { cargo: B.Cargo; to: number; n: number; ride: number; from: number }
 
 export type TrainState = 'loading' | 'running' | 'blocked';
 
@@ -93,6 +101,8 @@ export interface Train {
   pax: number; // on board in total (fractional while boarding) = sum of riders, plus anyone still stepping off
   /** Passengers aboard, grouped by the station they are going to. `ride` = distance ridden so far. */
   riders: Rider[];
+  /** Freight aboard, by cargo and where it is going. */
+  freight: Lot[];
   /** Passengers still stepping off at this stop (already paid). */
   alighting: number;
   capacity: number;
@@ -184,6 +194,9 @@ export type GameEvent =
   | { type: 'revenue'; pos: THREE.Vector3; amount: number }
   | { type: 'towns' }
   | { type: 'deposits' } // a resource was discovered (oil)
+  | { type: 'industryAdded'; industry: Industry; instant?: boolean }
+  | { type: 'industryRemoved'; id: number }
+  | { type: 'industries' } // output and status changed (month end)
   | { type: 'tileAdded'; tx: number; tz: number; towns: Town[] } // land bought: the map grew
   | { type: 'monthEnd' }
   | { type: 'edgeUpgraded'; edge: TEdge }
@@ -200,7 +213,16 @@ export class Game {
   blocks: BlockSystem;
   stations = new Map<number, Station>();
   trains = new Map<number, Train>();
+  industries = new Map<number, Industry>();
   money = B.START_MONEY;
+  /**
+   * Small sums still settling: food sold and local supplies bought, a little every day. They are
+   * in money already, but the balance shown leaves them out until something real happens (a train
+   * is paid, something is built or sold, a loan, the month's accounts), so it doesn't tick constantly.
+   */
+  unposted = 0;
+  /** The balance to show the player. */
+  get shownMoney(): number { return this.money - this.unposted; }
   /** Owed to the bank. */
   debt = 0;
   day = 0;
@@ -247,6 +269,7 @@ export class Game {
     for (const e of this.net.edges.values()) this.emit({ type: 'edgeAdded', edge: e, restored: true });
     for (const s of this.stations.values()) this.emit({ type: 'stationAdded', station: s, instant: true });
     for (const t of this.trains.values()) this.emit({ type: 'trainAdded', train: t, instant: true });
+    for (const i of this.industries.values()) this.emit({ type: 'industryAdded', industry: i, instant: true });
     this.emit({ type: 'blocks' });
     this.emit({ type: 'towns' });
   }
@@ -378,6 +401,246 @@ export class Game {
   date(): Date { return new Date(Date.UTC(B.START_YEAR, 0, 1) + Math.floor(this.day) * 86_400_000); }
   dateLabel(): string { const d = this.date(); return `${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`; }
 
+  // ---------------------------------------------------------------- farms and plants
+
+  /** Could this kind of industry go here? (What it would make, or why not.) */
+  industrySite(kind: B.IndustryKind, x: number, z: number): Site {
+    return site(this.world, kind, x, z, [...this.industries.values()], this.net.edges.values(), this.stationKeepOut());
+  }
+
+  /** Ground a station needs: its platforms, and at the end of a line the stub and turntable beyond. */
+  stationKeepOut(): { x: number; z: number; r: number; what: string }[] {
+    const out: { x: number; z: number; r: number; what: string }[] = [];
+    for (const st of this.stations.values()) {
+      out.push({ x: st.x, z: st.z, r: 2.2, what: st.name });
+      const node = this.net.nodes.get(st.nodeId);
+      if (node && node.edges.length === 1) {
+        const away = this.net.leavingDir(node.id, this.net.edges.get(node.edges[0])!);
+        for (const d of [2, B.STUB_STRAIGHT + B.STUB_CONVERGE]) out.push({ x: st.x - away.x * d, z: st.z - away.y * d, r: B.TURNTABLE_R + 0.8, what: `${st.name}'s turntable` });
+      }
+    }
+    return out;
+  }
+
+  buildIndustry(kind: B.IndustryKind, x: number, z: number): Industry | null {
+    const ty = B.industryById(kind);
+    const where = this.industrySite(kind, x, z);
+    if (!where.ok) { this.message(where.why ?? 'Cannot build here', 'bad'); return null; }
+    if (ty.cost > this.money) { this.message(`Not enough money (${fmtMoney(ty.cost)} needed)`, 'bad'); return null; }
+    const rot = (Math.round(x * 7.3 + z * 3.1) % 4) * (Math.PI / 2) + ((x * 13.7 + z * 5.3) % 1 - 0.5) * 0.4;
+    const ind: Industry = {
+      id: this.nextId++, kind, x, z, rot, town: where.town?.id, rate: where.rate!, stock: 0,
+      month: emptyMonth(), history: [], use: 0, income: 0, costs: 0,
+    };
+    this.industries.set(ind.id, ind);
+    this.spend(ty.cost, 'industries');
+    this.emit({ type: 'industryAdded', industry: ind });
+    const out = isFarm(ind) ? `${Math.round(ind.rate)} ${B.CARGO[ty.makes!].units} a month` : `up to ${Math.round(ind.rate)} ${B.CARGO[ty.takes!].units} a month`;
+    this.message(`${ty.name} built${where.town ? ' in ' + where.town.name : ''}: ${out}`, 'good');
+    return ind;
+  }
+
+  removeIndustry(id: number) {
+    const ind = this.industries.get(id);
+    if (!ind) return;
+    this.industries.delete(id);
+    this.refund(typeOf(ind).cost * B.REFUND);
+    this.emit({ type: 'industryRemoved', id });
+  }
+
+  /** Industries a station serves (of one cargo, and farms or plants, if asked). */
+  industriesAt(st: Station, cargo?: B.Cargo, farms?: boolean): Industry[] {
+    const out: Industry[] = [];
+    for (const i of this.industries.values()) {
+      if (cargo && cargoOf(i) !== cargo) continue;
+      if (farms !== undefined && isFarm(i) !== farms) continue;
+      if (this.serves(st, i)) out.push(i);
+    }
+    return out;
+  }
+
+  /** Stations that serve an industry. */
+  stationsFor(ind: Industry): Station[] {
+    return [...this.stations.values()].filter((st) => this.serves(st, ind));
+  }
+
+  /**
+   * Whether a station handles an industry's freight. A station reaches out a long way, as farms
+   * cart their crop to it; a freight stop serves only the land right by it.
+   */
+  serves(st: { x: number; z: number; freight?: boolean }, ind: { kind: B.IndustryKind; x: number; z: number }): boolean {
+    const d = Math.hypot(ind.x - st.x, ind.z - st.z);
+    if (!st.freight) return d <= B.FREIGHT_REACH;
+    const half = B.industryById(ind.kind).makes ? B.FARM_SIZE : B.PLANT_SIZE;
+    return d <= half + B.STOP_REACH;
+  }
+
+  /** What a freight stop looks like: a grain elevator, stock pens, both, or a goods shed. */
+  stopKind(st: Station): StopKind {
+    const farms = this.industriesAt(st, undefined, true);
+    const g = farms.some((f) => cargoOf(f) === 'grain'), l = farms.some((f) => cargoOf(f) === 'livestock');
+    return g && l ? 'both' : g ? 'grain' : l ? 'livestock' : 'goods';
+  }
+
+  /** The nearest plant a farm's wagons can reach by road, if any. */
+  roadBuyer(farm: Industry): { plant: Industry; dist: number } | null {
+    const cargo = cargoOf(farm);
+    let best: { plant: Industry; dist: number } | null = null;
+    for (const p of this.industries.values()) {
+      if (isFarm(p) || cargoOf(p) !== cargo) continue;
+      const dist = Math.hypot(p.x - farm.x, p.z - farm.z);
+      if (dist <= B.ROAD_RANGE && (!best || dist < best.dist)) best = { plant: p, dist };
+    }
+    return best;
+  }
+
+  /** Room left in a plant's store. */
+  private plantRoom(p: Industry) { return Math.max(0, p.rate * B.PLANT_STORE_MONTHS - p.stock); }
+
+  /** Goods earned: food sold, produce sold off locally, freight dumped at the wrong stop. */
+  private earnGoods(amount: number) {
+    if (amount <= 0) return;
+    this.money += amount; this.month.income += amount; this.unposted += amount;
+    this.books.open.goods = (this.books.open.goods ?? 0) + amount;
+  }
+
+  /** A day (or part) of farming and processing. */
+  private runIndustries(dt: number) {
+    if (!this.industries.size) return;
+    const page = this.books.open;
+    for (const ind of this.industries.values()) {
+      const ty = typeOf(ind), price = B.CARGO[cargoOf(ind)].price;
+      if (isFarm(ind)) {
+        let made = (ind.rate / 30) * dt;
+        ind.month.made += made;
+        // Wagons take a share to the nearest plant by road.
+        const buyer = this.roadBuyer(ind);
+        if (buyer) {
+          const took = Math.min(made * roadShare(buyer.dist), this.plantRoom(buyer.plant));
+          if (took > 0) {
+            buyer.plant.stock += took; buyer.plant.month.road += took; buyer.plant.costs += took * price;
+            ind.month.road += took; ind.income += took * price;
+            made -= took;
+          }
+        }
+        // The rest waits for a train; what will not keep is sold off cheaply.
+        ind.stock += made;
+        const cap = ind.rate * B.FARM_STORE_MONTHS;
+        if (ind.stock > cap) {
+          const extra = ind.stock - cap;
+          ind.stock = cap; ind.month.local += extra;
+          const got = extra * price * B.LOCAL_SALE;
+          ind.income += got; this.earnGoods(got);
+        }
+      } else {
+        // Local farmers bring in some whatever the railway does.
+        const local = Math.min((ind.rate / 30) * B.LOCAL_SUPPLY * dt, this.plantRoom(ind));
+        if (local > 0) {
+          ind.stock += local; ind.month.local += local;
+          const cost = local * price;
+          ind.costs += cost; this.money -= cost; this.month.upkeep += cost; this.unposted -= cost;
+          page.upkeep.supplies = (page.upkeep.supplies ?? 0) + cost;
+        }
+        const n = Math.min(ind.stock, (ind.rate / 30) * dt);
+        if (n > 0) {
+          ind.stock -= n; ind.month.made += n;
+          const sale = n * (ty.food ?? 1) * B.FOOD_PRICE;
+          ind.income += sale; this.earnGoods(sale);
+        }
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- freight
+
+  /** How much of a cargo a train can carry, and has aboard. */
+  freightCap(t: Train, cargo: B.Cargo): number {
+    const car = B.carFor(cargo);
+    return t.consist.filter((c) => c === car.id).length * car.capacity;
+  }
+  aboard(t: Train, cargo: B.Cargo): number {
+    return (t.freight ?? []).reduce((a, l) => a + (l.cargo === cargo ? l.n : 0), 0);
+  }
+
+  /** The first stop ahead on the route with a plant that takes this cargo. */
+  freightDest(t: Train, cargo: B.Cargo): number | null {
+    const n = t.stops.length, here = t.at.station;
+    if (n < 2 || here === null) return null;
+    const start = t.stops[t.next % n] === here ? (t.next + 1) % n : t.next % n;
+    for (let k = 0; k < n; k++) {
+      const sid = t.stops[(start + k) % n];
+      if (sid === here) break;
+      const st = this.stations.get(sid);
+      if (st && this.industriesAt(st, cargo, false).length) return sid;
+    }
+    return null;
+  }
+
+  /** Waiting at the farms a station serves, by cargo. */
+  freightWaiting(st: Station, cargo: B.Cargo): number {
+    return this.industriesAt(st, cargo, true).reduce((a, f) => a + f.stock, 0);
+  }
+
+  /** Load what there is for a train standing at a station. Returns each cargo it could be carrying here. */
+  private loadFreight(t: Train, st: Station, dt: number): { cargo: B.Cargo; cap: number; aboard: number; avail: number; full: boolean }[] {
+    const out: { cargo: B.Cargo; cap: number; aboard: number; avail: number; full: boolean }[] = [];
+    for (const cargo of Object.keys(B.CARGO) as B.Cargo[]) {
+      const cap = this.freightCap(t, cargo);
+      if (!cap) continue;
+      const farms = this.industriesAt(st, cargo, true);
+      if (!farms.length) continue;
+      const to = this.freightDest(t, cargo);
+      if (to === null) continue;
+      let aboard = this.aboard(t, cargo);
+      let avail = farms.reduce((a, f) => a + f.stock, 0);
+      const cars = cap / B.carFor(cargo).capacity;
+      const n = Math.min(cap - aboard, avail, B.LOAD_PER_CAR_DAY * cars * dt);
+      if (n > 0) {
+        const price = B.CARGO[cargo].price;
+        for (const f of farms) {
+          const take = (n * f.stock) / avail;
+          f.stock -= take; f.month.rail += take; f.income += take * price;
+        }
+        const lot = t.freight.find((l) => l.cargo === cargo && l.to === to && l.ride === 0);
+        if (lot) lot.n += n; else t.freight.push({ cargo, to, n, ride: 0, from: st.id });
+        aboard += n; avail -= n;
+      }
+      out.push({ cargo, cap, aboard, avail, full: aboard >= cap - 1e-6 });
+    }
+    return out;
+  }
+
+  /** Unload freight bound here into the plants the station serves, and charge for carrying it. */
+  private unloadFreight(t: Train, at: Station, hop: number, ahead: Set<number>): number {
+    if (!t.freight?.length) return 0;
+    const rate = Game.fareFactor(t);
+    const paid: { from?: number; fare: number }[] = [];
+    let total = 0;
+    t.freight = t.freight.filter((l) => {
+      l.ride += hop;
+      if (l.to !== at.id && ahead.has(l.to)) return true;
+      const c = B.CARGO[l.cargo];
+      // Into the plants here, the most room first; anything left over is sold off locally.
+      let left = l.n;
+      for (const p of this.industriesAt(at, l.cargo, false).sort((a, b) => this.plantRoom(b) - this.plantRoom(a))) {
+        const took = Math.min(left, this.plantRoom(p));
+        if (took <= 0) continue;
+        p.stock += took; p.month.rail += took; p.costs += took * c.price;
+        left -= took;
+      }
+      if (left > 0) this.earnGoods(left * c.price * B.LOCAL_SALE);
+      const fare = l.n * l.ride * c.freight * rate;
+      total += fare;
+      paid.push({ from: l.from, fare });
+      return false;
+    });
+    const charged = Math.round(total);
+    if (charged > 0) {
+      this.bookFares(t, at.id, paid, charged / total, 'freight'); // arrive() banks it with the fares
+    }
+    return charged;
+  }
+
   // ---------------------------------------------------------------- loans and worth
 
   /** What the company owns, at what it cost: track and bridges, stations, crossovers, trains. */
@@ -385,9 +648,10 @@ export class Game {
     let v = 0;
     for (const e of this.net.edges.values()) v += e.cost;
     for (const n of this.net.nodes.values()) if (n.crossover) v += B.CROSSOVER_COST;
-    for (const st of this.stations.values()) v += B.STATION_COST + Math.max(0, (st.tracks ?? 2) - 2) * B.PLATFORM_TRACK_COST;
+    for (const st of this.stations.values()) v += this.stationCost(st) + Math.max(0, (st.tracks ?? 2) - 2) * B.PLATFORM_TRACK_COST;
     for (const t of this.trains.values()) v += this.consistCost(t.engine, t.consist);
     v += this.landValue();
+    for (const i of this.industries.values()) v += typeOf(i).cost;
     return v;
   }
 
@@ -444,7 +708,7 @@ export class Game {
   borrow(amount = B.LOAN_STEP): boolean {
     const room = this.creditLimit() - this.debt;
     if (room < amount) { this.message(room > 0 ? `The bank will lend only ${fmtMoney(room)} more` : 'The bank will lend no more until the company owns more', 'bad'); return false; }
-    this.debt += amount; this.money += amount;
+    this.debt += amount; this.money += amount; this.unposted = 0;
     const b = this.books.open;
     b.borrowed = (b.borrowed ?? 0) + amount; b.debt = this.debt; b.cash = this.money;
     return true;
@@ -454,20 +718,20 @@ export class Game {
     amount = Math.min(amount, this.debt);
     if (amount <= 0) return false;
     if (amount > this.money) { this.message(`Not enough cash to repay ${fmtMoney(amount)}`, 'bad'); return false; }
-    this.debt -= amount; this.money -= amount;
+    this.debt -= amount; this.money -= amount; this.unposted = 0;
     const b = this.books.open;
     b.repaid = (b.repaid ?? 0) + amount; b.debt = this.debt; b.cash = this.money;
     return true;
   }
 
   private spend(amount: number, kind: BuildKey) {
-    this.money -= amount; this.month.build += amount;
+    this.money -= amount; this.month.build += amount; this.unposted = 0;
     this.books.open.build[kind] = (this.books.open.build[kind] ?? 0) + amount;
   }
 
   /** Money back from selling or demolishing. */
   private refund(amount: number) {
-    this.money += amount;
+    this.money += amount; this.unposted = 0;
     this.books.open.sales += amount;
   }
 
@@ -648,17 +912,30 @@ export class Game {
     return this.world.towns.filter((t) => Math.hypot(t.x - x, t.z - z) <= B.CATCHMENT + t.radius * 0.5);
   }
 
-  buildStation(ep: Endpoint): Station | null {
-    if (ep.kind === 'free') { this.message('Stations must be built on track', 'bad'); return null; }
-    if (this.money < B.STATION_COST) { this.message(`Not enough money (${fmtMoney(B.STATION_COST)} needed)`, 'bad'); return null; }
-    const xz = this.net.endpointXZ(ep);
+  stationCost(st: { freight?: boolean }): number { return st.freight ? B.FREIGHT_STOP_COST : B.STATION_COST; }
+
+  /** Why a station (or freight stop) can't go here, if it can't: the nearest one in the way. */
+  stationTooClose(x: number, z: number, freight: boolean): { st: Station; gap: number } | null {
     for (const s of this.stations.values()) {
-      if (Math.hypot(s.x - xz.x, s.z - xz.y) < B.MIN_STATION_GAP) { this.message(`Too close to ${s.name}: stations need ${B.MIN_STATION_GAP} mi between them`, 'bad'); return null; }
+      // Stations keep their catchments apart; a freight stop takes no passengers, so it needs only room.
+      const gap = freight || s.freight ? B.FREIGHT_STOP_GAP : B.MIN_STATION_GAP;
+      if (Math.hypot(s.x - x, s.z - z) < gap) return { st: s, gap };
     }
+    return null;
+  }
+
+  buildStation(ep: Endpoint, freight = false): Station | null {
+    const what = freight ? 'Freight stops' : 'Stations';
+    if (ep.kind === 'free') { this.message(`${what} must be built on track`, 'bad'); return null; }
+    const cost = this.stationCost({ freight });
+    if (this.money < cost) { this.message(`Not enough money (${fmtMoney(cost)} needed)`, 'bad'); return null; }
+    const xz = this.net.endpointXZ(ep);
+    const near = this.stationTooClose(xz.x, xz.y, freight);
+    if (near) { this.message(`Too close to ${near.st.name}: needs ${near.gap} mi between them`, 'bad'); return null; }
     let nodeId: number;
     if (ep.kind === 'node') {
       const node = this.net.nodes.get(ep.nodeId)!;
-      if (node.edges.length > 2) { this.message('Stations cannot sit on a junction', 'bad'); return null; }
+      if (node.edges.length > 2) { this.message(`${what} cannot sit on a junction`, 'bad'); return null; }
       nodeId = node.id;
     } else {
       const { node, e1, e2, removed } = this.net.splitEdge(ep.edgeId, ep.index);
@@ -673,31 +950,59 @@ export class Game {
       dir.copy(this.net.leavingDir(node.id, this.net.edges.get(node.edges[0])!));
       if (node.edges.length === 2) dir.sub(this.net.leavingDir(node.id, this.net.edges.get(node.edges[1])!)).normalize();
     }
-    const towns = this.servedTowns(node.x, node.z);
+    // The buildings stand on the left of dir. Face them toward what they serve (a station's
+    // towns, a freight stop's farms and plants); with nothing near, toward the more level side.
+    // Ground rising above the track would bury them, so that counts for more than ground falling away.
+    const toward: { x: number; z: number }[] = freight
+      ? [...this.industries.values()].filter((i) => this.serves({ x: node.x, z: node.z, freight: true }, i))
+      : this.servedTowns(node.x, node.z);
+    if (toward.length) {
+      const cx = toward.reduce((a, p) => a + p.x, 0) / toward.length - node.x, cz = toward.reduce((a, p) => a + p.z, 0) / toward.length - node.z;
+      if (-dir.y * cx + dir.x * cz < 0) dir.negate();
+    } else {
+      const rough = (sgn: number) => {
+        let r = 0;
+        for (let a = -1.2; a <= 1.21; a += 0.6) for (const b of [0.8, 1.4, 2.0]) {
+          const px = node.x + dir.x * a - dir.y * b * sgn, pz = node.z + dir.y * a + dir.x * b * sgn;
+          const d = this.world.hm.get(px, pz) - node.y;
+          r += d > 0 ? d * 3 : -d;
+        }
+        return r;
+      };
+      if (rough(-1) < rough(1) - 0.5) dir.negate();
+    }
+    const towns = freight ? [] : this.servedTowns(node.x, node.z);
     const st: Station = {
-      id: this.nextId++, nodeId, name: this.stationName(node.x, node.z),
+      id: this.nextId++, nodeId, name: this.stationName(node.x, node.z, freight),
       x: node.x, y: node.y, z: node.z, dir, towns: towns.map((t) => t.id), waiting: 0,
     };
+    if (freight) st.freight = true;
     node.stationId = st.id;
     this.stations.set(st.id, st);
     this.updateLoops(); // face it so its loop lines up with any close neighbour
-    this.spend(B.STATION_COST, 'stations');
+    this.spend(cost, 'stations');
     this.books.stations[st.id] = { name: st.name };
     this.emit({ type: 'stationAdded', station: st });
-    if (!towns.length) this.message(`${st.name} has no town nearby, so no passengers will use it`, 'info');
+    if (freight) {
+      if (!this.industriesAt(st).length) this.message(`${st.name} has no farm or plant beside it yet: build one within ${B.STOP_REACH} mi`, 'info');
+    } else if (!towns.length) this.message(`${st.name} has no town nearby, so no passengers will use it`, 'info');
     this.netChanged();
     return st;
   }
 
-  private stationName(x: number, z: number): string {
+  private stationName(x: number, z: number, freight = false): string {
     const towns = this.world.towns.slice().sort((a, b) => Math.hypot(a.x - x, a.z - z) - Math.hypot(b.x - x, b.z - z));
     const t = towns[0];
-    if (!t) return `Station ${this.stations.size + 1}`;
+    if (!t) return `${freight ? 'Freight Stop' : 'Station'} ${this.stations.size + 1}`;
     const taken = new Set([...this.stations.values()].map((s) => s.name));
-    const near = Math.hypot(t.x - x, t.z - z) <= B.CATCHMENT;
-    if (near && !taken.has(t.name)) return t.name;
     const ang = Math.atan2(z - t.z, x - t.x);
     const side = COMPASS[((Math.round(ang / (Math.PI / 2)) % 4) + 4) % 4];
+    if (freight) {
+      for (const name of [`${t.name} Freight`, `${t.name} ${side} Freight`, `${t.name} Loading`]) if (!taken.has(name)) return name;
+      return `${t.name} Freight #${this.stations.size + 1}`;
+    }
+    const near = Math.hypot(t.x - x, t.z - z) <= B.CATCHMENT;
+    if (near && !taken.has(t.name)) return t.name;
     for (const name of near ? [`${t.name} ${side}`, `${t.name} Central`] : [`${t.name} Junction`, `${t.name} ${side} Junction`]) {
       if (!taken.has(name)) return name;
     }
@@ -710,7 +1015,7 @@ export class Game {
     this.stations.delete(id);
     const node = this.net.nodes.get(st.nodeId);
     if (node) delete node.stationId;
-    this.refund(B.STATION_COST * B.REFUND);
+    this.refund(this.stationCost(st) * B.REFUND);
     const bs = this.books.stations[id];
     if (bs) bs.gone = true;
     this.emit({ type: 'stationRemoved', id });
@@ -776,7 +1081,13 @@ export class Game {
     t.engine = engineId;
     t.consist = consist.slice();
     t.cars = consist.length;
-    t.capacity = consist.reduce((a, c) => a + B.carById(c).capacity, 0);
+    t.capacity = consist.reduce((a, c) => a + (B.carById(c).cargo ? 0 : B.carById(c).capacity), 0);
+    t.freight ??= [];
+    for (const cargo of Object.keys(B.CARGO) as B.Cargo[]) {
+      const cap = this.freightCap(t, cargo), aboard = this.aboard(t, cargo);
+      if (aboard > cap) for (const l of t.freight) if (l.cargo === cargo) l.n *= cap / aboard;
+    }
+    t.freight = t.freight.filter((l) => l.n > 1e-6);
     // Fewer seats: some riders have to stay behind.
     const aboard = (t.riders ?? []).reduce((a, r) => a + r.n, 0);
     if (aboard > t.capacity && aboard > 0) for (const r of t.riders) r.n *= t.capacity / aboard;
@@ -822,7 +1133,7 @@ export class Game {
     if (first < 0) { this.message('Every station on this route is full. Wait for a platform to free up', 'bad'); return null; }
     const t: Train = {
       id: this.nextId++, name: `Engine No. ${this.trainNo++}`, stops: stops.slice(), waitFull, at: this.atStation(stops[first]), target: null, next: (first + 1) % stops.length, targetIdx: first, leg: null,
-      d: 0, v: 0, state: 'loading', status: 'Boarding', timer: 0, pax: 0, riders: [], alighting: 0, unloading: false, dwell: 0, fullWarned: false,
+      d: 0, v: 0, state: 'loading', status: 'Boarding', timer: 0, pax: 0, riders: [], freight: [], alighting: 0, unloading: false, dwell: 0, fullWarned: false,
       capacity: 0, cars: 0, engine: engineId, consist: [], pending: null, earnings: 0, lastTrip: 0, onTime: 1, readyAt: null, tripStart: null,
       livery: LIVERIES[(this.trainNo - 2) % LIVERIES.length],
       runs: [], runIdx: 0, held: [], gates: [], gateIdx: 0, holds: [], stopAt: null, waitSince: null, warned: false,
@@ -1363,9 +1674,12 @@ export class Game {
     const raw = revenue;
     revenue = Math.round(revenue);
     if (revenue > 0 && at) this.bookFares(t, at.id, paid, revenue / raw);
+    // Freight bound here (or for a stop no longer on the route) is unloaded and delivered.
+    const carried = at ? this.unloadFreight(t, at, hop, ahead) : 0;
+    revenue += carried;
     t.alighting = off;
     if (revenue > 0 && at) {
-      this.money += revenue; this.month.income += revenue; t.earnings += revenue;
+      this.money += revenue; this.month.income += revenue; t.earnings += revenue; this.unposted = 0;
       this.emit({ type: 'revenue', pos: new THREE.Vector3(at.x, at.y, at.z), amount: revenue });
     }
     t.target = null;
@@ -1566,14 +1880,27 @@ export class Game {
     }
     t.pax = staying();
     const full = t.pax >= t.capacity - 1e-6;
-    const waitFull = travelling && idx >= 0 && !!t.waitFull[idx];
+    // Freight: load whatever the farms here have for a stop ahead that takes it.
+    const work = st ? this.loadFreight(t, st, dt) : [];
+    const waitFull = (travelling || work.length > 0) && idx >= 0 && !!t.waitFull[idx];
     const seats = `${Math.floor(t.pax)}/${t.capacity}`;
     if (t.turn) this.advanceTurn(t, dt);
     const turned = !t.turn || (t.turn.mode === 'table' ? (t.turn.clock ?? 0) >= t.turn.days : t.dwell >= t.turn.days);
     const minDone = t.dwell >= B.MIN_DWELL_DAYS && turned; // and the engine has got round to the other end
-    const ready = minDone && (full || !travelling || (!waitFull && st!.waiting < 1));
+    const anyWork = travelling || work.length > 0;
+    const allFull = (!travelling || full) && work.every((w) => w.full);
+    const idle = (!travelling || full || st!.waiting < 1) && work.every((w) => w.full || w.avail < 1);
+    const ready = minDone && (!anyWork || allFull || (!waitFull && idle));
+    // Freight being loaded (or waited for) says so, unless passengers are still boarding.
+    const loadingFreight = work.find((w) => !w.full && (w.avail >= 1 || waitFull)) ?? (!minDone ? work[0] : undefined);
+    if (!ready && loadingFreight && (!travelling || full || st!.waiting < 1)) {
+      const c = B.CARGO[loadingFreight.cargo];
+      const what = `${c.name.toLowerCase()} at ${name} (${Math.floor(loadingFreight.aboard)}/${loadingFreight.cap} ${c.units})`;
+      t.status = loadingFreight.avail >= 1 || !minDone ? `Loading ${what}` : `Waiting for a full load of ${what}`;
+      return;
+    }
     if (!ready) {
-      if (waitFull && minDone && st!.waiting < 1) {
+      if (waitFull && minDone && idle) {
         t.status = `Waiting for a full load at ${name} (${seats})`;
         if (!t.fullWarned && t.dwell > 45) {
           t.fullWarned = true;
@@ -1734,6 +2061,7 @@ export class Game {
         const cap = pop * B.MAX_WAITING_SHARE;
         if (cap > 0) s.waiting = Math.min(cap, s.waiting + pop * B.PAX_PER_POP_PER_DAY * dt * (1 - 0.6 * s.waiting / cap));
       }
+      this.runIndustries(dt);
       // The train that has waited longest gets first claim on track that frees up.
       const order = [...this.trains.values()].sort((a, b) => (a.waitSince ?? 1e12) - (b.waitSince ?? 1e12));
       for (const t of order) this.updateTrain(t, dt);
@@ -1755,7 +2083,7 @@ export class Game {
   }
 
   /** A train's fares into the books: by train, by station (half each end) and by route. */
-  private bookFares(t: Train, here: number, paid: { from?: number; fare: number }[], scale: number) {
+  private bookFares(t: Train, here: number, paid: { from?: number; fare: number }[], scale: number, kind: 'fares' | 'freight' = 'fares') {
     const page = this.books.open;
     let total = 0;
     for (const p of paid) {
@@ -1768,7 +2096,7 @@ export class Game {
       const k = routeKey(p.from === here ? undefined : p.from, here);
       page.routes[k] = (page.routes[k] ?? 0) + fare;
     }
-    page.fares += Math.round(total);
+    if (kind === 'fares') page.fares += Math.round(total); else page.freight = (page.freight ?? 0) + Math.round(total);
     const row = (page.trains[t.id] ??= { fares: 0, upkeep: 0 });
     row.fares += Math.round(total);
     this.books.trains[t.id] ??= { name: t.name };
@@ -1833,7 +2161,7 @@ export class Game {
     u.track += Math.round(this.trackLength() * B.TRACK_MAINT);
     u.bridges += Math.round(this.bridgeUpkeep());
     u.tunnels = (u.tunnels ?? 0) + Math.round(this.tunnelUpkeep());
-    u.stations += Math.round(this.stations.size * B.STATION_MAINT);
+    for (const st of this.stations.values()) u.stations += st.freight ? B.FREIGHT_STOP_MAINT : B.STATION_MAINT;
     let upkeep = u.track + u.bridges + u.tunnels + u.stations;
     for (const t of this.trains.values()) {
       const eng = B.engineById(t.engine).upkeep, cars = t.consist.reduce((a, c) => a + B.carById(c).upkeep, 0);
@@ -1841,11 +2169,31 @@ export class Game {
       const row = (page.trains[t.id] ??= { fares: 0, upkeep: 0 });
       row.upkeep += eng + cars;
     }
+    // Farms and plants: running costs, the month's record, and plants that are busy expand.
+    const food = new Map<number, number>();
+    for (const ind of this.industries.values()) {
+      const ty = typeOf(ind);
+      u.industries = (u.industries ?? 0) + ty.upkeep; upkeep += ty.upkeep;
+      ind.costs += ty.upkeep;
+      if (!isFarm(ind)) {
+        const busy = ind.month.made / Math.max(1, ind.rate);
+        ind.use = ind.history.length ? ind.use * 0.5 + busy * 0.5 : busy;
+        if (ind.town !== undefined) food.set(ind.town, (food.get(ind.town) ?? 0) + ind.month.made * (ty.food ?? 1));
+        if (ind.use >= B.PLANT_BUSY && ind.rate < ty.rate * B.PLANT_MAX_GROWTH) {
+          ind.rate = Math.min(ty.rate * B.PLANT_MAX_GROWTH, ind.rate * (1 + B.PLANT_EXPAND));
+        } else if (ind.use < 0.4 && ind.rate > ty.rate) ind.rate = Math.max(ty.rate, ind.rate * 0.98);
+      }
+      ind.history.push(ind.month);
+      if (ind.history.length > 24) ind.history.shift();
+      ind.month = emptyMonth();
+      ind.lastIncome = ind.income; ind.lastCosts = ind.costs;
+      ind.income = 0; ind.costs = 0;
+    }
     // Interest on what is owed.
     const interest = Math.round((this.debt * this.interestRate()) / 12);
     page.interest = (page.interest ?? 0) + interest;
     upkeep += interest;
-    this.money -= upkeep;
+    this.money -= upkeep; this.unposted = 0;
     this.month.upkeep += upkeep;
     page.cash = this.money;
     page.debt = this.debt;
@@ -1865,6 +2213,10 @@ export class Game {
     // Without industry, towns don't really grow: people just move about, so each town wanders a
     // few percent around its base size. (Industries will raise the base when they arrive.)
     for (const t of this.world.towns) {
+      // Well-fed towns grow: food from their own mills and packing plants, against what they eat.
+      const made = food.get(t.id) ?? 0;
+      t.fed = made > 0 ? made / (t.pop * B.FOOD_PER_POP) : 0;
+      if (t.fed > 0.4) t.base = Math.round((t.base ?? t.pop) * (1 + B.TOWN_GROWTH * clamp((t.fed - 0.4) / 0.6, 0, 1)));
       const shock = (Math.random() + Math.random() + Math.random() - 1.5) * 0.02; // roughly ±1%/month
       t.drift = clamp((t.drift ?? 0) * 0.8 + shock, -B.TOWN_DRIFT_MAX, B.TOWN_DRIFT_MAX);
       t.pop = Math.round((t.base ?? t.pop) * (1 + t.drift));
@@ -1872,10 +2224,11 @@ export class Game {
       (t.history ??= []).push(t.pop);
     }
     this.emit({ type: 'towns' });
+    if (this.industries.size) this.emit({ type: 'industries' });
     this.emit({ type: 'monthEnd' });
     if (this.lastMonth.income > 0 || upkeep > 0) {
       const net = this.lastMonth.income - upkeep;
-      this.message(`Month closed: fares ${fmtMoney(this.lastMonth.income)}, upkeep ${fmtMoney(upkeep)} (net ${fmtMoney(net)})`, net >= 0 ? 'good' : 'info');
+      this.message(`Month closed: income ${fmtMoney(this.lastMonth.income)}, upkeep ${fmtMoney(upkeep)} (net ${fmtMoney(net)})`, net >= 0 ? 'good' : 'info');
     }
   }
 }

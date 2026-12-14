@@ -37,11 +37,12 @@ is repeatable. Shared setup (demo lines, double track, collision checks) lives i
 | Action | Input |
 | --- | --- |
 | Pan / rotate / zoom | Left-drag / right-drag / scroll (or WASD, Q/E) |
-| Tools | 1 Inspect, 2 Lay Track (pick a bridge style in the side panel), 3 Station, 4 Double Track, 5 Crossover, 6 Bulldoze, T Trains |
+| Tools | 1 Inspect, 2 Tracks, 3 Station (or a Freight stop, picked in the side panel), 4 Farms & Industry, T Trains. **Tracks** opens Lay Track (pick a bridge style in the side panel), Double Track, Crossover and Bulldoze beside it; press 2 again to step through them. Bulldoze removes track only: stations, farms and plants have a Demolish button in their panels |
 | Save / load | Save button in the top bar, or Ctrl/Cmd+S. Three slots plus an autosave every month; Continue and Load game on the main menu |
 | Finance report | Click the balance in the top bar, or F. Cash and net worth over time, income and expenses, and earnings by train, station and route for this month, last month, this year, last year or all time. Borrow from or repay the bank here |
 | Land | Click open ground with Inspect to see what it is, what it costs to build on and what raw materials are near. **Map key** (bottom right) explains the colours and markers |
 | Buying land | Click a **+** off the edge of the map: hover shows the price and a survey of the country there (coast, highlands, prairie, timberland, lakes or a city). The map grows up to three tracts a side; each tract costs more than the last |
+| Farms and food | With **Farms & Industry** (4), build grain farms and cattle ranches on good open land, and a flour mill & bakery or a meat packing plant in a town. Plants turn grain and cattle into food, and a well-fed town grows. Without the railway, wagons carry a share of a farm's crop to a plant within reach and local farmers supply a little. Put a **freight stop** by the farm (a cheap loading dock: a grain elevator or stock pens, freight only, so it can stand as close as 4 mi to another stop) and a station in town, and run a train with **grain cars** or **cattle cars** between them: it carries everything, and a busy plant expands |
 | Tunnels | In Lay Track, pick **Tunnel through hills**: track then runs through any hill standing well above a straight grade, with a portal at each end |
 | Cancel | Esc or right-click |
 | Pause | Space |
@@ -49,7 +50,7 @@ is repeatable. Shared setup (demo lines, double track, collision checks) lives i
 ## Layout
 
 - `src/world`: heightmap, region recipes, towns, land types and raw materials (`land.ts`), buying more land (`expand.ts`), forests
-- `src/game`: track network and route-finding (`track.ts`), economy and trains (`game.ts`), tunable numbers (`balance.ts`)
+- `src/game`: track network and route-finding (`track.ts`), economy and trains (`game.ts`), farms and food plants (`industry.ts`), tunable numbers (`balance.ts`)
 - `src/render`: Three.js scene: terrain, scatter (trees/houses), track, stations, trains, effects
 - `src/ui`: main menu, HUD, and the input controller
 - `test`: headless game tests (Vitest); `test/sim` holds the slow simulations
@@ -59,6 +60,6 @@ is repeatable. Shared setup (demo lines, double track, collision checks) lives i
 1. ~~Map, track laying, stations, a train on a route~~
 2. ~~Passenger fares and money~~ (basic)
 3. Cargo types, supply/demand pricing, industries and production chains
-4. Locomotive models by era, timeline, upgrades
+4. Locomotive models by era, timeline, upgrades; in the early 1900s, roads and motor trucks arrive to compete for short-haul freight
 5. Rival railroads, stock market, buyouts
 6. Scenarios with goals, save/load, map editor

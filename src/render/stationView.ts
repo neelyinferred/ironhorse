@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
-import type { Station } from '../game/game';
+import type { Station, StopKind } from '../game/game';
 import { hipRoof, yawForX } from './geom';
 import { figureGeometry, PEOPLE_COLORS } from './fx';
 
@@ -25,7 +25,22 @@ const M = {
   door: new THREE.MeshStandardMaterial({ color: 0x3b2a1e, roughness: 0.8 }),
   lamp: new THREE.MeshStandardMaterial({ color: 0xfff1c0, emissive: 0xffcf6a, emissiveIntensity: 2.2 }),
   flag: new THREE.MeshStandardMaterial({ color: 0xc0392b, roughness: 0.8, side: THREE.DoubleSide }),
+  // Freight stops: weathered timber, a red-ochre elevator, tin roofs.
+  plank: new THREE.MeshStandardMaterial({ color: 0x8f7556, roughness: 1, flatShading: true }),
+  plankDark: new THREE.MeshStandardMaterial({ color: 0x5e4a36, roughness: 1, flatShading: true }),
+  ochre: new THREE.MeshStandardMaterial({ color: 0xb84f30, roughness: 0.85, flatShading: true }),
+  trim: new THREE.MeshStandardMaterial({ color: 0xe9dfc6, roughness: 0.8 }),
+  tin: new THREE.MeshStandardMaterial({ color: 0xaeb3b6, roughness: 0.5, metalness: 0.35, flatShading: true }),
+  shed: new THREE.MeshStandardMaterial({ color: 0x7d6a52, roughness: 0.9, flatShading: true }),
+  dirt: new THREE.MeshStandardMaterial({ color: 0x9a8364, roughness: 1 }),
 };
+const HIDES = [0x6b4228, 0x2b2420, 0xe8e0d0, 0x8a5a35].map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.9, flatShading: true }));
+
+/** A gabled roof: a triangular prism along local X, its eaves w wide (Z), standing rise tall. */
+function gableGeo(len: number, w: number, rise: number): THREE.BufferGeometry {
+  const shape = new THREE.Shape([new THREE.Vector2(-w / 2, 0), new THREE.Vector2(w / 2, 0), new THREE.Vector2(0, rise)]);
+  return new THREE.ExtrudeGeometry(shape, { depth: len, bevelEnabled: false }).translate(0, 0, -len / 2).rotateY(Math.PI / 2);
+}
 const ROOF = hipRoof();
 const shared = new Set<THREE.BufferGeometry>([ROOF]);
 
@@ -35,8 +50,8 @@ export class StationView {
   group = new THREE.Group();
   label: CSS2DObject;
   private inner = new THREE.Group();
-  private flag: THREE.Mesh;
-  private flagBase: Float32Array;
+  private flag: THREE.Mesh | null = null;
+  private flagBase: Float32Array | null = null;
   private anim: { kind: 'build' | 'demolish'; t: number } | null = null;
   private time = Math.random() * 10;
   private crowd: THREE.Mesh[] = [];
@@ -56,7 +71,7 @@ export class StationView {
   }
 
   /** `shift`: how far the platform stands back from the centre line (double track needs room). */
-  constructor(public station: Station, animate = false, public shift = 0) {
+  constructor(public station: Station, animate = false, public shift = 0, public kind: StopKind = 'goods', private ground?: (x: number, z: number) => number) {
     const s = station;
     this.group.position.set(s.x, s.y, s.z);
     this.group.userData.stationId = s.id;
@@ -66,6 +81,26 @@ export class StationView {
     this.group.add(this.inner);
 
     const box = (w: number, h: number, d: number, m: THREE.Material, x: number, y: number, z: number) => this.add(new THREE.BoxGeometry(w, h, d), m, x, y, z);
+    if (s.freight) this.buildFreight(box);
+    else this.buildDepot(box);
+
+    const div = document.createElement('div');
+    div.className = s.freight ? 'station-label freight' : 'station-label';
+    div.textContent = s.name;
+    this.label = new CSS2DObject(div);
+    const up = s.freight ? (this.kind === 'grain' || this.kind === 'both' ? 2.5 : 1.3) : 2.5;
+    this.label.position.set(-s.dir.y * 1.15, up, s.dir.x * 1.15); // above the tallest part
+    this.group.add(this.label);
+
+    if (animate) {
+      this.anim = { kind: 'build', t: 0 };
+      this.inner.scale.set(1, 0.001, 1);
+      div.style.opacity = '0';
+    }
+  }
+
+  private buildDepot(box: (w: number, h: number, d: number, m: THREE.Material, x: number, y: number, z: number) => THREE.Mesh) {
+    const s = this.station;
 
     // Ground: platform with yellow edge line, gravel forecourt.
     box(2.4, 0.6, 0.5, M.stone, 0, -0.2, 0.52);
@@ -120,19 +155,108 @@ export class StationView {
       this.inner.add(m);
       this.crowd.push(m);
     }
+  }
 
-    const div = document.createElement('div');
-    div.className = 'station-label';
-    div.textContent = s.name;
-    this.label = new CSS2DObject(div);
-    this.label.position.set(-s.dir.y * 1.15, 2.5, s.dir.x * 1.15); // above the clock tower
-    this.group.add(this.label);
-
-    if (animate) {
-      this.anim = { kind: 'build', t: 0 };
-      this.inner.scale.set(1, 0.001, 1);
-      div.style.opacity = '0';
+  /**
+   * A freight stop: a low timber loading dock along the track, and behind it whatever the farms
+   * beside it need: a grain elevator with a spout over the track, stock pens with a chute up to
+   * the dock, both, or (with no farm yet) a plain goods shed.
+   */
+  private buildFreight(box: (w: number, h: number, d: number, m: THREE.Material, x: number, y: number, z: number) => THREE.Mesh) {
+    const s = this.station;
+    const k = this.kind;
+    const grain = k === 'grain' || k === 'both', stock = k === 'livestock' || k === 'both';
+    // Dock: plank deck on a dark sill, posts along the face, a packed-dirt yard behind.
+    box(2.3, 0.5, 0.46, M.plankDark, 0, -0.17, 0.5);
+    box(2.3, 0.03, 0.46, M.plank, 0, 0.095, 0.5);
+    for (let x = -1.05; x <= 1.06; x += 0.35) box(0.04, 0.2, 0.04, M.plankDark, x, 0.0, 0.29);
+    // The yard stands on whatever ground is beside the track: on top of the bank in a cutting,
+    // built up from track level with a dirt fill.
+    let lift = 0;
+    if (this.ground) for (let a = -1.3; a <= 1.31; a += 0.65) for (const b of [0.9, 1.4, 1.95]) {
+      const off = b + this.shift;
+      lift = Math.max(lift, this.ground(s.x + s.dir.x * a - s.dir.y * off, s.z + s.dir.y * a + s.dir.x * off) - s.y);
     }
+    lift = Math.min(2.5, Math.max(0, lift - 0.05));
+    box(2.8, 0.6 + lift, 1.3, M.dirt, 0, -0.24 + lift / 2, 1.38);
+    const yardFrom = this.inner.children.length;
+
+    if (grain) {
+      // Country elevator: tall narrow bin house, a taller headhouse on top, an office shed at its foot.
+      const ex = k === 'both' ? -0.62 : 0.1;
+      box(0.62, 1.25, 0.62, M.ochre, ex, 0.68, 1.12);
+      box(0.66, 0.05, 0.66, M.trim, ex, 0.07, 1.12); // trim band at the foot
+      box(0.66, 0.035, 0.66, M.trim, ex, 1.3, 1.12);
+      this.add(gableGeo(0.7, 0.7, 0.28), M.tin, ex, 1.31, 1.12);
+      for (const cx of [-0.3, 0.3]) for (const cz of [-0.3, 0.3]) box(0.035, 1.25, 0.035, M.trim, ex + cx, 0.68, 1.12 + cz); // corner boards
+      box(0.3, 0.36, 0.3, M.ochre, ex, 1.62, 1.12); // headhouse
+      this.add(gableGeo(0.36, 0.36, 0.17), M.tin, ex, 1.8, 1.12);
+      box(0.18, 0.22, 0.02, M.trim, ex, 1.0, 0.8); // painted sign board
+      // Spout reaching out over the dock to the track.
+      const spout = this.add(new THREE.CylinderGeometry(0.035, 0.035, 0.85, 8), M.tin, ex, 0.95, 0.55);
+      spout.rotation.x = 0.95;
+      // Office and driveway shed at the side.
+      const ox = ex + 0.6;
+      box(0.46, 0.36, 0.5, M.ochre, ox, 0.27, 1.22);
+      this.add(gableGeo(0.52, 0.56, 0.18), M.tin, ox, 0.45, 1.22);
+      box(0.12, 0.2, 0.02, M.door, ox, 0.28, 0.965);
+    }
+
+    if (stock) {
+      // Stock pens: a rail fence round two pens, a ramped chute up to the dock, cattle inside.
+      const x0 = k === 'both' ? 0.2 : -0.95, x1 = 1.1, z0 = 0.85, z1 = 1.85;
+      const rail = (ax: number, az: number, bx: number, bz: number) => {
+        const len = Math.hypot(bx - ax, bz - az);
+        for (const y of [0.14, 0.23]) {
+          const r = box(len, 0.025, 0.025, M.plank, (ax + bx) / 2, y, (az + bz) / 2);
+          r.rotation.y = -Math.atan2(bz - az, bx - ax);
+        }
+        const n = Math.max(1, Math.round(len / 0.28));
+        for (let i = 0; i <= n; i++) box(0.035, 0.24, 0.035, M.plankDark, ax + ((bx - ax) * i) / n, 0.13, az + ((bz - az) * i) / n);
+      };
+      const mid = (x0 + x1) / 2;
+      rail(x0, z0, x1, z0); rail(x1, z0, x1, z1); rail(x1, z1, x0, z1); rail(x0, z1, x0, z0);
+      rail(mid, z0, mid, z1);
+      // Chute: a sloped ramp from the pen up onto the dock, walled both sides.
+      const cx = x0 + 0.25;
+      const ramp = box(0.22, 0.03, 0.4, M.plank, cx, 0.1, 0.7);
+      ramp.rotation.x = 0.25;
+      for (const dx of [-0.12, 0.12]) box(0.02, 0.2, 0.4, M.plankDark, cx + dx, 0.12, 0.7);
+      // Cattle waiting in the pens.
+      for (let i = 0; i < 7; i++) {
+        const r = (j: number) => { const v = Math.sin((s.id * 31 + i * 7.3 + j) * 12.9898) * 43758.5453; return v - Math.floor(v); };
+        const cow = new THREE.Group();
+        const hide = HIDES[i % HIDES.length];
+        const part = (w: number, h: number, d: number, y: number, z: number, m: THREE.Material) => { const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m); b.position.set(0, y, z); b.castShadow = true; cow.add(b); };
+        part(0.12, 0.09, 0.24, 0.105, 0, hide);
+        part(0.08, 0.08, 0.09, 0.14, 0.15, hide);
+        for (const [lx, lz] of [[-0.04, -0.08], [0.04, -0.08], [-0.04, 0.08], [0.04, 0.08]]) { const l = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.06, 0.025), M.door); l.position.set(lx, 0.03, lz); cow.add(l); }
+        cow.position.set(x0 + 0.18 + r(1) * (x1 - x0 - 0.36), 0.06, z0 + 0.2 + r(2) * (z1 - z0 - 0.4));
+        cow.rotation.y = r(3) * Math.PI * 2;
+        this.inner.add(cow);
+      }
+    }
+
+    if (k === 'goods') {
+      // Goods shed: a long timber shed with a tin roof and a wide sliding door onto the dock.
+      box(1.4, 0.5, 0.7, M.shed, 0, 0.3, 1.2);
+      this.add(gableGeo(1.5, 0.82, 0.26), M.tin, 0, 0.55, 1.2);
+      box(0.46, 0.36, 0.02, M.plankDark, 0, 0.3, 0.845);
+      box(0.5, 0.03, 0.03, M.iron, 0, 0.5, 0.84); // door track
+      // Crates and barrels on the dock.
+      box(0.16, 0.14, 0.16, M.plank, -0.75, 0.11, 0.55);
+      box(0.13, 0.12, 0.13, M.plank, -0.58, 0.11, 0.5);
+      for (const x of [0.62, 0.78]) this.add(new THREE.CylinderGeometry(0.06, 0.06, 0.15, 10), M.plankDark, x, 0.185, 0.52);
+    }
+
+    for (const o of this.inner.children.slice(yardFrom)) o.position.y += lift;
+    if (lift > 0.25) {
+      // Steps up the bank from the dock.
+      for (let i = 0; i < 4; i++) box(0.3, 0.06, 0.12, M.plankDark, -1.25, 0.1 + (lift * (i + 0.5)) / 4, 0.78 + i * 0.05);
+    }
+    // A lamp at the near end of the dock.
+    this.add(new THREE.CylinderGeometry(0.012, 0.016, 0.42, 6), M.iron, -1.08, 0.31, 0.36);
+    this.add(new THREE.SphereGeometry(0.04, 10, 8), M.lamp, -1.08, 0.54, 0.36).castShadow = false;
   }
 
   private add(geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number) {
@@ -158,13 +282,15 @@ export class StationView {
   update(dt: number): boolean {
     this.time += dt;
     // Flag ripple.
-    const pos = this.flag.geometry.attributes.position as THREE.BufferAttribute;
-    const arr = pos.array as Float32Array;
-    for (let i = 0; i < arr.length; i += 3) {
-      const x = this.flagBase[i];
-      arr[i + 2] = this.flagBase[i + 2] + Math.sin(x * 22 - this.time * 6) * 0.025 * (x / 0.3);
+    if (this.flag && this.flagBase) {
+      const pos = this.flag.geometry.attributes.position as THREE.BufferAttribute;
+      const arr = pos.array as Float32Array, base = this.flagBase;
+      for (let i = 0; i < arr.length; i += 3) {
+        const x = base[i];
+        arr[i + 2] = base[i + 2] + Math.sin(x * 22 - this.time * 6) * 0.025 * (x / 0.3);
+      }
+      pos.needsUpdate = true;
     }
-    pos.needsUpdate = true;
 
     if (!this.anim) return false;
     this.anim.t += dt;

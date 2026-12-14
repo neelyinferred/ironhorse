@@ -276,3 +276,94 @@ export function buildCoach(livery: number, len: number, wheels: Spinner[]): THRE
   }
   return g;
 }
+
+const CATTLE_RED = 0x9b2f22, CATTLE_DARK = 0x6e1f17, ROOF_GREY = 0x56504a, GRAIN_GREEN = 0x3f6e3a, GRAIN_DARK = 0x2c5129, GRAIN = 0xd9b55a;
+
+/** Two trucks of two axles under a car. */
+function carTrucks(g: THREE.Group, w: number, len: number, wheels: Spinner[]) {
+  for (const tz of [len * 0.3, -len * 0.3]) {
+    box(g, w - 0.06, 0.04, 0.24, mat(IRON, 0.4), 0, 0.09, tz);
+    for (const a of [-0.07, 0.07]) wheelset(g, wheels, 0.06, w / 2 - 0.04, tz + a, IRON, false);
+  }
+}
+
+/**
+ * A slatted cattle car: tall, barn red, open slats along the sides so the stock get air (you can
+ * see them inside when it's loaded), a sliding door, a peaked roof and a walkway along the top.
+ */
+export function buildCattleCar(len: number, wheels: Spinner[]): { obj: THREE.Group; setLoad: (f: number) => void } {
+  const g = new THREE.Group();
+  const w = 0.32, h = 0.34, y0 = 0.17, L = len - 0.03;
+  const red = mat(CATTLE_RED, 0.05, 0.75), dark = mat(CATTLE_DARK, 0.05, 0.8);
+  box(g, w + 0.02, 0.04, L, mat(BLACK), 0, y0, 0); // underframe
+  box(g, w - 0.04, h - 0.04, L - 0.04, mat(0x1c1512, 0, 1), 0, y0 + h / 2, 0); // dark inside
+  // Stock inside, seen through the slats.
+  const load = new THREE.Group();
+  const hides = [0x6b4228, 0x2b2420, 0xe8e0d0, 0x8a5a35];
+  for (let i = 0; i < 5; i++) {
+    const c = mat(hides[i % hides.length], 0, 0.9);
+    box(load, w * 0.55, 0.12, 0.13, c, (i % 2 ? 0.03 : -0.03), y0 + 0.1, -L / 2 + 0.12 + i * (L - 0.24) / 4);
+  }
+  load.visible = false;
+  g.add(load);
+  // Slats: horizontal boards with gaps, posts between them, solid ends.
+  for (const s of [-1, 1]) {
+    for (let i = 0; i < 6; i++) box(g, 0.012, 0.03, L, red, s * (w / 2), y0 + 0.04 + i * 0.052, 0);
+    for (let k = -4; k <= 4; k++) box(g, 0.018, h, 0.022, dark, s * (w / 2 + 0.004), y0 + h / 2, k * (L / 9));
+    // Sliding door in the middle, and its track.
+    box(g, 0.016, h * 0.88, 0.2, red, s * (w / 2 + 0.01), y0 + h * 0.46, 0);
+    for (const dz of [-0.07, 0, 0.07]) box(g, 0.02, h * 0.88, 0.012, dark, s * (w / 2 + 0.018), y0 + h * 0.46, dz);
+    box(g, 0.02, 0.014, 0.42, mat(IRON, 0.5), s * (w / 2 + 0.02), y0 + h - 0.02, 0);
+  }
+  for (const z of [L / 2, -L / 2]) box(g, w, h, 0.02, red, 0, y0 + h / 2, z);
+  // Peaked roof, a little wider than the body, with a plank walkway.
+  for (const s of [-1, 1]) {
+    const roof = box(g, w / 2 + 0.03, 0.018, L + 0.04, mat(ROOF_GREY, 0.1, 0.8), s * (w / 4 + 0.005), y0 + h + 0.025, 0);
+    roof.rotation.z = -s * 0.2;
+  }
+  box(g, 0.07, 0.012, L, mat(WOOD, 0, 0.9), 0, y0 + h + 0.05, 0);
+  carTrucks(g, w, len, wheels);
+  return { obj: g, setLoad: (f) => { load.visible = f > 0.05; } };
+}
+
+/** An open-top grain car: low green sides on a hopper, with the grain heaped up inside as it fills. */
+export function buildGrainCar(len: number, wheels: Spinner[]): { obj: THREE.Group; setLoad: (f: number) => void } {
+  const g = new THREE.Group();
+  const w = 0.32, h = 0.2, y0 = 0.2, L = len - 0.05;
+  const green = mat(GRAIN_GREEN, 0.15, 0.65), dark = mat(GRAIN_DARK, 0.2, 0.6);
+  box(g, w + 0.02, 0.035, L, mat(BLACK), 0, y0 - 0.02, 0); // underframe
+  // Hoppers sloping down to their chutes underneath.
+  for (const z of [-L * 0.24, L * 0.24]) {
+    for (const s of [-1, 1]) {
+      const slope = box(g, w - 0.02, 0.016, L * 0.32, green, 0, y0 - 0.05, z + s * L * 0.07);
+      slope.rotation.x = s * 0.55;
+    }
+    box(g, 0.1, 0.05, 0.08, dark, 0, y0 - 0.1, z);
+  }
+  // The open box: floor, sides and ends, with ribs outside and a dark rim along the top.
+  box(g, w - 0.02, 0.014, L - 0.02, mat(0x2a2620, 0, 1), 0, y0 + 0.01, 0);
+  for (const s of [-1, 1]) {
+    box(g, 0.014, h, L, green, s * (w / 2), y0 + h / 2, 0);
+    for (let k = -3; k <= 3; k++) box(g, 0.02, h, 0.02, dark, s * (w / 2 + 0.008), y0 + h / 2, k * (L / 7));
+    box(g, 0.024, 0.016, L, dark, s * (w / 2), y0 + h, 0);
+  }
+  for (const z of [L / 2, -L / 2]) { box(g, w, h, 0.014, green, 0, y0 + h / 2, z); box(g, w, 0.016, 0.024, dark, 0, y0 + h, z); }
+  // The grain: a heap whose top rises as the car fills.
+  const heap = shadow(new THREE.Mesh(new THREE.BoxGeometry(w - 0.03, 1, L - 0.03), mat(GRAIN, 0, 0.95)));
+  heap.position.set(0, y0 + 0.02, 0);
+  g.add(heap);
+  const mound = shadow(new THREE.Mesh(new THREE.SphereGeometry(1, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2), mat(GRAIN, 0, 0.95)));
+  mound.scale.set((w - 0.04) / 2, 0.05, (L - 0.06) / 2);
+  g.add(mound);
+  carTrucks(g, w, len, wheels);
+  const setLoad = (f: number) => {
+    const fill = Math.max(0, Math.min(1, f));
+    const top = (h - 0.04) * fill;
+    heap.visible = mound.visible = fill > 0.02;
+    heap.scale.y = Math.max(0.001, top);
+    heap.position.y = y0 + 0.02 + top / 2;
+    mound.position.y = y0 + 0.02 + top;
+  };
+  setLoad(0);
+  return { obj: g, setLoad };
+}

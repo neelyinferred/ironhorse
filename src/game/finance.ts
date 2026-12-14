@@ -11,6 +11,8 @@ export const UPKEEP = {
   stations: 'Station upkeep',
   engines: 'Engine running costs',
   cars: 'Car upkeep',
+  industries: 'Farm and plant running costs',
+  supplies: 'Supplies from local farmers',
 } as const;
 export const BUILD = {
   track: 'New track',
@@ -22,6 +24,7 @@ export const BUILD = {
   crossovers: 'Crossovers',
   trains: 'Trains and refits',
   land: 'Land',
+  industries: 'Farms and plants',
 } as const;
 export type UpkeepKey = keyof typeof UPKEEP;
 export type BuildKey = keyof typeof BUILD;
@@ -30,6 +33,9 @@ export interface MonthBook {
   i: number; // months since January of the start year
   cash: number; // at the end of the month (kept current while the month is open)
   fares: number;
+  /** Freight charges, food and produce sold (absent in older saves). */
+  freight?: number;
+  goods?: number;
   sales: number; // trains sold, track and stations demolished: what came back
   interest?: number; // on loans
   borrowed?: number;
@@ -38,7 +44,7 @@ export interface MonthBook {
   worth?: number; // net worth at the end of the month
   upkeep: Record<UpkeepKey, number>;
   build: Record<BuildKey, number>;
-  trains: Record<number, { fares: number; upkeep: number }>;
+  trains: Record<number, { fares: number; upkeep: number }>; // fares include freight
   stations: Record<number, number>; // fares, half to where riders boarded and half to where they got off
   routes: Record<string, number>; // fares between two stations, keyed "lowId-highId" ("?-id": boarded before records began)
 }
@@ -55,7 +61,7 @@ export interface Books {
 const zero = <K extends string>(o: Record<K, string>) => Object.fromEntries(Object.keys(o).map((k) => [k, 0])) as Record<K, number>;
 
 export function newMonth(i: number, cash: number): MonthBook {
-  return { i, cash, fares: 0, sales: 0, interest: 0, borrowed: 0, repaid: 0, upkeep: zero(UPKEEP), build: zero(BUILD), trains: {}, stations: {}, routes: {} };
+  return { i, cash, fares: 0, freight: 0, goods: 0, sales: 0, interest: 0, borrowed: 0, repaid: 0, upkeep: zero(UPKEEP), build: zero(BUILD), trains: {}, stations: {}, routes: {} };
 }
 
 export function newBooks(i: number, cash: number): Books {
@@ -67,6 +73,8 @@ export const routeKey = (a: number | undefined, b: number) => (a === undefined ?
 /** Money in and out over some months, added up. */
 export interface Totals {
   fares: number;
+  freight: number;
+  goods: number;
   sales: number;
   income: number;
   upkeep: Record<UpkeepKey, number>;
@@ -87,9 +95,9 @@ export function addUp(months: MonthBook[]): Totals {
   const upkeep = zero(UPKEEP), build = zero(BUILD);
   const trains = new Map<number, { fares: number; upkeep: number; profit: number }>();
   const stations = new Map<number, number>(), routes = new Map<string, number>();
-  let fares = 0, sales = 0, interest = 0, borrowed = 0, repaid = 0;
+  let fares = 0, freight = 0, goods = 0, sales = 0, interest = 0, borrowed = 0, repaid = 0;
   for (const m of months) {
-    fares += m.fares; sales += m.sales;
+    fares += m.fares; sales += m.sales; freight += m.freight ?? 0; goods += m.goods ?? 0;
     interest += m.interest ?? 0; borrowed += m.borrowed ?? 0; repaid += m.repaid ?? 0;
     for (const k of Object.keys(upkeep) as UpkeepKey[]) upkeep[k] += m.upkeep[k] ?? 0;
     for (const k of Object.keys(build) as BuildKey[]) build[k] += m.build[k] ?? 0;
@@ -103,8 +111,8 @@ export function addUp(months: MonthBook[]): Totals {
   }
   const running = Object.values(upkeep).reduce((a, b) => a + b, 0) + interest;
   const construction = Object.values(build).reduce((a, b) => a + b, 0);
-  const income = fares + sales, expenses = running + construction;
-  return { fares, sales, income, interest, borrowed, repaid, upkeep, build, running, construction, expenses, profit: income - expenses, trains, stations, routes };
+  const income = fares + freight + goods + sales, expenses = running + construction;
+  return { fares, freight, goods, sales, income, interest, borrowed, repaid, upkeep, build, running, construction, expenses, profit: income - expenses, trains, stations, routes };
 }
 
 export type Period = 'month' | 'lastMonth' | 'year' | 'lastYear' | 'all';

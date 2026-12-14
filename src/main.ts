@@ -11,6 +11,7 @@ import { GameView } from './render/gameView';
 import { Hud } from './ui/hud';
 import { Controller } from './ui/controller';
 import { buildDemo } from './dev/demo';
+import { buildFarmDemo } from './dev/farmDemo';
 import { restore, readSlot, writeSlot, queueLoad, takeQueuedLoad, type SaveData, type Slot } from './game/save';
 import { showSaveDialog } from './ui/saves';
 
@@ -96,7 +97,13 @@ function start(cfg: MapConfig, company: string, save?: SaveData | string) {
       for (let i = 0; i < extra && ids.length >= 2; i++) game.buyTrain(i % 2 ? [ids[0], ids[1]] : [ids[1], ids[0]]);
       game.money -= 1e6;
     }
+    // ?farms=1 adds a grain line and a cattle line, each with its farm, plant and train.
+    if (new URLSearchParams(location.search).get('farms')) buildFarmDemo(game);
     let st: { x: number; y: number; z: number } | undefined = [...game.stations.values()][0];
+    // ?focus=indN aims at the Nth farm or plant.
+    const fi = new URLSearchParams(location.search).get('focus')?.match(/^ind(\d+)$/);
+    const fInd = fi ? [...game.industries.values()][Number(fi[1])] : undefined;
+    if (fInd) st = { x: fInd.x, y: game.world.hm.get(fInd.x, fInd.z), z: fInd.z };
     // ?lay=x1,z1,x2,z2 lays a stretch of track there (with &tunnel=1, through hills); ?focus=tunnel aims at its first portal.
     const lay = new URLSearchParams(location.search).get('lay')?.split(',').map(Number);
     if (lay?.length === 4) {
@@ -149,6 +156,10 @@ function start(cfg: MapConfig, company: string, save?: SaveData | string) {
   const slotParam = new URLSearchParams(location.search).get('saveslot') as Slot | null;
   if (slotParam) writeSlot(game, slotParam);
 
+  // ?follow=N follows the Nth train (1-based).
+  const fol = Number(new URLSearchParams(location.search).get('follow'));
+  const folT = fol ? [...game.trains.values()][fol - 1] : undefined;
+  if (folT) (ctrl as unknown as { follow: number | null }).follow = folT.id;
   // ?warm=2.5 fast-forwards that many seconds of animation before starting (for screenshots).
   const warm = Number(new URLSearchParams(location.search).get('warm')) || 0;
   for (let t = 0; t < warm; t += 1 / 30) { game.tick(1 / 30); ctrl.update(1 / 30); view.frame(1 / 30, false); }
@@ -180,7 +191,14 @@ function start(cfg: MapConfig, company: string, save?: SaveData | string) {
     ctl.target.set(look[0], 0, look[1]);
     view.view.camera.position.copy(ctl.target).add(off);
   }
-  if (selT || town || landAtParam || buySel) c.renderPanel(true);
+  const selInd = P.get('selind');
+  if (selInd !== null) { const ind = [...game.industries.values()][Number(selInd)]; if (ind) c.selection = { kind: 'industry', id: ind.id }; }
+  // ?selst=N opens the Nth station's panel (0-based).
+  const selSt = P.get('selst');
+  if (selSt !== null) { const st = [...game.stations.values()][Number(selSt)]; if (st) c.selection = { kind: 'station', id: st.id }; }
+  const tool = P.get('tool');
+  if (tool) (ctrl as unknown as { setTool(t: string): void }).setTool(tool);
+  if (selT || town || landAtParam || buySel || selInd !== null || selSt !== null) c.renderPanel(true);
   if (new URLSearchParams(location.search).get('saves')) openSaves();
   // ?finance=year (or month, lastMonth, lastYear, all) opens the report there; &finhover=N points at month N.
   const fin = new URLSearchParams(location.search).get('finance');

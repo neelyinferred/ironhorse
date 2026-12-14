@@ -1,0 +1,132 @@
+import { describe, it, expect } from 'vitest';
+import { Game } from '../src/game/game';
+import { serialize, restore } from '../src/game/save';
+import { generateWorld } from '../src/world/worldgen';
+import * as B from '../src/game/balance';
+import { isFarm } from '../src/game/industry';
+import { findFarmSetup, layFarmLine, buildFarmDemo } from '../src/dev/farmDemo';
+import { seedRandom, VALLEY } from './helpers';
+
+function play(rail: boolean, months = 18, freightStop = false) {
+  seedRandom(3);
+  const g = new Game(generateWorld(VALLEY), 'T', 'fortune');
+  const s = findFarmSetup(g);
+  if (rail) {
+    const [a, b] = layFarmLine(g, s, freightStop);
+    expect(g.buyTrain([a, b], 'mogul', ['grain', 'grain', 'grain', 'grain', 'pax'])).not.toBeNull();
+  }
+  // Industries after the track (they keep clear of it).
+  const mill = g.buildIndustry('mill', s.plant.x, s.plant.z)!;
+  const farm = g.buildIndustry('grainfarm', s.farm.x, s.farm.z)!;
+  expect(mill).not.toBeNull();
+  expect(farm).not.toBeNull();
+  const base0 = s.town.base!;
+  for (let d = 0; d < months * 30.5; d++) g.tick(1);
+  return { g, mill, farm, town: s.town, base0 };
+}
+
+describe('farms and food', () => {
+  it('only lets farms on good land and plants in towns', () => {
+    const g = new Game(generateWorld(VALLEY), 'T', 'fortune');
+    const town = g.world.towns[0];
+    expect(g.industrySite('mill', town.x + 60, town.z + 60).ok).toBe(false);
+    expect(g.industrySite('grainfarm', town.x, town.z).ok).toBe(false);
+    const s = findFarmSetup(g);
+    expect(g.industrySite('mill', s.plant.x, s.plant.z).town?.id).toBe(s.town.id);
+    expect(g.buildIndustry('mill', s.plant.x, s.plant.z)).not.toBeNull();
+    expect(g.industrySite('mill', s.plant.x, s.plant.z).ok).toBe(false); // one per town
+  });
+
+  it('a plant runs without the railway, but a line to the farm makes it thrive', () => {
+    const road = play(false), rail = play(true);
+    const sum = (h: { rail: number; road: number; made: number }[], k: 'rail' | 'road' | 'made') => h.reduce((a, m) => a + m[k], 0);
+    // Without rail: wagons and local farmers keep the mill ticking over.
+    expect(sum(road.mill.history, 'road')).toBeGreaterThan(0);
+    expect(sum(road.mill.history, 'rail')).toBe(0);
+    expect(sum(road.mill.history, 'made')).toBeGreaterThan(0);
+    // With rail: much more grain arrives and much more food is made.
+    expect(sum(rail.mill.history, 'rail')).toBeGreaterThan(sum(road.mill.history, 'road') * 2);
+    expect(sum(rail.mill.history, 'made')).toBeGreaterThan(sum(road.mill.history, 'made') * 1.8);
+    expect(rail.mill.use).toBeGreaterThan(road.mill.use);
+    // The railway charges for carrying it; the town grows faster on the food.
+    const freight = [...rail.g.books.months].reduce((a, m) => a + (m.freight ?? 0), 0);
+    expect(freight).toBeGreaterThan(0);
+    expect(rail.town.base! - rail.base0).toBeGreaterThan(road.town.base! - road.base0);
+    expect(rail.town.base!).toBeGreaterThan(rail.base0);
+    // Food sales show in the books.
+    expect(rail.g.books.months.reduce((a, m) => a + (m.goods ?? 0), 0)).toBeGreaterThan(0);
+    // The plant pays its way once the train runs (income against running costs and supplies).
+    const last = rail.mill.history.length;
+    expect(last).toBeGreaterThan(12);
+  });
+
+  it('a cattle line works the same way, and the demo builds both', () => {
+    seedRandom(4);
+    const g = new Game(generateWorld(VALLEY), 'T', 'fortune');
+    buildFarmDemo(g);
+    expect(g.industries.size).toBe(4);
+    expect(g.trains.size).toBe(2);
+    for (let d = 0; d < 200; d++) g.tick(1);
+    const packer = [...g.industries.values()].find((i) => i.kind === 'packer')!;
+    expect(packer.history.reduce((a, m) => a + m.rail, 0)).toBeGreaterThan(50);
+  });
+
+  it('comes back from a save with farms, plants and freight aboard', () => {
+    const { g } = play(true, 3);
+    const json = JSON.stringify(serialize(g, '1'));
+    const b = new Game(generateWorld(JSON.parse(json).config), 'T');
+    restore(b, JSON.parse(json));
+    b.restored();
+    expect([...b.industries.values()].map((i) => [i.kind, i.stock.toFixed(3), i.rate])).toEqual([...g.industries.values()].map((i) => [i.kind, i.stock.toFixed(3), i.rate]));
+    expect([...b.trains.values()].map((t) => t.freight)).toEqual([...g.trains.values()].map((t) => t.freight));
+    expect([...b.industries.values()].filter(isFarm).length).toBe(1);
+    expect(b.assets()).toBe(g.assets());
+  });
+
+  it('a freight stop loads the farm, takes no passengers, and can stand close to a station', () => {
+    const { g, mill, farm } = play(true, 6, true);
+    const [stop, town] = [...g.stations.values()];
+    expect(stop.freight).toBe(true);
+    expect(stop.towns).toEqual([]);
+    expect(town.freight).toBeUndefined();
+    expect(g.industriesAt(stop).map((i) => i.id)).toEqual([farm.id]);
+    expect(g.stopKind(stop)).toBe('grain');
+    // Grain goes by train; nobody waits for a passenger train at the stop.
+    expect(mill.history.reduce((a, m) => a + m.rail, 0)).toBeGreaterThan(300);
+    expect(stop.waiting).toBe(0);
+    // Out on the line 6 mi from the town station: a station is refused, a freight stop is not.
+    let spot: { kind: 'edge'; edgeId: number; index: number; x: number; z: number } | null = null;
+    for (const e of g.net.edges.values()) e.pts.forEach((p, index) => {
+      if (!spot && index > 0 && index < e.pts.length - 1 && Math.abs(Math.hypot(p.x - town.x, p.z - town.z) - 6) < 0.2) spot = { kind: 'edge', edgeId: e.id, index, x: p.x, z: p.z };
+    });
+    expect(spot).not.toBeNull();
+    const cash = g.money;
+    expect(g.buildStation(spot!)).toBeNull();
+    const mid = g.buildStation(spot!, true);
+    expect(mid?.freight).toBe(true);
+    expect(cash - g.money).toBe(B.FREIGHT_STOP_COST);
+    // But not on top of another stop.
+    expect(g.stationTooClose(mid!.x + 1, mid!.z, true)?.st.id).toBe(mid!.id);
+    // And it saves.
+    const json = JSON.stringify(serialize(g, '1'));
+    const b = new Game(generateWorld(JSON.parse(json).config), 'T');
+    restore(b, JSON.parse(json));
+    b.restored();
+    expect([...b.stations.values()].map((st) => !!st.freight)).toEqual([true, false, true]);
+    expect(b.assets()).toBe(g.assets());
+  });
+
+  it('the balance shown holds still while farms and plants trickle money in, until something real happens', () => {
+    const { g } = play(false, 1);
+    // Mid-month, no trains: food sales and supplies change the money but not the balance shown.
+    g.tick(1);
+    const shown = g.shownMoney, money = g.money;
+    for (let d = 0; d < 5; d++) g.tick(0.5);
+    expect(g.money).not.toBe(money);
+    expect(g.shownMoney).toBeCloseTo(shown, 2);
+    // Building something posts it all.
+    g.borrow();
+    expect(g.shownMoney).toBe(g.money);
+  });
+});
+

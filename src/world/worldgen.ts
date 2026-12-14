@@ -20,6 +20,8 @@ export interface Town {
   history?: number[];
   /** On open water: a harbour town. */
   port?: boolean;
+  /** Last month: food its plants made, against what it eats (1 = fully fed). */
+  fed?: number;
 }
 
 export interface Tree {
