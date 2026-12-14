@@ -102,6 +102,7 @@ export const CAR_TYPES: CarType[] = [
   { id: 'pax', name: 'Passenger car', cost: 6_000, capacity: 40, unit: 'passengers', upkeep: 150 },
   { id: 'cattle', name: 'Cattle car', cost: 5_500, capacity: 20, unit: 'head of cattle', upkeep: 110, cargo: 'livestock' },
   { id: 'grain', name: 'Grain car', cost: 5_000, capacity: 30, unit: 'tons of grain', upkeep: 100, cargo: 'grain' },
+  { id: 'food', name: 'Food car', cost: 6_500, capacity: 40, unit: 'crates of food', upkeep: 120, cargo: 'food' },
 ];
 /** The car that carries a cargo. */
 export const carFor = (cargo: Cargo) => CAR_TYPES.find((c) => c.cargo === cargo)!;
@@ -173,11 +174,15 @@ export const BRIDGE_TYPES: BridgeType[] = [
 export const bridgeById = (id: string) => BRIDGE_TYPES.find((b) => b.id === id) ?? BRIDGE_TYPES[0];
 
 // ---- Farms and food industries
-export type Cargo = 'grain' | 'livestock';
+export type Cargo = 'grain' | 'livestock' | 'food';
+/** What farms grow (and plants take in). */
+export const RAW: Cargo[] = ['grain', 'livestock'];
 export const CARGO: Record<Cargo, { name: string; unit: string; units: string; icon: string; price: number; freight: number }> = {
   // price: what a processor pays for one unit; freight: the railway's rate per unit per mile
   grain: { name: 'Grain', unit: 'ton', units: 'tons', icon: '🌾', price: 45, freight: 1.0 },
   livestock: { name: 'Cattle', unit: 'head', units: 'head', icon: '🐄', price: 80, freight: 1.6 },
+  // Bread, flour and meat from the plants, for towns that don't make enough of their own.
+  food: { name: 'Food', unit: 'crate', units: 'crates', icon: '🧺', price: 100, freight: 1.4 },
 };
 
 export type IndustryKind = 'grainfarm' | 'ranch' | 'mill' | 'packer';
@@ -231,6 +236,8 @@ export const LOCAL_SUPPLY = 0.2;
 /** A plant stores up to this many months of its input. */
 export const PLANT_STORE_MONTHS = 2;
 export const FOOD_PRICE = 100; // what a unit of food sells for in town
+/** Food nobody needs (a plant's surplus with no train to take it, or more than a town can eat) sells at this share. */
+export const FOOD_GLUT = 0.5;
 /** A busy plant expands: by this much a month while running above PLANT_BUSY, up to PLANT_MAX_GROWTH times its first size. */
 export const PLANT_BUSY = 0.85;
 export const PLANT_EXPAND = 0.04;
@@ -238,6 +245,16 @@ export const PLANT_MAX_GROWTH = 3;
 /** Food a town eats, per person per month; well-fed towns grow by up to TOWN_GROWTH a month. */
 export const FOOD_PER_POP = 0.025;
 export const TOWN_GROWTH = 0.012;
+/**
+ * A town keeps food beyond what it eats, up to FOOD_KEEP times its need: the spare (a well-stocked
+ * town) helps it grow a little faster, up to TOWN_GROWTH_SPARE more a month. Only food past that
+ * goes on trains; and only what no train takes sells cheaply. (Energy will be the next big spur.)
+ */
+export const FOOD_KEEP = 1.25;
+export const TOWN_GROWTH_SPARE = 0.004;
+/** A food car waiting at a plant's station can buy from the town's own share, down to this much
+ *  of what it eats (it still grows, just more slowly). */
+export const FOOD_FLOOR = 0.75;
 /** Freight loaded or unloaded per car per day. */
 export const LOAD_PER_CAR_DAY = 25;
 /** Industries count this far from a station (farms reach out to it from their fields). */

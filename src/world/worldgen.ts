@@ -22,6 +22,8 @@ export interface Town {
   port?: boolean;
   /** Last month: food its plants made, against what it eats (1 = fully fed). */
   fed?: number;
+  /** Food eaten so far this month (from its own plants and brought in by train). */
+  eaten?: number;
 }
 
 export interface Tree {

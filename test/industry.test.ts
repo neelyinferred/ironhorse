@@ -5,6 +5,7 @@ import { generateWorld } from '../src/world/worldgen';
 import * as B from '../src/game/balance';
 import { isFarm } from '../src/game/industry';
 import { findFarmSetup, layFarmLine, buildFarmDemo } from '../src/dev/farmDemo';
+import { buildDemo } from '../src/dev/demo';
 import { seedRandom, VALLEY } from './helpers';
 
 function play(rail: boolean, months = 18, freightStop = false) {
@@ -127,6 +128,53 @@ describe('farms and food', () => {
     // Building something posts it all.
     g.borrow();
     expect(g.shownMoney).toBe(g.money);
+  });
+
+  it('ships a plant\'s surplus food by food car to feed a town that has none', () => {
+    const run = (train: boolean, rate = 450, full = false) => {
+      seedRandom(5);
+      const g = new Game(generateWorld(VALLEY), 'T', 'fortune');
+      g.money += 1e6;
+      buildDemo(g);
+      for (const t of [...g.trains.keys()]) g.sellTrain(t);
+      const [s1, s2] = [...g.stations.values()];
+      const pop = (st: typeof s1) => g.world.towns[st.towns[0] - 1].pop;
+      const [home, away] = pop(s1) < pop(s2) ? [s1, s2] : [s2, s1];
+      // A big mill in the smaller town: far more food than it eats.
+      let mill = null;
+      for (let r = 2.5; r < B.FREIGHT_REACH - 1 && !mill; r += 0.5) for (let k = 0; k < 24 && !mill; k++) {
+        const x = home.x + Math.cos((k / 24) * Math.PI * 2) * r, z = home.z + Math.sin((k / 24) * Math.PI * 2) * r;
+        if (g.industrySite('mill', x, z).ok) mill = g.buildIndustry('mill', x, z);
+      }
+      expect(mill).not.toBeNull();
+      mill!.rate = rate; mill!.stock = 2000;
+      const big = g.world.towns[away.towns[0] - 1];
+      if (train) expect(g.buyTrain([home.id, away.id], 'mogul', ['food', 'food', 'food', 'pax'], [full, false])).not.toBeNull();
+      for (let d = 0; d < 92; d++) g.tick(1);
+      const sum = (k: 'shipped' | 'glut' | 'eaten') => mill!.history.reduce((a, m) => a + (m[k] ?? 0), 0);
+      const own = g.world.towns[home.towns[0] - 1];
+      return { g, big, own, shipped: sum('shipped'), glut: sum('glut'), eaten: sum('eaten') };
+    };
+    const none = run(false), rail = run(true);
+    // Without a train the surplus piles up, then goes cheap, and the other town gets none.
+    expect(none.shipped).toBe(0);
+    expect(none.eaten).toBeGreaterThan(0);
+    expect(none.big.fed).toBe(0);
+    // Its own town keeps food to spare (it grows a little faster on it) before any is shipped.
+    expect(none.own.fed).toBeCloseTo(B.FOOD_KEEP, 2);
+    expect(rail.own.fed).toBeCloseTo(B.FOOD_KEEP, 2);
+    // A food train carries it to the bigger town, which eats it (and the railway charges freight).
+    expect(rail.shipped).toBeGreaterThan(150);
+    expect(rail.glut).toBeLessThan(none.glut);
+    expect(rail.big.fed!).toBeGreaterThan(1);
+    expect(rail.g.books.months.reduce((a, m) => a + (m.freight ?? 0), 0)).toBeGreaterThan(0);
+    // A plant making little more than its town keeps: a food car waiting for a full load buys some
+    // of the town's share too, so it fills; the town is still fed, and grows, just more slowly.
+    const lean = run(false, 60), waits = run(true, 60, true);
+    expect(waits.shipped).toBeGreaterThan(lean.glut + 60);
+    expect(waits.own.fed!).toBeLessThan(lean.own.fed!);
+    expect(waits.own.fed!).toBeGreaterThan(B.FOOD_FLOOR - 0.15);
+    expect(waits.big.fed!).toBeGreaterThan(0.5);
   });
 });
 

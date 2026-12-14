@@ -499,7 +499,7 @@ export class Game {
 
   /** Goods earned: food sold, produce sold off locally, freight dumped at the wrong stop. */
   private earnGoods(amount: number) {
-    if (amount <= 0) return;
+    if (!amount) return;
     this.money += amount; this.month.income += amount; this.unposted += amount;
     this.books.open.goods = (this.books.open.goods ?? 0) + amount;
   }
@@ -544,8 +544,25 @@ export class Game {
         const n = Math.min(ind.stock, (ind.rate / 30) * dt);
         if (n > 0) {
           ind.stock -= n; ind.month.made += n;
-          const sale = n * (ty.food ?? 1) * B.FOOD_PRICE;
-          ind.income += sale; this.earnGoods(sale);
+          // Its own town eats what it needs, day by day; the rest waits for a food car.
+          let food = n * (ty.food ?? 1);
+          const town = ind.town !== undefined ? this.world.towns[ind.town - 1] : undefined;
+          if (town) {
+            const eat = Math.min(food, (this.foodKeep(town) / 30) * dt, this.foodKeep(town) - (town.eaten ?? 0));
+            if (eat > 0) {
+              town.eaten = (town.eaten ?? 0) + eat; food -= eat;
+              ind.month.eaten = (ind.month.eaten ?? 0) + eat;
+              ind.income += eat * B.FOOD_PRICE; this.earnGoods(eat * B.FOOD_PRICE);
+            }
+          }
+          const room = Math.max(0, ind.rate * (ty.food ?? 1) * B.PLANT_STORE_MONTHS - (ind.out ?? 0));
+          const keep = Math.min(food, room);
+          ind.out = (ind.out ?? 0) + keep;
+          const glut = food - keep;
+          if (glut > 0) {
+            ind.month.glut = (ind.month.glut ?? 0) + glut;
+            ind.income += glut * B.FOOD_PRICE * B.FOOD_GLUT; this.earnGoods(glut * B.FOOD_PRICE * B.FOOD_GLUT);
+          }
         }
       }
     }
@@ -562,8 +579,26 @@ export class Game {
     return (t.freight ?? []).reduce((a, l) => a + (l.cargo === cargo ? l.n : 0), 0);
   }
 
-  /** The first stop ahead on the route with a plant that takes this cargo. */
-  freightDest(t: Train, cargo: B.Cargo): number | null {
+  /** Food a town eats in a month. */
+  foodNeed(t: Town): number { return t.pop * B.FOOD_PER_POP; }
+  /** How far through the month we are (0–1). */
+  monthFrac(): number {
+    const d = this.date();
+    const days = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+    return Math.min(1, (d.getUTCDate() - 1 + (this.day % 1)) / days);
+  }
+  /** Food a town could give up to a waiting food car: what it holds beyond FOOD_FLOOR of its need so far this month. */
+  townSpare(t: Town): number {
+    return Math.max(0, (t.eaten ?? 0) - B.FOOD_FLOOR * this.foodNeed(t) * this.monthFrac());
+  }
+  /** Food a town keeps in a month: what it eats, plus some to spare for growing. */
+  foodKeep(t: Town): number { return this.foodNeed(t) * B.FOOD_KEEP; }
+
+  /**
+   * The first stop ahead on the route that takes this cargo: for grain and cattle, one with a plant
+   * for it; for food, one serving a town other than those it was made in.
+   */
+  freightDest(t: Train, cargo: B.Cargo, madeIn: Set<number> = new Set()): number | null {
     const n = t.stops.length, here = t.at.station;
     if (n < 2 || here === null) return null;
     const start = t.stops[t.next % n] === here ? (t.next + 1) % n : t.next % n;
@@ -571,14 +606,27 @@ export class Game {
       const sid = t.stops[(start + k) % n];
       if (sid === here) break;
       const st = this.stations.get(sid);
-      if (st && this.industriesAt(st, cargo, false).length) return sid;
+      if (!st) continue;
+      if (cargo === 'food' ? st.towns.some((id) => !madeIn.has(id)) : this.industriesAt(st, cargo, false).length) return sid;
     }
     return null;
   }
 
-  /** Waiting at the farms a station serves, by cargo. */
+  /** Where a station's freight comes from: farms for grain and cattle, plants for food. */
+  freightSources(st: Station, cargo: B.Cargo): Industry[] {
+    return cargo === 'food'
+      ? this.industriesAt(st, undefined, false)
+      : this.industriesAt(st, cargo, true);
+  }
+  private sourceStock(i: Industry, cargo: B.Cargo): number { return cargo === 'food' ? i.out ?? 0 : i.stock; }
+  /** The towns whose plants a station ships food from. */
+  private foodTowns(plants: Industry[]): Town[] {
+    return [...new Set(plants.map((p) => p.town).filter((id): id is number => id !== undefined))].map((id) => this.world.towns[id - 1]).filter(Boolean);
+  }
+
+  /** Waiting at the farms (or, for food, the plants) a station serves. */
   freightWaiting(st: Station, cargo: B.Cargo): number {
-    return this.industriesAt(st, cargo, true).reduce((a, f) => a + f.stock, 0);
+    return this.freightSources(st, cargo).reduce((a, f) => a + this.sourceStock(f, cargo), 0);
   }
 
   /** Load what there is for a train standing at a station. Returns each cargo it could be carrying here. */
@@ -587,19 +635,35 @@ export class Game {
     for (const cargo of Object.keys(B.CARGO) as B.Cargo[]) {
       const cap = this.freightCap(t, cargo);
       if (!cap) continue;
-      const farms = this.industriesAt(st, cargo, true);
+      const farms = this.freightSources(st, cargo);
       if (!farms.length) continue;
-      const to = this.freightDest(t, cargo);
+      const to = this.freightDest(t, cargo, new Set(farms.map((p) => p.town ?? -1)));
       if (to === null) continue;
       let aboard = this.aboard(t, cargo);
-      let avail = farms.reduce((a, f) => a + f.stock, 0);
+      const stored = farms.reduce((a, f) => a + this.sourceStock(f, cargo), 0);
+      // Food: once the plants' surplus is gone, the town sells some of its own share to fill the car.
+      const towns = cargo === 'food' ? this.foodTowns(farms) : [];
+      let avail = stored + towns.reduce((a, t) => a + this.townSpare(t), 0);
       const cars = cap / B.carFor(cargo).capacity;
       const n = Math.min(cap - aboard, avail, B.LOAD_PER_CAR_DAY * cars * dt);
       if (n > 0) {
         const price = B.CARGO[cargo].price;
+        const fromStore = Math.min(n, stored);
         for (const f of farms) {
-          const take = (n * f.stock) / avail;
+          const take = stored > 0 ? (fromStore * this.sourceStock(f, cargo)) / stored : 0;
+          if (cargo === 'food') { f.out = (f.out ?? 0) - take; f.month.shipped = (f.month.shipped ?? 0) + take; continue; }
           f.stock -= take; f.month.rail += take; f.income += take * price;
+        }
+        let rest = n - fromStore;
+        for (const town of towns) {
+          const take = Math.min(rest, this.townSpare(town));
+          if (take <= 0) continue;
+          rest -= take;
+          town.eaten = (town.eaten ?? 0) - take;
+          // It was sold to the town; now it goes by train instead (and sells where it's delivered).
+          const p = farms.find((f) => f.town === town.id)!;
+          p.month.eaten = (p.month.eaten ?? 0) - take; p.month.shipped = (p.month.shipped ?? 0) + take;
+          p.income -= take * B.FOOD_PRICE; this.earnGoods(-take * B.FOOD_PRICE);
         }
         const lot = t.freight.find((l) => l.cargo === cargo && l.to === to && l.ride === 0);
         if (lot) lot.n += n; else t.freight.push({ cargo, to, n, ride: 0, from: st.id });
@@ -620,8 +684,23 @@ export class Game {
       l.ride += hop;
       if (l.to !== at.id && ahead.has(l.to)) return true;
       const c = B.CARGO[l.cargo];
-      // Into the plants here, the most room first; anything left over is sold off locally.
       let left = l.n;
+      if (l.cargo === 'food') {
+        // Sold in the towns here, the hungriest first, and eaten; what they can't eat goes cheap.
+        let sale = 0;
+        const towns = at.towns.map((id) => this.world.towns[id - 1]).filter(Boolean);
+        for (const town of towns.sort((a, b) => (this.foodKeep(b) - (b.eaten ?? 0)) - (this.foodKeep(a) - (a.eaten ?? 0)))) {
+          const eat = Math.min(left, Math.max(0, this.foodKeep(town) - (town.eaten ?? 0)));
+          town.eaten = (town.eaten ?? 0) + eat; left -= eat; sale += eat * B.FOOD_PRICE;
+        }
+        sale += left * B.FOOD_PRICE * B.FOOD_GLUT;
+        this.earnGoods(sale);
+        const fare = l.n * l.ride * c.freight * rate;
+        total += fare;
+        paid.push({ from: l.from, fare });
+        return false;
+      }
+      // Into the plants here, the most room first; anything left over is sold off locally.
       for (const p of this.industriesAt(at, l.cargo, false).sort((a, b) => this.plantRoom(b) - this.plantRoom(a))) {
         const took = Math.min(left, this.plantRoom(p));
         if (took <= 0) continue;
@@ -2170,7 +2249,6 @@ export class Game {
       row.upkeep += eng + cars;
     }
     // Farms and plants: running costs, the month's record, and plants that are busy expand.
-    const food = new Map<number, number>();
     for (const ind of this.industries.values()) {
       const ty = typeOf(ind);
       u.industries = (u.industries ?? 0) + ty.upkeep; upkeep += ty.upkeep;
@@ -2178,7 +2256,6 @@ export class Game {
       if (!isFarm(ind)) {
         const busy = ind.month.made / Math.max(1, ind.rate);
         ind.use = ind.history.length ? ind.use * 0.5 + busy * 0.5 : busy;
-        if (ind.town !== undefined) food.set(ind.town, (food.get(ind.town) ?? 0) + ind.month.made * (ty.food ?? 1));
         if (ind.use >= B.PLANT_BUSY && ind.rate < ty.rate * B.PLANT_MAX_GROWTH) {
           ind.rate = Math.min(ty.rate * B.PLANT_MAX_GROWTH, ind.rate * (1 + B.PLANT_EXPAND));
         } else if (ind.use < 0.4 && ind.rate > ty.rate) ind.rate = Math.max(ty.rate, ind.rate * 0.98);
@@ -2213,10 +2290,12 @@ export class Game {
     // Without industry, towns don't really grow: people just move about, so each town wanders a
     // few percent around its base size. (Industries will raise the base when they arrive.)
     for (const t of this.world.towns) {
-      // Well-fed towns grow: food from their own mills and packing plants, against what they eat.
-      const made = food.get(t.id) ?? 0;
-      t.fed = made > 0 ? made / (t.pop * B.FOOD_PER_POP) : 0;
-      if (t.fed > 0.4) t.base = Math.round((t.base ?? t.pop) * (1 + B.TOWN_GROWTH * clamp((t.fed - 0.4) / 0.6, 0, 1)));
+      // Well-fed towns grow: food from their own mills and packing plants, and brought in by train, against what they eat.
+      t.fed = Math.min(B.FOOD_KEEP, (t.eaten ?? 0) / Math.max(1, this.foodNeed(t)));
+      t.eaten = 0;
+      // Fed: up to TOWN_GROWTH a month at 100%; food to spare adds a slower TOWN_GROWTH_SPARE.
+      const growth = t.fed > 0.4 ? B.TOWN_GROWTH * clamp((t.fed - 0.4) / 0.6, 0, 1) + B.TOWN_GROWTH_SPARE * clamp((t.fed - 1) / (B.FOOD_KEEP - 1), 0, 1) : 0;
+      if (growth > 0) t.base = Math.round((t.base ?? t.pop) * (1 + growth));
       const shock = (Math.random() + Math.random() + Math.random() - 1.5) * 0.02; // roughly ±1%/month
       t.drift = clamp((t.drift ?? 0) * 0.8 + shock, -B.TOWN_DRIFT_MAX, B.TOWN_DRIFT_MAX);
       t.pop = Math.round((t.base ?? t.pop) * (1 + t.drift));

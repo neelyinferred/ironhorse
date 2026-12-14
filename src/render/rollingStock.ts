@@ -367,3 +367,36 @@ export function buildGrainCar(len: number, wheels: Spinner[]): { obj: THREE.Grou
   setLoad(0);
   return { obj: g, setLoad };
 }
+
+const FOOD_YELLOW = 0xe2bf5c, FOOD_SEAM = 0xc9a548, FOOD_BROWN = 0x5e3a24;
+
+/**
+ * A food car: an insulated van, butter-yellow with brown ends and roof, a heavy plug door with
+ * big hinges on each side, and ice hatches at both ends of the roof to keep the load cool.
+ */
+export function buildFoodCar(len: number, wheels: Spinner[]): { obj: THREE.Group; setLoad: (f: number) => void } {
+  const g = new THREE.Group();
+  const w = 0.32, h = 0.34, y0 = 0.17, L = len - 0.03;
+  const yellow = mat(FOOD_YELLOW, 0.05, 0.7), seam = mat(FOOD_SEAM, 0.05, 0.75), brown = mat(FOOD_BROWN, 0.05, 0.8);
+  box(g, w + 0.02, 0.04, L, mat(BLACK), 0, y0, 0); // underframe
+  box(g, w, h, L, yellow, 0, y0 + h / 2 + 0.02, 0); // body
+  for (const s of [-1, 1]) {
+    // Board seams, a brown sill and eave, and the plug door with its hinges and bar.
+    for (let k = -5; k <= 5; k++) if (Math.abs(k) > 1) box(g, 0.004, h - 0.02, 0.008, seam, s * (w / 2 + 0.002), y0 + h / 2 + 0.02, k * (L / 12));
+    box(g, 0.008, 0.025, L, brown, s * (w / 2 + 0.003), y0 + 0.035, 0);
+    box(g, 0.008, 0.02, L, brown, s * (w / 2 + 0.003), y0 + h + 0.01, 0);
+    box(g, 0.014, h * 0.8, 0.2, mat(0xd6b04e, 0.05, 0.7), s * (w / 2 + 0.006), y0 + h * 0.48, 0);
+    for (const dy of [-0.08, 0.08]) box(g, 0.018, 0.016, 0.07, mat(IRON, 0.5), s * (w / 2 + 0.012), y0 + h * 0.48 + dy, -0.07);
+    box(g, 0.012, h * 0.7, 0.01, mat(IRON, 0.5), s * (w / 2 + 0.014), y0 + h * 0.48, 0.07);
+  }
+  for (const z of [L / 2, -L / 2]) box(g, w + 0.004, h, 0.016, brown, 0, y0 + h / 2 + 0.02, z);
+  // Low peaked roof, walkway, and an ice hatch at each end.
+  for (const s of [-1, 1]) {
+    const roof = box(g, w / 2 + 0.03, 0.016, L + 0.03, brown, s * (w / 4 + 0.005), y0 + h + 0.03, 0);
+    roof.rotation.z = -s * 0.12;
+  }
+  box(g, 0.06, 0.012, L, mat(WOOD, 0, 0.9), 0, y0 + h + 0.05, 0);
+  for (const z of [L / 2 - 0.08, -L / 2 + 0.08]) for (const s of [-1, 1]) box(g, 0.08, 0.025, 0.08, brown, s * 0.08, y0 + h + 0.045, z);
+  carTrucks(g, w, len, wheels);
+  return { obj: g, setLoad: () => {} };
+}

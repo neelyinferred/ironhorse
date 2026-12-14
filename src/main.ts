@@ -99,6 +99,11 @@ function start(cfg: MapConfig, company: string, save?: SaveData | string) {
     }
     // ?farms=1 adds a grain line and a cattle line, each with its farm, plant and train.
     if (new URLSearchParams(location.search).get('farms')) buildFarmDemo(game);
+    // ?foodcar=1 adds a train of food cars on the first line (to look at them).
+    if (new URLSearchParams(location.search).get('foodcar')) {
+      const ids = [...game.stations.keys()];
+      game.money += 1e6; game.buyTrain([ids[1], ids[0]], 'mogul', ['food', 'food', 'food', 'pax']); game.money -= 1e6;
+    }
     let st: { x: number; y: number; z: number } | undefined = [...game.stations.values()][0];
     // ?focus=indN aims at the Nth farm or plant.
     const fi = new URLSearchParams(location.search).get('focus')?.match(/^ind(\d+)$/);

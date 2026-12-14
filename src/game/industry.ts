@@ -16,6 +16,10 @@ export interface MonthRecord {
   rail: number; // farms: sent by train; plants: received by train
   road: number; // farms: sent by wagon; plants: received by wagon
   local: number; // farms: sold off locally; plants: bought from local farmers
+  /** Plants: food eaten in their own town, sent away by train, and surplus sold off cheaply. */
+  eaten?: number;
+  shipped?: number;
+  glut?: number;
 }
 
 export interface Industry {
@@ -30,6 +34,8 @@ export interface Industry {
   rate: number;
   /** Farms: output waiting for a train. Plants: input waiting to be processed. */
   stock: number;
+  /** Plants: food their town can't eat, waiting for a food car. */
+  out?: number;
   /** This month so far. */
   month: MonthRecord;
   /** Closed months, most recent last (two years kept). */
