@@ -33,7 +33,10 @@ export class Controller {
   /** Engine and car counts being chosen (new train or refit). */
   private draftEngine = 'light';
   private draftCounts: Record<string, number> = {};
-  private industryKind: B.IndustryKind = 'grainfarm';
+  /** What the Commodities and Goods tools build: the last picked in each. */
+  private rawKind: B.IndustryKind = 'grainfarm';
+  private townKind: B.IndustryKind = 'mill';
+  private get industryKind(): B.IndustryKind { return this.tool === 'goods' ? this.townKind : this.rawKind; }
   /** The Station tool builds freight stops instead of stations. */
   private freightStop = false;
   private consistNote = '';
@@ -75,7 +78,8 @@ export class Controller {
         this.setTool(i >= 0 ? TRACK_TOOLS[(i + 1) % TRACK_TOOLS.length] : this.hud.lastTrack);
       }
       else if (k === 's') this.setTool('station');
-      else if (k === 'b') this.setTool('industry');
+      else if (k === 'c') this.setTool('commodities');
+      else if (k === 'g') this.setTool('goods');
       else if (k === 't') this.openTrains();
       else if (k === 'escape') this.cancel();
       else if (k === ' ') { e.preventDefault(); this.hud.togglePause(); }
@@ -251,7 +255,7 @@ export class Controller {
       return;
     }
 
-    if (this.tool === 'industry') {
+    if (this.tool === 'commodities' || this.tool === 'goods') {
       gv.track.showHighlight(null);
       const ty = B.industryById(this.industryKind);
       const where = game.industrySite(this.industryKind, p.x, p.z);
@@ -417,7 +421,8 @@ export class Controller {
         this.hoverDirty = true;
         break;
       }
-      case 'industry': {
+      case 'commodities':
+      case 'goods': {
         const p = gv.pickGround(x, y);
         if (p) { const ind = game.buildIndustry(this.industryKind, p.x, p.z); if (ind) { this.selection = { kind: 'industry', id: ind.id }; } }
         this.hoverDirty = true;
@@ -582,7 +587,7 @@ export class Controller {
       case 'demolish-station': game.removeStation(id); this.selection = null; break;
       case 'add-platform': game.addPlatformTrack(id); break;
       case 'close': this.selection = null; this.follow = null; break;
-      case 'pick-industry': this.industryKind = B.INDUSTRIES[id].id; break;
+      case 'pick-industry': if (B.INDUSTRIES[id].makes) this.rawKind = B.INDUSTRIES[id].id; else this.townKind = B.INDUSTRIES[id].id; break;
       case 'select-industry': this.selection = { kind: 'industry', id }; break;
       case 'demolish-industry': {
         const ind = game.industries.get(id);
@@ -890,7 +895,7 @@ export class Controller {
       return `<h3>Build</h3><ul class="list picks">${opts}</ul>
         <p class="muted small">Click on your track to build. Stations and stops can't sit on a junction.</p>`;
     }
-    if (this.tool === 'industry') {
+    if (this.tool === 'commodities' || this.tool === 'goods') {
       const year = this.game.year();
       const row = (it: B.IndustryType) => {
         const i = B.INDUSTRIES.indexOf(it), c = B.CARGO[(it.makes ?? it.takes)!];
@@ -900,12 +905,14 @@ export class Controller {
           : `takes ${it.rate} ${c.units} a month at first, more as it grows`;
         return `<li class="opt ${this.industryKind === it.id ? 'on' : ''} ${locked ? 'locked' : ''}" data-act="pick-industry" data-id="${i}"><div><b>${it.icon} ${it.name}${locked ? ` <em class="soon">from ${it.year}</em>` : ''}</b><small>${fmtMoney(it.cost)} &middot; ${fmtMoney(it.upkeep)}/mo &middot; ${what}</small><small>${it.blurb}</small></div></li>`;
       };
-      const out = B.INDUSTRIES.filter((it) => it.makes), inTown = B.INDUSTRIES.filter((it) => !it.makes);
-      return `<h3>Business</h3>
-        <p class="muted">Towns grow when they are fed, and faster when they are lit. Farms and fisheries feed them through a mill or packing plant; a coal mine feeds a gasworks (or, from ${B.industryById('power').year}, a power station); a logging camp feeds a furniture factory. Fish, coal and timber also sell straight to the stores in any town.</p>
-        <h4>Farms, mines and forests</h4><ul class="list picks">${out.map(row).join('')}</ul>
-        <h4>In town</h4><ul class="list picks">${inTown.map(row).join('')}</ul>
-        <p class="muted small">Without the railway, wagons carry ${Math.round(B.ROAD_SHARE * 100)}% or less of what a farm, mine or camp makes to a plant within ${B.ROAD_RANGE} mi, and local suppliers bring a plant a little. Put a freight stop by it and a station in town, and run a train with the right cars between them: it takes everything, and the plant thrives. Food and furniture a town can't use go by ${B.carFor('food').name.toLowerCase()} or ${B.carFor('furniture').name.toLowerCase()} to other towns down the line.</p>`;
+      if (this.tool === 'commodities') return `<h3>Commodities</h3>
+        <p class="muted">Raw materials from the country. Farms and fisheries feed a town's mill or packing plant; a coal mine feeds a gasworks${year >= B.industryById('power').year! ? ' or power station' : ''}; a logging camp feeds a furniture factory. Fish, coal and timber also sell straight to the stores in any town.</p>
+        <ul class="list picks">${B.INDUSTRIES.filter((it) => it.makes).map(row).join('')}</ul>
+        <p class="muted small">Without the railway, wagons carry ${Math.round(B.ROAD_SHARE * 100)}% or less of what it makes to a plant within ${B.ROAD_RANGE} mi. Put a freight stop beside it and run a train with the right cars to a town: it takes everything.</p>`;
+      return `<h3>Goods</h3>
+        <p class="muted">Plants in town turn raw materials into what towns need. Towns grow when they are fed, and faster when they are lit.</p>
+        <ul class="list picks">${B.INDUSTRIES.filter((it) => !it.makes).map(row).join('')}</ul>
+        <p class="muted small">Local suppliers bring a plant a little; a station nearby and trains from your farms, mines and camps bring far more, and a busy plant expands. Food and furniture a town can't use go by ${B.carFor('food').name.toLowerCase()} or ${B.carFor('furniture').name.toLowerCase()} to other towns down the line.</p>`;
     }
     if (this.tool === 'track') {
       const rows = B.BRIDGE_TYPES.map((bt, i) => `<li class="opt ${this.bridgeType === bt.id ? 'on' : ''}" data-act="pick-bridge" data-id="${i}">
@@ -1078,7 +1085,7 @@ export class Controller {
           const inds = [...g.industries.values()].filter((i) => i.town === t.id);
           return inds.length
             ? `<ul class="list plain">${inds.map((i) => `<li class="clickable" data-act="select-industry" data-id="${i.id}">${typeOf(i).icon} ${typeOf(i).name} <small>${status(i).label}</small></li>`).join('')}</ul>`
-            : '<p class="muted small">No plants yet. A well-fed, well-lit town grows: build a mill, packing plant or gasworks here with Business.</p>';
+            : '<p class="muted small">No plants yet. A well-fed, well-lit town grows: build a mill, packing plant or gasworks here with Goods (G).</p>';
         })()}
         <h4>Rail service</h4><ul class="list plain">${by || '<li class="muted">None yet. Build a station nearby to carry its passengers.</li>'}</ul>`;
     }

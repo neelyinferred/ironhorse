@@ -36,7 +36,7 @@ const STEPS: Step[] = [
   { phase: 'Your first line', title: 'Keep an eye on demand',
     text: 'Click a station to see how many are waiting and how fast new travellers arrive. A crowded platform wants more cars or a second train; an empty one, fewer. Click the balance (or <kbd>F</kbd>) for the finance report, and borrow from the bank there if you run short.' },
   { phase: 'Farms and food', title: 'Feed a town',
-    text: 'Towns grow when they\'re well fed. Press <kbd>B</kbd> (<b>Business</b>) and build a <b>grain farm</b> or <b>cattle ranch</b> on good land (the tooltip shows how good), or a <b>fishery</b> on a shore.',
+    text: 'Towns grow when they\'re well fed. Press <kbd>C</kbd> (<b>Commodities</b>) and build a <b>grain farm</b> or <b>cattle ranch</b> on good land (the tooltip shows how good), or a <b>fishery</b> on a shore.',
     done: (g) => [...g.industries.values()].some(isFarm) },
   { phase: 'Farms and food', title: 'Something to make the food',
     text: 'Build a <b>flour mill &amp; bakery</b> (for grain) or a <b>meat packing plant</b> (for cattle and fish) in a town. Wagons bring it a little from your farms by road, and local farmers a little more.',
