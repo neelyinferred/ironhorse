@@ -215,7 +215,7 @@ export class GameView {
           this.industries.set(e.industry.id, iv);
           this.view.scene.add(iv.group);
           // Clear the ground: trees off the fields, houses off a plant's lot.
-          const ind = e.industry, half = isFarm(ind) ? B2.FARM_SIZE + 0.3 : B2.PLANT_SIZE + 0.2;
+          const ind = e.industry, half = B2.sizeOf(ind.kind) + (isFarm(ind) ? 0.3 : 0.2);
           const pts: THREE.Vector3[] = [];
           for (let u = -half; u <= half; u += 0.4) for (let v = -half; v <= half; v += 0.4) pts.push(new THREE.Vector3(ind.x + u, 0, ind.z + v));
           this.forest.clearNear(pts, 0.35);

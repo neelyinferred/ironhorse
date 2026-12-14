@@ -4,7 +4,7 @@ import { serialize, restore } from '../src/game/save';
 import { generateWorld } from '../src/world/worldgen';
 import * as B from '../src/game/balance';
 import { isFarm } from '../src/game/industry';
-import { findFarmSetup, layFarmLine, buildFarmDemo } from '../src/dev/farmDemo';
+import { findFarmSetup, findFisherySetup, layFarmLine, buildFarmDemo } from '../src/dev/farmDemo';
 import { buildDemo } from '../src/dev/demo';
 import { seedRandom, VALLEY } from './helpers';
 
@@ -65,8 +65,9 @@ describe('farms and food', () => {
     seedRandom(4);
     const g = new Game(generateWorld(VALLEY), 'T', 'fortune');
     buildFarmDemo(g);
-    expect(g.industries.size).toBe(4);
-    expect(g.trains.size).toBe(2);
+    expect(g.industries.size).toBe(6);
+    expect(g.trains.size).toBe(3);
+    expect([...g.industries.values()].map((i) => i.kind).sort()).toEqual(['fishery', 'grainfarm', 'mill', 'packer', 'packer', 'ranch']);
     for (let d = 0; d < 200; d++) g.tick(1);
     const packer = [...g.industries.values()].find((i) => i.kind === 'packer')!;
     expect(packer.history.reduce((a, m) => a + m.rail, 0)).toBeGreaterThan(50);
@@ -175,6 +176,49 @@ describe('farms and food', () => {
     expect(waits.own.fed!).toBeLessThan(lean.own.fed!);
     expect(waits.own.fed!).toBeGreaterThan(B.FOOD_FLOOR - 0.15);
     expect(waits.big.fed!).toBeGreaterThan(0.5);
+  });
+
+  it('a fishery lands fish for the packing plant, or for the stores in a town without one', () => {
+    const run = (rail: boolean, packer: boolean) => {
+      seedRandom(6);
+      const g = new Game(generateWorld(VALLEY), 'T', 'fortune');
+      g.money += 1e6;
+      const s = findFisherySetup(g, new Set(), packer);
+      let train = false;
+      if (rail) {
+        const [a, b] = layFarmLine(g, s, true);
+        train = !!g.buyTrain([a, b], 'mogul', ['fish', 'fish', 'fish', 'pax']);
+      }
+      const plant = packer ? g.buildIndustry('packer', s.plant.x, s.plant.z) : null;
+      const fishery = g.buildIndustry('fishery', s.farm.x, s.farm.z)!;
+      expect(fishery).not.toBeNull();
+      if (packer) expect(plant).not.toBeNull();
+      if (rail) expect(train).toBe(true);
+      for (let d = 0; d < 6 * 30.5; d++) g.tick(1);
+      const sum = (k: 'rail' | 'road' | 'local') => fishery.history.reduce((a, m) => a + m[k], 0);
+      return { g, s, fishery, plant, rail: sum('rail'), road: sum('road'), local: sum('local') };
+    };
+    // It sits on the shore, its wharf facing the water.
+    const road = run(false, true);
+    const w = { x: Math.cos(road.fishery.rot), z: -Math.sin(road.fishery.rot) };
+    expect(road.g.world.hm.get(road.fishery.x + w.x * 2.5, road.fishery.z + w.z * 2.5)).toBeLessThan(0.35);
+    // By road, wagons take some to the packing plant, which keeps fish apart from its cattle
+    // (and tins it: a ton counts as half a head).
+    expect(road.road).toBeGreaterThan(0);
+    const fishIn = (p: typeof road.plant, k: 'rail' | 'road' | 'used') => p!.history.reduce((a, m) => a + (m.side?.fish?.[k] ?? 0), 0);
+    expect(fishIn(road.plant, 'road')).toBeCloseTo(road.road, 3);
+    expect(road.plant!.history.reduce((a, m) => a + m.road, 0)).toBe(0); // no cattle by wagon
+    expect(fishIn(road.plant, 'used')).toBeGreaterThan(0);
+    // By rail, far more goes to the plant.
+    const rail = run(true, true);
+    expect(rail.rail).toBeGreaterThan(road.road * 2);
+    expect(fishIn(rail.plant, 'rail')).toBeGreaterThan(0);
+    expect(rail.plant!.history.reduce((a, m) => a + m.rail, 0)).toBe(0);
+    // No packing plant: the train sells the fish to the town's stores, and the town eats them.
+    const stores = run(true, false);
+    expect(stores.rail).toBeGreaterThan(100);
+    expect(stores.s.town.fed!).toBeGreaterThan(0.2);
+    expect(stores.g.books.months.reduce((a, m) => a + (m.goods ?? 0), 0)).toBeGreaterThan(0);
   });
 });
 

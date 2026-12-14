@@ -2,6 +2,7 @@ import type { Game } from '../game/game';
 import type { Endpoint } from '../game/track';
 import * as B from '../game/balance';
 import type { Town } from '../world/worldgen';
+import { towardWater } from '../game/industry';
 
 const free = (x: number, z: number) => ({ kind: 'free', x, z }) as Endpoint;
 
@@ -54,6 +55,52 @@ export function findFarmSetup(g: Game, farmKind: B.IndustryKind = 'grainfarm', s
   throw new Error('no farm setup found');
 }
 
+/**
+ * A fishery on a shore near a town, with a line from just inland of it into town and a packing
+ * plant there: like findFarmSetup, for fish. Biggest towns first.
+ */
+export function findFisherySetup(g: Game, skip: Set<number> = new Set(), packer = true): FarmSetup {
+  const towns = [...g.world.towns].filter((t) => !skip.has(t.id)).sort((a, b) => b.pop - a.pop);
+  for (const town of towns) {
+    for (let d = 12; d <= 34; d += 2) for (let a = 0; a < 48; a++) {
+      const fx = town.x + Math.cos((a / 48) * Math.PI * 2) * d, fz = town.z + Math.sin((a / 48) * Math.PI * 2) * d;
+      const s = g.industrySite('fishery', fx, fz);
+      if (!s.ok || s.suit! < 0.5) continue;
+      const w = towardWater(g.world, fx, fz);
+      // The line ends inland of the fishery, beside it, and runs into town.
+      const a0 = { x: fx - w.x * 3 + w.z * 3.5, z: fz - w.z * 3 - w.x * 3.5 };
+      if (g.world.hm.get(a0.x, a0.z) < 0.5) continue;
+      const ux0 = town.x - a0.x, uz0 = town.z - a0.z, l0 = Math.hypot(ux0, uz0);
+      const ux = -ux0 / l0, uz = -uz0 / l0; // from town toward a0
+      const b0 = { x: town.x + ux * 3, z: town.z + uz * 3 };
+      const len = Math.hypot(a0.x - b0.x, a0.z - b0.z);
+      if (len < B.FREIGHT_STOP_GAP + 4) continue;
+      const steps = Math.ceil(len / 8);
+      const at = (t: number) => free(a0.x + (b0.x - a0.x) * t, a0.z + (b0.z - a0.z) * t);
+      let ok = true;
+      for (let i = 0; i < steps && ok; i++) ok = g.net.plan(at(i / steps), at((i + 1) / steps), 'truss').valid;
+      // The track mustn't cross the fishery itself.
+      for (let i = 0; i <= 20 && ok; i++) { const p = at(i / 20); if (Math.hypot(p.x - fx, p.z - fz) < B.sizeOf('fishery') + 1) ok = false; }
+      if (!ok) continue;
+      let plant: { x: number; z: number } | null = null;
+      if (packer) {
+        const stubs = [2, B.STUB_STRAIGHT + B.STUB_CONVERGE].map((k) => ({ x: b0.x - ux * k, z: b0.z - uz * k }));
+        for (let r = 3.8; r <= B.FREIGHT_REACH - 1 && !plant; r += 0.5) for (let k = 0; k < 16 && !plant; k++) {
+          const x = b0.x + Math.cos((k / 16) * Math.PI * 2) * r, z = b0.z + Math.sin((k / 16) * Math.PI * 2) * r;
+          const along = (x - b0.x) * ux + (z - b0.z) * uz, offLine = Math.abs((x - b0.x) * -uz + (z - b0.z) * ux);
+          if (along > -0.5 && along < len + 0.5 && offLine < B.PLANT_SIZE + 1.2) continue;
+          if (stubs.some((p) => Math.hypot(x - p.x, z - p.z) < B.PLANT_SIZE + B.TURNTABLE_R + 1.2)) continue;
+          if (g.industrySite('packer', x, z).ok) plant = { x, z };
+        }
+        if (!plant) continue;
+      }
+      if ([...g.stations.values()].some((st) => Math.hypot(st.x - b0.x, st.z - b0.z) < B.MIN_STATION_GAP || Math.hypot(st.x - a0.x, st.z - a0.z) < B.FREIGHT_STOP_GAP)) continue;
+      return { town, plant: plant ?? { x: NaN, z: NaN }, farm: { x: fx, z: fz }, line: { steps, at } };
+    }
+  }
+  throw new Error('no fishery setup found');
+}
+
 /** Lay the setup's line with a station at each end (a freight stop at the farm, if asked). Returns the two ids (farm end first). */
 export function layFarmLine(g: Game, s: FarmSetup, freight = false, beforeStations?: () => void): [number, number] {
   let start = s.line.at(0);
@@ -87,5 +134,14 @@ export function buildFarmDemo(g: Game) {
     });
     g.buyTrain([a, b], 'mogul', [car, car, car, 'pax']);
   }
+  // And a fishery, its fish to a packing plant (or the stores) in town.
+  try {
+    const s = findFisherySetup(g, used);
+    const [a, b] = layFarmLine(g, s, true, () => {
+      if (!g.industries.size || ![...g.industries.values()].some((i) => i.kind === 'packer' && i.town === s.town.id)) g.buildIndustry('packer', s.plant.x, s.plant.z);
+      g.buildIndustry('fishery', s.farm.x, s.farm.z);
+    });
+    g.buyTrain([a, b], 'mogul', ['fish', 'fish', 'fish', 'pax']);
+  } catch { /* no shore near enough */ }
   g.money = cash; // the demo is on the house
 }

@@ -1,5 +1,5 @@
 import * as B from './balance';
-import { LANDS, landAt, RESOURCES } from '../world/land';
+import { LAND, LANDS, landAt, RESOURCES } from '../world/land';
 import type { World, Town } from '../world/worldgen';
 import type { TEdge } from './track';
 
@@ -20,6 +20,8 @@ export interface MonthRecord {
   eaten?: number;
   shipped?: number;
   glut?: number;
+  /** Plants: their other inputs (fish at a packing plant), in their own units: received, and used. */
+  side?: Partial<Record<B.Cargo, { rail: number; road: number; used: number }>>;
 }
 
 export interface Industry {
@@ -36,6 +38,8 @@ export interface Industry {
   stock: number;
   /** Plants: food their town can't eat, waiting for a food car. */
   out?: number;
+  /** Plants: their other inputs in store (fish at a packing plant), in their own units. */
+  extra?: Partial<Record<B.Cargo, number>>;
   /** This month so far. */
   month: MonthRecord;
   /** Closed months, most recent last (two years kept). */
@@ -53,6 +57,10 @@ export interface Industry {
 export const typeOf = (ind: Industry) => B.industryById(ind.kind);
 export const isFarm = (ind: Industry) => !!typeOf(ind).makes;
 export const cargoOf = (ind: Industry): B.Cargo => (typeOf(ind).makes ?? typeOf(ind).takes)!;
+/** Does it deal in this cargo: make it (farms, fisheries) or take it in (plants)? */
+export const handles = (ind: Industry, cargo: B.Cargo) => { const t = typeOf(ind); return t.makes ? t.makes === cargo : t.takes === cargo || t.alsoTakes?.[cargo] !== undefined; };
+/** A plant: how much of its main input one unit of this cargo counts as. */
+export const inputPer = (ind: Industry, cargo: B.Cargo) => { const t = typeOf(ind); return t.takes === cargo ? 1 : t.alsoTakes?.[cargo] ?? 0; };
 export const emptyMonth = (): MonthRecord => ({ made: 0, rail: 0, road: 0, local: 0 });
 
 /** How a plant is doing, from how busy it has been. */
@@ -84,20 +92,21 @@ export interface Site {
  */
 export function site(world: World, kind: B.IndustryKind, x: number, z: number, others: Industry[], edges: Iterable<TEdge>, keepOut: { x: number; z: number; r: number; what: string }[] = []): Site {
   const t = B.industryById(kind), hm = world.hm;
-  const farm = !!t.makes;
-  const half = farm ? B.FARM_SIZE : B.PLANT_SIZE;
+  const farm = !!t.makes, fishery = kind === 'fishery';
+  const half = B.sizeOf(kind);
   if (!hm.inside(x, z, half + 1)) return { ok: false, why: 'Too near the edge of the map' };
-  // Dry, and not too steep, across the footprint.
+  // Dry, and not too steep, across the footprint (a fishery's buildings only: its wharf runs out over the water).
   let steep = 0, wet = false;
+  const reach = fishery ? 0.6 : half;
   for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
-    const px = x + dx * half, pz = z + dz * half;
+    const px = x + dx * reach, pz = z + dz * reach;
     if (hm.get(px, pz) < 0.35) wet = true;
     steep += hm.slope(px, pz);
   }
   if (wet) return { ok: false, why: 'Needs dry ground' };
   if (steep / 9 > (farm ? 0.45 : 0.4)) return { ok: false, why: 'Too steep here' };
   for (const o of others) {
-    const r = (isFarm(o) ? B.FARM_SIZE : B.PLANT_SIZE) + half + 0.8;
+    const r = B.sizeOf(o.kind) + half + 0.8;
     if (Math.hypot(o.x - x, o.z - z) < r) return { ok: false, why: `Too close to the ${typeOf(o).name.toLowerCase()}` };
   }
   for (const k of keepOut) if (Math.hypot(k.x - x, k.z - z) < k.r + half) return { ok: false, why: `Too close to ${k.what}` };
@@ -115,6 +124,15 @@ export function site(world: World, kind: B.IndustryKind, x: number, z: number, o
     return { ok: true, rate: t.rate, town };
   }
 
+  if (fishery) {
+    // On the shore: water close by for the wharf, and open water around for the boats.
+    const water = waterShare(world, x, z, B.FARM_RADIUS);
+    if (waterShare(world, x, z, 2.5) <= 0) return { ok: false, why: 'Build it on the shore, beside the water' };
+    if (water < B.FISH_MIN_WATER) return { ok: false, why: 'Too little water here: look for a bigger lake or the sea', suit: water };
+    const suit = Math.min(1.2, water / B.FISH_GOOD_WATER);
+    const bonus = depositBonus(world, 'fish', x, z, B.FISH_REACH);
+    return { ok: true, suit, bonus, rate: Math.round(t.rate * suit * (1 + bonus)) };
+  }
   for (const tw of world.towns) if (Math.hypot(tw.x - x, tw.z - z) < tw.radius + half + 0.5) return { ok: false, why: `Too close to ${tw.name}: farms go in open country` };
   const suit = suitability(world, kind, x, z);
   if (suit < B.FARM_MIN_SUIT) {
@@ -139,12 +157,33 @@ export function suitability(world: World, kind: B.IndustryKind, x: number, z: nu
 }
 
 /** A grain or livestock site nearby makes a farm of that kind do better. */
-export function depositBonus(world: World, cargo: B.Cargo, x: number, z: number): number {
+/** Share of water within r of a spot. */
+export function waterShare(world: World, x: number, z: number, r: number): number {
+  let w = 0, n = 0;
+  for (let dz = -r; dz <= r; dz += 0.5) for (let dx = -r; dx <= r; dx += 0.5) {
+    if (dx * dx + dz * dz > r * r) continue;
+    n++; if (world.hm.get(x + dx, z + dz) < 0.35 || landAt(world.land, x + dx, z + dz) === LAND.water) w++;
+  }
+  return n ? w / n : 0;
+}
+
+/** Which way the water lies from a spot (unit vector), for a fishery's wharf. */
+export function towardWater(world: World, x: number, z: number): { x: number; z: number } {
+  let sx = 0, sz = 0;
+  for (let dz = -4; dz <= 4; dz += 0.5) for (let dx = -4; dx <= 4; dx += 0.5) {
+    if (dx * dx + dz * dz > 16 || (dx === 0 && dz === 0)) continue;
+    if (world.hm.get(x + dx, z + dz) < 0.35) { const d = Math.hypot(dx, dz); sx += dx / d; sz += dz / d; }
+  }
+  const l = Math.hypot(sx, sz) || 1;
+  return { x: sx / l, z: sz / l };
+}
+
+export function depositBonus(world: World, cargo: B.Cargo, x: number, z: number, reach = B.DEPOSIT_REACH): number {
   let best = 0;
   for (const d of world.deposits) {
     if (d.kind !== cargo || RESOURCES[d.kind] === undefined) continue;
     const dist = Math.hypot(d.x - x, d.z - z);
-    if (dist < B.DEPOSIT_REACH) best = Math.max(best, B.DEPOSIT_BONUS * d.richness * (1 - dist / B.DEPOSIT_REACH));
+    if (dist < reach) best = Math.max(best, B.DEPOSIT_BONUS * d.richness * (1 - dist / reach));
   }
   return Math.round(best * 100) / 100;
 }

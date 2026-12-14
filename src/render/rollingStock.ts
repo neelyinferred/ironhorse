@@ -400,3 +400,35 @@ export function buildFoodCar(len: number, wheels: Spinner[]): { obj: THREE.Group
   carTrucks(g, w, len, wheels);
   return { obj: g, setLoad: () => {} };
 }
+
+const FISH_BLUE = 0x4f6f86, FISH_DARK = 0x34495a, BARREL = 0x8a6440, ICE = 0xe6f2f7;
+
+/**
+ * A fish car: a low slate-blue car with slatted sides, carrying barrels of fish packed in ice.
+ * The barrels fill it up as it loads, row by row.
+ */
+export function buildFishCar(len: number, wheels: Spinner[]): { obj: THREE.Group; setLoad: (f: number) => void } {
+  const g = new THREE.Group();
+  const w = 0.32, h = 0.13, y0 = 0.2, L = len - 0.04;
+  const blue = mat(FISH_BLUE, 0.1, 0.7), dark = mat(FISH_DARK, 0.1, 0.75);
+  box(g, w + 0.02, 0.04, L, mat(BLACK), 0, y0 - 0.02, 0); // underframe
+  box(g, w - 0.01, 0.02, L - 0.01, mat(0x3a3128, 0, 1), 0, y0 + 0.01, 0); // deck
+  for (const s of [-1, 1]) {
+    for (const dy of [0.04, 0.09]) box(g, 0.014, 0.035, L, blue, s * (w / 2), y0 + dy, 0);
+    for (let k = -4; k <= 4; k++) box(g, 0.02, h, 0.02, dark, s * (w / 2 + 0.006), y0 + h / 2, k * (L / 8.5));
+  }
+  for (const z of [L / 2, -L / 2]) box(g, w, h + 0.06, 0.016, blue, 0, y0 + (h + 0.06) / 2, z);
+  // Barrels, three across and five along, each with a cap of ice; shown as the car fills.
+  const barrels: THREE.Object3D[] = [];
+  const geo = new THREE.CylinderGeometry(0.045, 0.04, 0.12, 10), capGeo = new THREE.CylinderGeometry(0.044, 0.044, 0.02, 10);
+  for (let i = 0; i < 5; i++) for (let j = 0; j < 3; j++) {
+    const b = new THREE.Group();
+    const body = new THREE.Mesh(geo, mat(BARREL, 0, 0.9)); body.castShadow = true; b.add(body);
+    const cap = new THREE.Mesh(capGeo, mat(ICE, 0, 0.3)); cap.position.y = 0.07; b.add(cap);
+    b.position.set((j - 1) * 0.095, y0 + 0.08, -L / 2 + 0.1 + i * (L - 0.2) / 4);
+    b.visible = false;
+    g.add(b); barrels.push(b);
+  }
+  carTrucks(g, w, len, wheels);
+  return { obj: g, setLoad: (f) => { const n = Math.round(Math.max(0, Math.min(1, f)) * barrels.length); barrels.forEach((b, i) => (b.visible = i < n)); } };
+}

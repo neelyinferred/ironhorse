@@ -12,7 +12,7 @@ export const TOOLS: { id: Tool; label: string; key: string; icon: string; hint: 
   { id: 'crossover', label: 'Crossover', key: '2', icon: '&#10799;', hint: 'Click double track to add a crossover with a signal each way. It splits a long stretch into sections, so trains following each other can run closer together.' },
   { id: 'bulldoze', label: 'Bulldoze', key: '2', icon: '&#10006;', hint: 'Click a track section or crossover to remove it (half the cost refunded). Stations, farms and plants have a Demolish button in their panels.' },
   { id: 'station', label: 'Station', key: '3', icon: '&#128649;', hint: 'Click on your track near a town. The circle shows which towns the station will serve. Pick Freight stop in the panel for a cheap loading dock out by the farms.' },
-  { id: 'industry', label: 'Farms & Industry', key: '4', icon: '&#127806;', hint: 'Pick what to build in the panel, then click the map. Farms go on good open land; mills and packing plants go in a town. A station near each, and a train with the right cars between them, carries everything.' },
+  { id: 'industry', label: 'Farms & Industry', key: '4', icon: '&#127806;', hint: 'Pick what to build in the panel, then click the map. Farms go on good open land, fisheries on a shore; mills and packing plants go in a town. A station near each, and a train with the right cars between them, carries everything.' },
 ];
 /** The tools grouped under the Tracks button, in the order key 2 steps through them. */
 export const TRACK_TOOLS: Tool[] = ['track', 'double', 'crossover', 'bulldoze'];

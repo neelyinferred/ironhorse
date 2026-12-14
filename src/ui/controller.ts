@@ -31,7 +31,7 @@ export class Controller {
   private insertAfter: number | null = null;
   /** Engine and car counts being chosen (new train or refit). */
   private draftEngine = 'light';
-  private draftCounts: Record<string, number> = { pax: 3 };
+  private draftCounts: Record<string, number> = {};
   private industryKind: B.IndustryKind = 'grainfarm';
   /** The Station tool builds freight stops instead of stations. */
   private freightStop = false;
@@ -255,12 +255,12 @@ export class Controller {
       const where = game.industrySite(this.industryKind, p.x, p.z);
       const farm = !!ty.makes;
       gv.setCursor(p, where.ok ? 0x7cf07c : 0xff6b5b, 1);
-      gv.setRing(p.x, p.z, farm ? B.FARM_SIZE * 1.2 : B.PLANT_SIZE * 1.3);
+      gv.setRing(p.x, p.z, B.sizeOf(this.industryKind) * (farm ? 1.2 : 1.3));
       if (!where.ok) { hud.tooltip(`${ty.name}: ${escapeHtml(where.why ?? 'cannot build here')}`, x, y, true); return; }
       const cargo = B.CARGO[(ty.makes ?? ty.takes)!];
       const lines: string[] = [`Build ${ty.name.toLowerCase()}: <b>${fmtMoney(ty.cost)}</b>`];
       if (farm) {
-        lines.push(`About <b>${where.rate} ${cargo.units}</b> a month &middot; land ${Math.round(where.suit! * 100)}%${where.bonus ? ` &middot; +${Math.round(where.bonus * 100)}% from the ${cargo.name.toLowerCase()} site nearby` : ''}`);
+        lines.push(`About <b>${where.rate} ${cargo.units}</b> a month &middot; ${this.industryKind === 'fishery' ? 'water' : 'land'} ${Math.round(where.suit! * 100)}%${where.bonus ? ` &middot; +${Math.round(where.bonus * 100)}% from the ${cargo.name.toLowerCase()} site nearby` : ''}`);
         const fake = { kind: this.industryKind, x: p.x, z: p.z } as Industry;
         const buyer = game.roadBuyer(fake);
         lines.push(buyer ? `Wagons take ${Math.round(B.ROAD_SHARE * 100 - (B.ROAD_SHARE - B.ROAD_SHARE_FAR) * 100 * buyer.dist / B.ROAD_RANGE)}% to the ${typeOf(buyer.plant).name.toLowerCase()} in ${escapeHtml(g2town(game, buyer.plant))}, ${buyer.dist.toFixed(0)} mi` : `<span class="err">No ${cargo.name === 'Grain' ? 'mill' : 'packing plant'} within ${B.ROAD_RANGE} mi by road</span>`);
@@ -268,8 +268,8 @@ export class Controller {
         lines.push(st ? `Trains can collect at ${escapeHtml(st.name)}` : `<i>No station in reach: for trains, put a freight stop by the fields</i>`);
       } else {
         lines.push(`In <b>${escapeHtml(where.town!.name)}</b> &middot; takes up to ${where.rate} ${cargo.units} a month`);
-        const farms = [...game.industries.values()].filter((f) => isFarm(f) && cargoOf(f) === (ty.takes) && Math.hypot(f.x - p.x, f.z - p.z) <= B.ROAD_RANGE).length;
-        lines.push(farms ? `${farms} of your ${cargo.name === 'Grain' ? 'grain farms' : 'ranches'} within reach by road` : '<i>Local farmers supply a little; your own farms supply far more</i>');
+        const farms = [...game.industries.values()].filter((f) => isFarm(f) && (cargoOf(f) === ty.takes || ty.alsoTakes?.[cargoOf(f)] !== undefined) && Math.hypot(f.x - p.x, f.z - p.z) <= B.ROAD_RANGE).length;
+        lines.push(farms ? `${farms} of your ${cargo.name === 'Grain' ? 'grain farms' : 'ranches and fisheries'} within reach by road` : '<i>Local farmers supply a little; your own farms supply far more</i>');
       }
       hud.tooltip(lines.join('<br>'), x, y);
       return;
@@ -467,7 +467,7 @@ export class Controller {
     switch (act) {
       case 'new-train':
         this.routeDraft = []; this.routeFull = []; this.editingTrain = null;
-        this.draftEngine = 'light'; this.draftCounts = { pax: 3 }; this.consistNote = '';
+        this.draftEngine = 'light'; this.draftCounts = {}; this.consistNote = '';
         this.setTool('route');
         break;
       case 'pick-engine': {
@@ -479,7 +479,7 @@ export class Controller {
         const ct = B.CAR_TYPES[id];
         if (!ct) break;
         const total = this.draftTotal() + (act === 'car-plus' ? 1 : -1);
-        if (total < 1) break;
+        if (total < 0) break;
         const cur = B.engineById(this.draftEngine);
         if (total > cur.maxCars) {
           const need = B.engineFor(total);
@@ -653,7 +653,7 @@ export class Controller {
       <h4>Farms &amp; industry</h4>
       ${inds.length ? `<ul class="list plain">${inds.map((i) => {
         const c = B.CARGO[cargoOf(i)];
-        const note = isFarm(i) ? `${Math.floor(i.stock)} ${c.units} waiting` : `takes ${c.name.toLowerCase()}${(i.out ?? 0) >= 1 ? ` &middot; ${Math.floor(i.out ?? 0)} crates of food waiting` : ''}`;
+        const note = isFarm(i) ? `${Math.floor(i.stock)} ${c.units} waiting` : `takes ${[c.name, ...Object.keys(typeOf(i).alsoTakes ?? {}).map((k) => B.CARGO[k as B.Cargo].name)].join(' and ').toLowerCase()}${(i.out ?? 0) >= 1 ? ` &middot; ${Math.floor(i.out ?? 0)} crates of food waiting` : ''}`;
         return `<li class="clickable" data-act="select-industry" data-id="${i.id}">${typeOf(i).icon} ${typeOf(i).name} <small>${note}</small></li>`;
       }).join('')}</ul>` : `<p class="muted small">None yet. Build a farm (or a plant) within ${B.STOP_REACH} mi.</p>`}
       <h4>Trains stopping</h4><ul class="list plain">${trains || '<li class="muted">None. Add this stop to a train\'s route, with freight cars to match.</li>'}</ul>
@@ -696,6 +696,14 @@ export class Controller {
       return `<div class="split"><i class="rail" style="width:${(last.rail / tot) * 100}%"></i><i class="road" style="width:${(last.road / tot) * 100}%"></i><i class="local" style="width:${(last.local / tot) * 100}%"></i></div>
         <p class="small"><span class="key rail"></span>by train ${r(last.rail)} &middot; <span class="key road"></span>by wagon ${r(last.road)} &middot; <span class="key local"></span>local farmers ${r(last.local)}</p>`;
     })() : '<p class="muted small">Its first month is under way.</p>';
+    // Other inputs (fish at a packing plant), and what each input made.
+    const sides = Object.keys(ty.alsoTakes ?? {}) as B.Cargo[];
+    const products = last && ty.products ? (() => {
+      const sideEq = sides.reduce((a, sc) => a + (last.side?.[sc]?.used ?? 0) * (ty.alsoTakes![sc] ?? 0), 0);
+      const rows = [[ty.takes!, Math.max(0, last.made - sideEq)] as const, ...sides.map((sc) => [sc, (last.side?.[sc]?.used ?? 0) * (ty.alsoTakes![sc] ?? 0)] as const)]
+        .filter(([k]) => ty.products![k]).map(([k, eq]) => `${ty.products![k]} ${r(eq * (ty.food ?? 1))}`);
+      return rows.length > 1 ? `<br><small class="muted">${rows.join(' &middot; ')}</small>` : '';
+    })() : '';
     const foodSplit = last ? (() => {
       const e = last.eaten ?? 0, sh = last.shipped ?? 0, gl = last.glut ?? 0, tot = Math.max(1, e + sh + gl);
       return `<div class="split"><i class="eaten" style="width:${(e / tot) * 100}%"></i><i class="rail" style="width:${(sh / tot) * 100}%"></i><i class="local" style="width:${(gl / tot) * 100}%"></i></div>
@@ -703,15 +711,22 @@ export class Controller {
     })() : '<p class="muted small">Its first month is under way.</p>';
     return `<h3>${ty.icon} ${ty.name}</h3>
       <p class="tone-${st.tone}"><b>${st.label}</b>${town ? ` &middot; ${escapeHtml(town.name)}` : ''}</p>
-      <dl><dt>Capacity</dt><dd>${r(ind.rate)} ${c.units} a month${ind.rate > ty.rate + 0.5 ? ` <small class="good">grown from ${ty.rate}</small>` : ''}</dd>
+      <dl><dt>Capacity</dt><dd>${r(ind.rate)} ${c.units} a month${ind.rate > ty.rate + 0.5 ? ` <small class="good">grown from ${ty.rate}</small>` : ''}${sides.map((sc) => `<br><small class="muted">a ${B.CARGO[sc].unit} of ${B.CARGO[sc].name.toLowerCase()} counts as ${ty.alsoTakes![sc]} ${c.unit}</small>`).join('')}</dd>
       <dt>Busy</dt><dd>${busy}%<span class="gauge"><i style="width:${busy}%" class="${busy >= B.PLANT_BUSY * 100 ? 'full' : ''}"></i></span></dd>
-      <dt>Food made</dt><dd>${last ? r(last.made * (ty.food ?? 1)) : '&ndash;'} a month</dd>
-      <dt>In store</dt><dd>${r(ind.stock)} ${c.units}</dd>
+      <dt>Food made</dt><dd>${last ? `${r(last.made * (ty.food ?? 1))} crates a month` : '&ndash;'}${products}</dd>
+      <dt>In store</dt><dd>${r(ind.stock)} ${c.units}${sides.map((sc) => ` &middot; ${r(ind.extra?.[sc] ?? 0)} ${B.CARGO[sc].units} of ${B.CARGO[sc].name.toLowerCase()}`).join('')}</dd>
       <dt>Food waiting</dt><dd>${r(ind.out ?? 0)} crates <small class="muted">for a food car</small></dd>
       <dt>Station</dt><dd>${served}</dd>
       ${town ? `<dt>${escapeHtml(town.name)}</dt><dd>${this.fedLabel(town.fed)}</dd>` : ''}
       ${money}</dl>
       <h4>Where its ${c.name.toLowerCase()} came from</h4>${split}
+      ${sides.map((sc) => {
+        const sd = last?.side?.[sc], tot = Math.max(1, (sd?.rail ?? 0) + (sd?.road ?? 0));
+        return `<h4>Where its ${B.CARGO[sc].name.toLowerCase()} came from</h4>${sd && sd.rail + sd.road > 0
+          ? `<div class="split"><i class="rail" style="width:${(sd.rail / tot) * 100}%"></i><i class="road" style="width:${(sd.road / tot) * 100}%"></i></div>
+            <p class="small"><span class="key rail"></span>by train ${r(sd.rail)} &middot; <span class="key road"></span>by wagon ${r(sd.road)} ${B.CARGO[sc].units}</p>`
+          : `<p class="muted small">None last month. A fishery with a train (or wagons) brings ${B.CARGO[sc].name.toLowerCase()} here.</p>`}`;
+      }).join('')}
       <h4>Where its food went</h4>${foodSplit}
       <p class="muted small">Running above ${Math.round(B.PLANT_BUSY * 100)}% busy, it expands a little each month (up to ${B.PLANT_MAX_GROWTH}&times; its first size). Its food feeds ${town ? escapeHtml(town.name) : 'the town'} first, with up to ${Math.round((B.FOOD_KEEP - 1) * 100)}% more kept to spare: a well-fed town grows, a little faster with food to spare. What the town doesn't keep waits for a ${B.carFor('food').name.toLowerCase()} to carry it to another town on the line (full price, and it feeds that town too), or sells for ${Math.round(B.FOOD_GLUT * 100)}% once the store is full. A food car waiting here can also buy some of the town's own share (down to ${Math.round(B.FOOD_FLOOR * 100)}% of what it eats), so it fills; the town then grows more slowly.</p>
       <div class="row"><button class="btn danger" data-act="demolish-industry" data-id="${ind.id}">Demolish</button></div>`;
@@ -732,7 +747,7 @@ export class Controller {
     const cars = B.CAR_TYPES.map((ct, i) => {
       const n = this.draftCounts[ct.id] ?? 0;
       return `<li class="opt static"><div><b>${ct.name}</b><small>${ct.capacity} ${ct.unit} &middot; ${fmtMoney(ct.cost)} each</small></div>
-        <span class="stepper"><button class="mini" data-act="car-minus" data-id="${i}" ${total <= 1 || n === 0 ? 'disabled' : ''}>&minus;</button><b>${n}</b>
+        <span class="stepper"><button class="mini" data-act="car-minus" data-id="${i}" ${n === 0 ? 'disabled' : ''}>&minus;</button><b>${n}</b>
         <button class="mini" data-act="car-plus" data-id="${i}" ${total >= maxCars ? 'disabled' : ''}>+</button></span></li>`;
     }).join('');
     const eng = B.engineById(this.draftEngine);
@@ -742,6 +757,7 @@ export class Controller {
     return `<h4>Engine</h4><ul class="list picks">${engines}</ul>
       <h4>Cars</h4><ul class="list picks">${cars}</ul>
       ${this.consistNote ? `<p class="note">${this.consistNote}</p>` : ''}
+      ${total ? '' : '<p class="note">No cars yet: add passenger or freight cars with +.</p>'}
       <p class="muted">Carries ${[cap ? `${cap} passengers` : '', ...(Object.keys(B.CARGO) as B.Cargo[]).map((k) => { const car = B.carFor(k); const n = list.filter((c) => c === car.id).length; return n ? `${n * car.capacity} ${B.CARGO[k].units}` : ''; })].filter(Boolean).join(', ') || 'nothing'} &middot; upkeep ${fmtMoney(upkeep)}/mo.</p>
       <p class="muted small">Freight cars load at stations near your farms and unload at the next stop on the route with a plant that takes it.</p>`;
   }
@@ -818,7 +834,7 @@ export class Controller {
         : 'Click stations on the map to add stops. Click a stop name to insert new stops after it instead. The train loops back to stop 1.';
       const action = editing
         ? `<button class="btn primary" data-act="save-route" ${d.length < 2 || broken ? 'disabled' : ''}>Save route</button>`
-        : `<button class="btn primary" data-act="buy" ${d.length < 2 || broken ? 'disabled' : ''}>Buy train &middot; ${fmtMoney(g.consistCost(this.draftEngine, this.draftList()))}</button>`;
+        : `<button class="btn primary" data-act="buy" ${d.length < 2 || broken || !this.draftTotal() ? 'disabled' : ''} ${!this.draftTotal() ? 'title="Add at least one car"' : ''}>Buy train &middot; ${fmtMoney(g.consistCost(this.draftEngine, this.draftList()))}</button>`;
       return `<h3>${editing ? `Edit route: ${escapeHtml(editing.name)}` : 'New train'}</h3>
         <p class="muted">${hint}</p>
         <ol class="route-edit">${rows || '<li class="muted">No stops yet</li>'}</ol>
@@ -837,13 +853,15 @@ export class Controller {
     if (this.tool === 'industry') {
       const rows = B.INDUSTRIES.map((it, i) => {
         const c = B.CARGO[(it.makes ?? it.takes)!];
-        const what = it.makes ? `up to ${it.rate} ${c.units} a month on the best land` : `takes ${it.rate} ${c.units} a month at first, more as it grows`;
+        const what = it.makes ? `up to ${it.rate} ${c.units} a month ${it.id === 'fishery' ? 'by open water' : 'on the best land'}` : `takes ${it.rate} ${c.units} a month at first, more as it grows`;
         return `<li class="opt ${this.industryKind === it.id ? 'on' : ''}" data-act="pick-industry" data-id="${i}"><div><b>${it.icon} ${it.name}</b><small>${fmtMoney(it.cost)} &middot; ${fmtMoney(it.upkeep)}/mo &middot; ${what}</small><small>${it.blurb}</small></div></li>`;
       }).join('');
+      const items = rows.split('</li>').slice(0, -1).map((r) => r + '</li>');
+      const farmRows = items.filter((_, i) => B.INDUSTRIES[i].makes).join(''), townRows = items.filter((_, i) => !B.INDUSTRIES[i].makes).join('');
       return `<h3>Farms &amp; Industry</h3>
-        <p class="muted">Towns grow when they are well fed. Farms grow grain and raise cattle; a mill and bakery or a meat packing plant in town turns them into food.</p>
-        <h4>Farms</h4><ul class="list picks">${rows.split('</li>').slice(0, 2).join('</li>')}</li></ul>
-        <h4>In town</h4><ul class="list picks">${rows.split('</li>').slice(2, 4).join('</li>')}</li></ul>
+        <p class="muted">Towns grow when they are well fed. Farms grow grain and raise cattle, and fisheries land fish; a mill and bakery or a meat packing plant in town turns them into food. Fish can also go straight to the stores in any town.</p>
+        <h4>Farms and fisheries</h4><ul class="list picks">${farmRows}</ul>
+        <h4>In town</h4><ul class="list picks">${townRows}</ul>
         <p class="muted small">Without the railway, wagons carry ${Math.round(B.ROAD_SHARE * 100)}% or less of a farm's crop to a plant within ${B.ROAD_RANGE} mi, and local farmers bring a plant a little. Put a station near the farm and one in town, and run a train with ${B.carFor('grain').name.toLowerCase()}s or ${B.carFor('livestock').name.toLowerCase()}s between them: it takes everything, and the plant thrives. Food a town can't eat goes by ${B.carFor('food').name.toLowerCase()} to feed bigger towns down the line.</p>`;
     }
     if (this.tool === 'track') {
@@ -969,7 +987,7 @@ export class Controller {
         ${t.state === 'running' ? '<p class="muted">The train is on the move, so changes are made at its next station.</p>' : ''}
         ${this.consistHtml((t.pending ?? t).engine)}
         <p class="muted">Removed cars are sold back for half price. Engines can be upgraded but not downgraded.</p>
-        <div class="row"><button class="btn primary" data-act="apply-refit" data-id="${t.id}" ${cost > g.money ? 'disabled' : ''}>${label}</button>
+        <div class="row"><button class="btn primary" data-act="apply-refit" data-id="${t.id}" ${cost > g.money || !this.draftTotal() ? 'disabled' : ''} ${!this.draftTotal() ? 'title="Add at least one car"' : ''}>${label}</button>
         <button class="btn" data-act="cancel-refit" data-id="${t.id}">Cancel</button></div>`;
     }
 
@@ -995,7 +1013,7 @@ export class Controller {
           if (!inds.length) return '';
           return `<h4>Farms &amp; industry</h4><ul class="list plain">${inds.map((i) => {
             const c = B.CARGO[cargoOf(i)];
-            const note = isFarm(i) ? `${Math.floor(i.stock)} ${c.units} waiting` : `takes ${c.name.toLowerCase()}${(i.out ?? 0) >= 1 ? ` &middot; ${Math.floor(i.out ?? 0)} crates of food waiting` : ''}`;
+            const note = isFarm(i) ? `${Math.floor(i.stock)} ${c.units} waiting` : `takes ${[c.name, ...Object.keys(typeOf(i).alsoTakes ?? {}).map((k) => B.CARGO[k as B.Cargo].name)].join(' and ').toLowerCase()}${(i.out ?? 0) >= 1 ? ` &middot; ${Math.floor(i.out ?? 0)} crates of food waiting` : ''}`;
             return `<li class="clickable" data-act="select-industry" data-id="${i.id}">${typeOf(i).icon} ${typeOf(i).name} <small>${note}</small></li>`;
           }).join('')}</ul>`;
         })()}

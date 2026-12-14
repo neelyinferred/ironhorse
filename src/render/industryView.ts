@@ -201,6 +201,74 @@ function packer(hm: HeightField, ind: Industry, g: THREE.Group) {
   for (let i = 0; i < 5; i++) box(g, 0.1, 0.08, 0.2, i % 2 ? 0x2b2420 : 0x6b4228, -0.7 + i * 0.32, y, 0.4, i * 0.7);
 }
 
+/**
+ * A fishery, in its own frame with the water toward +X: a fish house and a smokehouse on the shore,
+ * net racks and barrels, a plank wharf on piles running out over the water, and two boats moored at it.
+ */
+function fishery(hm: HeightField, ind: Industry, g: THREE.Group, rand: () => number) {
+  const CLAP = 0x8c9ba3, CLAP_DARK = 0x5f6d75, SMOKE = 0x7a4a36, PLANK = 0x8a7458, PILE = 0x4f3f30, NET = 0x3d4a3a;
+  const at = (u: number, v: number) => groundAt(hm, ind, u, v);
+  const water = (u: number, v: number) => Math.max(at(u, v), 0);
+  // Each building stands on a packed-earth base, stepping down to the shore.
+  const base = (u: number, v: number, w: number, d: number) => {
+    let lo = Infinity, hi = -Infinity;
+    for (const [du, dv] of [[-w, -d], [w, -d], [-w, d], [w, d], [0, 0]]) { const h = at(u + du / 2, v + dv / 2); lo = Math.min(lo, h); hi = Math.max(hi, h); }
+    lo = Math.max(lo, 0); hi = Math.max(hi, 0.05);
+    box(g, w + 0.08, hi - lo + 0.1, d + 0.08, 0x8a8178, u, lo - 0.06, v);
+    return hi + 0.04;
+  };
+  // Fish house: long clapboard shed with a dark roof and a wide door toward the wharf.
+  const hy = base(-0.75, -0.35, 1.1, 0.7);
+  box(g, 1.0, 0.42, 0.6, CLAP, -0.75, hy, -0.35);
+  gable(g, 1.0, 0.6, 0.42, 0.24, CLAP_DARK, -0.75, hy, -0.35);
+  box(g, 0.02, 0.3, 0.3, 0x3b2f26, -0.24, hy, -0.35); // door
+  for (const dv of [-0.18, 0.12]) box(g, 0.2, 0.1, 0.01, 0x2d3236, -0.95 + dv, hy + 0.22, -0.045); // windows
+  // Smokehouse: small and tall, with a vent on the ridge.
+  const sy = base(-0.95, 0.6, 0.5, 0.45);
+  box(g, 0.42, 0.5, 0.38, SMOKE, -0.95, sy, 0.6);
+  gable(g, 0.38, 0.42, 0.5, 0.2, CLAP_DARK, -0.95, sy, 0.6);
+  g.children[g.children.length - 1].rotation.y = Math.PI / 2;
+  box(g, 0.12, 0.12, 0.12, CLAP_DARK, -0.95, sy + 0.66, 0.6);
+  // Net racks: posts with nets hung between them.
+  for (let i = 0; i < 3; i++) {
+    const u = -0.25 + i * 0.32, v = 1.05, gy = at(u, v);
+    box(g, 0.03, 0.34, 0.03, PILE, u, gy, v);
+    if (i < 2) box(g, 0.29, 0.22, 0.01, NET, u + 0.16, gy + 0.08, v);
+  }
+  // The wharf: a plank deck on piles from the shore out over the water.
+  // It reaches past the beach to water deep enough for the boats.
+  let wet = 4.5;
+  for (let u = 0.3; u <= 6; u += 0.1) if (at(u, -0.5) < -0.05 && at(u, 0.5) < -0.05 && at(u, 0) < -0.05) { wet = u; break; }
+  const root = -0.05, tip = Math.max(2.2, wet + 1.1), deck = Math.max(at(root, 0), 0) + 0.12;
+  box(g, tip - root, 0.04, 0.46, PLANK, (root + tip) / 2, deck, 0);
+  for (let u = root + 0.15; u <= tip; u += 0.38) for (const v of [-0.2, 0.2]) {
+    const bottom = Math.min(at(u, v), 0) - 0.3;
+    box(g, 0.05, deck - bottom, 0.05, PILE, u, bottom, v);
+  }
+  box(g, 0.05, 0.12, 0.46, PILE, tip, deck, 0); // end beam
+  // Barrels and crates at the shore end.
+  for (let i = 0; i < 5; i++) {
+    const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.14, 10), mat(i % 2 ? 0x7a5a3c : 0x6a4c32));
+    bar.position.set(0.1 + (i % 3) * 0.14, deck + 0.11 + (i >= 3 ? 0.14 : 0), (i % 3) * 0.1 - 0.12 + (i >= 3 ? 0.05 : 0)); bar.castShadow = true;
+    g.add(bar);
+  }
+  // Two fishing boats moored either side of the wharf.
+  for (const [u, v, hull] of [[tip - 0.75, -0.48, 0xe8e2d4], [tip - 0.35, 0.5, 0x9b3a2a]] as const) {
+    const b = new THREE.Group();
+    const wy = water(u, v);
+    box(b, 0.85, 0.12, 0.26, hull, 0, 0, 0);
+    box(b, 0.85, 0.025, 0.27, 0x3b2f26, 0, 0.11, 0); // gunwale
+    const bow = new THREE.Mesh(new THREE.ConeGeometry(0.13, 0.25, 4).rotateZ(-Math.PI / 2).rotateX(Math.PI / 4), mat(hull));
+    bow.scale.set(1, 0.9, 1); bow.position.set(0.53, 0.06, 0); b.add(bow);
+    box(b, 0.22, 0.14, 0.16, 0xf1ece0, -0.18, 0.12, 0); // wheelhouse
+    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.015, 0.7, 6), mat(PILE));
+    mast.position.set(0.12, 0.47, 0); b.add(mast);
+    b.position.set(u, wy - 0.02, v);
+    b.rotation.y = (rand() - 0.5) * 0.15;
+    g.add(b);
+  }
+}
+
 /** One farm or plant: its model and its badge. */
 export class IndustryView {
   group = new THREE.Group();
@@ -214,6 +282,7 @@ export class IndustryView {
     const body = new THREE.Group();
     if (ind.kind === 'grainfarm') grainFarm(hm, ind, body, rand);
     else if (ind.kind === 'ranch') ranch(hm, ind, body, rand);
+    else if (ind.kind === 'fishery') fishery(hm, ind, body, rand);
     else if (ind.kind === 'mill') mill(hm, ind, body);
     else packer(hm, ind, body);
     // Buildings were placed in the industry's own frame at world heights: rotate around its centre.
@@ -222,7 +291,7 @@ export class IndustryView {
 
     this.badge = document.createElement('div');
     const label = new CSS2DObject(this.badge);
-    const top = hm.get(ind.x, ind.z) + (ind.kind === 'grainfarm' || ind.kind === 'ranch' ? 1.6 : 2.2);
+    const top = hm.get(ind.x, ind.z) + (ind.kind === 'grainfarm' || ind.kind === 'ranch' || ind.kind === 'fishery' ? 1.6 : 2.2);
     label.position.set(0, top, 0);
     g.add(label);
     this.refresh();

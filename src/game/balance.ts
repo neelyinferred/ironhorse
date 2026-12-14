@@ -102,6 +102,7 @@ export const CAR_TYPES: CarType[] = [
   { id: 'pax', name: 'Passenger car', cost: 6_000, capacity: 40, unit: 'passengers', upkeep: 150 },
   { id: 'cattle', name: 'Cattle car', cost: 5_500, capacity: 20, unit: 'head of cattle', upkeep: 110, cargo: 'livestock' },
   { id: 'grain', name: 'Grain car', cost: 5_000, capacity: 30, unit: 'tons of grain', upkeep: 100, cargo: 'grain' },
+  { id: 'fish', name: 'Fish car', cost: 5_500, capacity: 30, unit: 'tons of fish', upkeep: 110, cargo: 'fish' },
   { id: 'food', name: 'Food car', cost: 6_500, capacity: 40, unit: 'crates of food', upkeep: 120, cargo: 'food' },
 ];
 /** The car that carries a cargo. */
@@ -174,18 +175,19 @@ export const BRIDGE_TYPES: BridgeType[] = [
 export const bridgeById = (id: string) => BRIDGE_TYPES.find((b) => b.id === id) ?? BRIDGE_TYPES[0];
 
 // ---- Farms and food industries
-export type Cargo = 'grain' | 'livestock' | 'food';
-/** What farms grow (and plants take in). */
-export const RAW: Cargo[] = ['grain', 'livestock'];
+export type Cargo = 'grain' | 'livestock' | 'fish' | 'food';
+/** What farms and fisheries produce (and plants take in). */
+export const RAW: Cargo[] = ['grain', 'livestock', 'fish'];
 export const CARGO: Record<Cargo, { name: string; unit: string; units: string; icon: string; price: number; freight: number }> = {
   // price: what a processor pays for one unit; freight: the railway's rate per unit per mile
   grain: { name: 'Grain', unit: 'ton', units: 'tons', icon: '🌾', price: 45, freight: 1.0 },
   livestock: { name: 'Cattle', unit: 'head', units: 'head', icon: '🐄', price: 80, freight: 1.6 },
+  fish: { name: 'Fish', unit: 'ton', units: 'tons', icon: '🐟', price: 50, freight: 1.5 },
   // Bread, flour and meat from the plants, for towns that don't make enough of their own.
   food: { name: 'Food', unit: 'crate', units: 'crates', icon: '🧺', price: 100, freight: 1.4 },
 };
 
-export type IndustryKind = 'grainfarm' | 'ranch' | 'mill' | 'packer';
+export type IndustryKind = 'grainfarm' | 'ranch' | 'fishery' | 'mill' | 'packer';
 export interface IndustryType {
   id: IndustryKind;
   name: string;
@@ -196,6 +198,12 @@ export interface IndustryType {
   makes?: Cargo;
   /** Processors: what they take, how much a month they can handle when built, and food per unit. */
   takes?: Cargo;
+  /** Processors: other cargo they take too, and how much of their main input each unit counts as. */
+  alsoTakes?: Partial<Record<Cargo, number>>;
+  /** Processors: what they make from each input (for their panel). */
+  products?: Partial<Record<Cargo, string>>;
+  /** Half-width of its footprint (default: farm or plant size). */
+  size?: number;
   rate: number;
   food?: number;
   /** Farms: how well each kind of land suits them (land key -> 0..1.2). */
@@ -207,10 +215,12 @@ export const INDUSTRIES: IndustryType[] = [
     land: { plains: 1, bottomland: 1.15, pasture: 0.45, scrub: 0.2 }, blurb: 'Fields of wheat and corn. Best on open plains and river bottomland.' },
   { id: 'ranch', name: 'Cattle ranch', icon: '🐄', cost: 45_000, upkeep: 800, makes: 'livestock', rate: 95,
     land: { pasture: 1, plains: 0.55, bottomland: 0.6, scrub: 0.45, marsh: 0.2 }, blurb: 'Fenced grazing and a barn. Best on green pasture.' },
-  { id: 'mill', name: 'Flour mill & bakery', icon: '🍞', cost: 70_000, upkeep: 1_200, takes: 'grain', rate: 150, food: 1,
+  { id: 'fishery', name: 'Fishery', icon: '🐟', cost: 35_000, upkeep: 650, makes: 'fish', rate: 120, size: 1.6,
+    blurb: 'Boats, a wharf and a smokehouse on the shore. Best by open water, near fishing grounds. Fish go to a packing plant, or straight to the stores in town.' },
+  { id: 'mill', name: 'Flour mill & bakery', icon: '🍞', cost: 70_000, upkeep: 1_200, takes: 'grain', rate: 150, food: 1, products: { grain: 'Bread and flour' },
     blurb: 'Grinds grain and bakes bread for the town. Built in a town.' },
-  { id: 'packer', name: 'Meat packing plant', icon: '🥩', cost: 80_000, upkeep: 1_400, takes: 'livestock', rate: 85, food: 2,
-    blurb: 'Turns cattle into meat for the town. Built in a town.' },
+  { id: 'packer', name: 'Meat packing plant', icon: '🥩', cost: 80_000, upkeep: 1_400, takes: 'livestock', alsoTakes: { fish: 0.5 }, rate: 85, food: 2, products: { livestock: 'Meat', fish: 'Tinned fish' },
+    blurb: 'Turns cattle (and fish) into meat and tinned fish for the town. Built in a town.' },
 ];
 export const industryById = (id: string) => INDUSTRIES.find((i) => i.id === id) ?? INDUSTRIES[0];
 
@@ -219,6 +229,15 @@ export const FARM_RADIUS = 5;
 export const FARM_SIZE = 3.2; // half-width of a farm's fields
 export const PLANT_SIZE = 1.2; // half-width of a mill or packing plant
 export const FARM_MIN_SUIT = 0.25; // poorer land than this will not do
+/** Half-width of an industry's footprint. */
+export const sizeOf = (kind: IndustryKind) => { const t = industryById(kind); return t.size ?? (t.makes ? FARM_SIZE : PLANT_SIZE); };
+/** A fishery needs at least this share of water around it, and does best with about FISH_GOOD_WATER. */
+export const FISH_MIN_WATER = 0.12;
+export const FISH_GOOD_WATER = 0.45;
+/** Fishing grounds help a fishery this far off (they lie out in open water). */
+export const FISH_REACH = 14;
+/** Fish sold straight to a town's stores: a unit of food per ton, at this price. */
+export const FISH_STORE_PRICE = 70;
 /** A raw-material site of the right kind nearby: up to this much more (times its richness). */
 export const DEPOSIT_BONUS = 0.5;
 export const DEPOSIT_REACH = 9;

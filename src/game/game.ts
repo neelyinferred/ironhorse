@@ -9,7 +9,7 @@ import * as B from './balance';
 import { runAroundDays, runAroundGate, planOf } from './runaround';
 import { newBooks, newMonth, routeKey, addUp, type Books, type BuildKey } from './finance';
 import { clamp, fmtMoney } from '../core/util';
-import { site, typeOf, isFarm, cargoOf, emptyMonth, roadShare, type Industry, type Site } from './industry';
+import { site, typeOf, isFarm, cargoOf, handles, inputPer, towardWater, emptyMonth, roadShare, type Industry, type Site } from './industry';
 
 export interface Station {
   id: number;
@@ -427,7 +427,8 @@ export class Game {
     const where = this.industrySite(kind, x, z);
     if (!where.ok) { this.message(where.why ?? 'Cannot build here', 'bad'); return null; }
     if (ty.cost > this.money) { this.message(`Not enough money (${fmtMoney(ty.cost)} needed)`, 'bad'); return null; }
-    const rot = (Math.round(x * 7.3 + z * 3.1) % 4) * (Math.PI / 2) + ((x * 13.7 + z * 5.3) % 1 - 0.5) * 0.4;
+    let rot = (Math.round(x * 7.3 + z * 3.1) % 4) * (Math.PI / 2) + ((x * 13.7 + z * 5.3) % 1 - 0.5) * 0.4;
+    if (kind === 'fishery') { const w = towardWater(this.world, x, z); rot = Math.atan2(-w.z, w.x); } // wharf (local +X) out over the water
     const ind: Industry = {
       id: this.nextId++, kind, x, z, rot, town: where.town?.id, rate: where.rate!, stock: 0,
       month: emptyMonth(), history: [], use: 0, income: 0, costs: 0,
@@ -452,7 +453,7 @@ export class Game {
   industriesAt(st: Station, cargo?: B.Cargo, farms?: boolean): Industry[] {
     const out: Industry[] = [];
     for (const i of this.industries.values()) {
-      if (cargo && cargoOf(i) !== cargo) continue;
+      if (cargo && !handles(i, cargo)) continue;
       if (farms !== undefined && isFarm(i) !== farms) continue;
       if (this.serves(st, i)) out.push(i);
     }
@@ -471,7 +472,7 @@ export class Game {
   serves(st: { x: number; z: number; freight?: boolean }, ind: { kind: B.IndustryKind; x: number; z: number }): boolean {
     const d = Math.hypot(ind.x - st.x, ind.z - st.z);
     if (!st.freight) return d <= B.FREIGHT_REACH;
-    const half = B.industryById(ind.kind).makes ? B.FARM_SIZE : B.PLANT_SIZE;
+    const half = B.sizeOf(ind.kind);
     return d <= half + B.STOP_REACH;
   }
 
@@ -487,7 +488,7 @@ export class Game {
     const cargo = cargoOf(farm);
     let best: { plant: Industry; dist: number } | null = null;
     for (const p of this.industries.values()) {
-      if (isFarm(p) || cargoOf(p) !== cargo) continue;
+      if (isFarm(p) || !handles(p, cargo)) continue;
       const dist = Math.hypot(p.x - farm.x, p.z - farm.z);
       if (dist <= B.ROAD_RANGE && (!best || dist < best.dist)) best = { plant: p, dist };
     }
@@ -495,7 +496,21 @@ export class Game {
   }
 
   /** Room left in a plant's store. */
-  private plantRoom(p: Industry) { return Math.max(0, p.rate * B.PLANT_STORE_MONTHS - p.stock); }
+  private plantRoom(p: Industry) { return Math.max(0, p.rate * B.PLANT_STORE_MONTHS - this.plantStore(p)); }
+  /** All a plant has in store, counted in its main input (other inputs at what they count as). */
+  plantStore(p: Industry): number {
+    let v = p.stock;
+    for (const [c, n] of Object.entries(p.extra ?? {}) as [B.Cargo, number][]) v += n * inputPer(p, c);
+    return v;
+  }
+  /** A delivery into a plant, by rail or by road (n in the cargo's own units). */
+  private receive(p: Industry, cargo: B.Cargo, n: number, via: 'rail' | 'road') {
+    p.costs += n * B.CARGO[cargo].price;
+    if (cargo === typeOf(p).takes) { p.stock += n; p.month[via] += n; return; }
+    (p.extra ??= {})[cargo] = (p.extra[cargo] ?? 0) + n;
+    const side = ((p.month.side ??= {})[cargo] ??= { rail: 0, road: 0, used: 0 });
+    side[via] += n;
+  }
 
   /** Goods earned: food sold, produce sold off locally, freight dumped at the wrong stop. */
   private earnGoods(amount: number) {
@@ -516,9 +531,10 @@ export class Game {
         // Wagons take a share to the nearest plant by road.
         const buyer = this.roadBuyer(ind);
         if (buyer) {
-          const took = Math.min(made * roadShare(buyer.dist), this.plantRoom(buyer.plant));
+          const per = inputPer(buyer.plant, cargoOf(ind));
+          const took = Math.min(made * roadShare(buyer.dist), this.plantRoom(buyer.plant) / per);
           if (took > 0) {
-            buyer.plant.stock += took; buyer.plant.month.road += took; buyer.plant.costs += took * price;
+            this.receive(buyer.plant, cargoOf(ind), took, 'road');
             ind.month.road += took; ind.income += took * price;
             made -= took;
           }
@@ -541,9 +557,17 @@ export class Game {
           ind.costs += cost; this.money -= cost; this.month.upkeep += cost; this.unposted -= cost;
           page.upkeep.supplies = (page.upkeep.supplies ?? 0) + cost;
         }
-        const n = Math.min(ind.stock, (ind.rate / 30) * dt);
+        const store = this.plantStore(ind);
+        const n = Math.min(store, (ind.rate / 30) * dt);
         if (n > 0) {
-          ind.stock -= n; ind.month.made += n;
+          // Each input in proportion to what's in store (other inputs at what they count as).
+          const share = n / store;
+          ind.stock -= ind.stock * share; ind.month.made += n;
+          for (const c of Object.keys(ind.extra ?? {}) as B.Cargo[]) {
+            const use = ind.extra![c]! * share;
+            ind.extra![c]! -= use;
+            ((ind.month.side ??= {})[c] ??= { rail: 0, road: 0, used: 0 }).used += use;
+          }
           // Its own town eats what it needs, day by day; the rest waits for a food car.
           let food = n * (ty.food ?? 1);
           const town = ind.town !== undefined ? this.world.towns[ind.town - 1] : undefined;
@@ -579,6 +603,21 @@ export class Game {
     return (t.freight ?? []).reduce((a, l) => a + (l.cargo === cargo ? l.n : 0), 0);
   }
 
+  /**
+   * Sell food (or fish) to the stores of the towns a station serves, the hungriest first, up to what
+   * each keeps this month: it's eaten there. Returns what they couldn't take.
+   */
+  private sellToStores(at: Station, n: number, price: number): number {
+    let sale = 0;
+    const towns = at.towns.map((id) => this.world.towns[id - 1]).filter(Boolean);
+    for (const town of towns.sort((a, b) => (this.foodKeep(b) - (b.eaten ?? 0)) - (this.foodKeep(a) - (a.eaten ?? 0)))) {
+      const eat = Math.min(n, Math.max(0, this.foodKeep(town) - (town.eaten ?? 0)));
+      town.eaten = (town.eaten ?? 0) + eat; n -= eat; sale += eat * price;
+    }
+    this.earnGoods(sale);
+    return n;
+  }
+
   /** Food a town eats in a month. */
   foodNeed(t: Town): number { return t.pop * B.FOOD_PER_POP; }
   /** How far through the month we are (0–1). */
@@ -607,7 +646,9 @@ export class Game {
       if (sid === here) break;
       const st = this.stations.get(sid);
       if (!st) continue;
-      if (cargo === 'food' ? st.towns.some((id) => !madeIn.has(id)) : this.industriesAt(st, cargo, false).length) return sid;
+      const plant = this.industriesAt(st, cargo, false).length > 0;
+      // Fish also sell straight to the stores in any town.
+      if (cargo === 'food' ? st.towns.some((id) => !madeIn.has(id)) : plant || (cargo === 'fish' && st.towns.length > 0)) return sid;
     }
     return null;
   }
@@ -687,26 +728,23 @@ export class Game {
       let left = l.n;
       if (l.cargo === 'food') {
         // Sold in the towns here, the hungriest first, and eaten; what they can't eat goes cheap.
-        let sale = 0;
-        const towns = at.towns.map((id) => this.world.towns[id - 1]).filter(Boolean);
-        for (const town of towns.sort((a, b) => (this.foodKeep(b) - (b.eaten ?? 0)) - (this.foodKeep(a) - (a.eaten ?? 0)))) {
-          const eat = Math.min(left, Math.max(0, this.foodKeep(town) - (town.eaten ?? 0)));
-          town.eaten = (town.eaten ?? 0) + eat; left -= eat; sale += eat * B.FOOD_PRICE;
-        }
-        sale += left * B.FOOD_PRICE * B.FOOD_GLUT;
-        this.earnGoods(sale);
+        left = this.sellToStores(at, left, B.FOOD_PRICE);
+        this.earnGoods(left * B.FOOD_PRICE * B.FOOD_GLUT);
         const fare = l.n * l.ride * c.freight * rate;
         total += fare;
         paid.push({ from: l.from, fare });
         return false;
       }
-      // Into the plants here, the most room first; anything left over is sold off locally.
+      // Into the plants here, the most room first; anything left over is sold off locally
+      // (fish to the stores in town, where they're eaten).
       for (const p of this.industriesAt(at, l.cargo, false).sort((a, b) => this.plantRoom(b) - this.plantRoom(a))) {
-        const took = Math.min(left, this.plantRoom(p));
+        const per = inputPer(p, l.cargo);
+        const took = Math.min(left, this.plantRoom(p) / per);
         if (took <= 0) continue;
-        p.stock += took; p.month.rail += took; p.costs += took * c.price;
+        this.receive(p, l.cargo, took, 'rail');
         left -= took;
       }
+      if (left > 0 && l.cargo === 'fish') left = this.sellToStores(at, left, B.FISH_STORE_PRICE);
       if (left > 0) this.earnGoods(left * c.price * B.LOCAL_SALE);
       const fare = l.n * l.ride * c.freight * rate;
       total += fare;
