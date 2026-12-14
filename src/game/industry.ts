@@ -104,7 +104,8 @@ export function site(world: World, kind: B.IndustryKind, x: number, z: number, o
     steep += hm.slope(px, pz);
   }
   if (wet) return { ok: false, why: 'Needs dry ground' };
-  if (steep / 9 > (farm ? 0.45 : 0.4)) return { ok: false, why: 'Too steep here' };
+  const rough = kind === 'coalmine' || kind === 'logging'; // hill country
+  if (steep / 9 > (rough ? 0.6 : farm ? 0.45 : 0.4)) return { ok: false, why: 'Too steep here' };
   for (const o of others) {
     const r = B.sizeOf(o.kind) + half + 0.8;
     if (Math.hypot(o.x - x, o.z - z) < r) return { ok: false, why: `Too close to the ${typeOf(o).name.toLowerCase()}` };
@@ -133,7 +134,7 @@ export function site(world: World, kind: B.IndustryKind, x: number, z: number, o
     const bonus = depositBonus(world, 'fish', x, z, B.FISH_REACH);
     return { ok: true, suit, bonus, rate: Math.round(t.rate * suit * (1 + bonus)) };
   }
-  for (const tw of world.towns) if (Math.hypot(tw.x - x, tw.z - z) < tw.radius + half + 0.5) return { ok: false, why: `Too close to ${tw.name}: farms go in open country` };
+  for (const tw of world.towns) if (Math.hypot(tw.x - x, tw.z - z) < tw.radius + half + 0.5) return { ok: false, why: `Too close to ${tw.name}: ${kind === 'coalmine' ? 'mines' : kind === 'logging' ? 'logging camps' : 'farms'} go in open country` };
   const suit = suitability(world, kind, x, z);
   if (suit < B.FARM_MIN_SUIT) {
     const best = Object.entries(t.land!).sort((a, b) => b[1] - a[1])[0][0];
@@ -156,7 +157,6 @@ export function suitability(world: World, kind: B.IndustryKind, x: number, z: nu
   return n ? sum / n : 0;
 }
 
-/** A grain or livestock site nearby makes a farm of that kind do better. */
 /** Share of water within r of a spot. */
 export function waterShare(world: World, x: number, z: number, r: number): number {
   let w = 0, n = 0;
@@ -178,6 +178,7 @@ export function towardWater(world: World, x: number, z: number): { x: number; z:
   return { x: sx / l, z: sz / l };
 }
 
+/** A known site of the right raw material nearby makes a farm, mine or camp do better. */
 export function depositBonus(world: World, cargo: B.Cargo, x: number, z: number, reach = B.DEPOSIT_REACH): number {
   let best = 0;
   for (const d of world.deposits) {

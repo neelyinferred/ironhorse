@@ -12,7 +12,7 @@ export const TOOLS: { id: Tool; label: string; key: string; icon: string; hint: 
   { id: 'crossover', label: 'Crossover', key: 'R', icon: '&#10799;', hint: 'Click double track to add a crossover with a signal each way. It splits a long stretch into sections, so trains following each other can run closer together.' },
   { id: 'bulldoze', label: 'Bulldoze', key: 'R', icon: '&#10006;', hint: 'Click a track section or crossover to remove it (half the cost refunded). Stations, farms and plants have a Demolish button in their panels.' },
   { id: 'station', label: 'Station', key: 'S', icon: '&#128649;', hint: 'Click on your track near a town. The circle shows which towns the station will serve. Pick Freight stop in the panel for a cheap loading dock out by the farms.' },
-  { id: 'industry', label: 'Business', key: 'B', icon: '&#127806;', hint: 'Pick what to build in the panel, then click the map. Farms go on good open land, fisheries on a shore; mills and packing plants go in a town. A station near each, and a train with the right cars between them, carries everything.' },
+  { id: 'industry', label: 'Business', key: 'B', icon: '&#127806;', hint: 'Pick what to build in the panel, then click the map. Farms go on good open land, fisheries on a shore, mines in coal country and logging camps in forest; plants go in a town. A station near each, and a train with the right cars between them, carries everything.' },
 ];
 /** The tools grouped under the Tracks button, in the order key 2 steps through them. */
 export const TRACK_TOOLS: Tool[] = ['track', 'double', 'crossover', 'bulldoze'];
@@ -22,6 +22,9 @@ export class Hud {
   root = el('div', 'hud');
   private money = el('div', 'stat money');
   private date = el('div', 'stat date');
+  private dateText = el('span', 'date-text');
+  /** How far through the month we are. */
+  private monthFill = el('i', '');
   /** Shown under the balance while it is below zero: the way to the bank. */
   private overdrawn = el('button', 'money-note');
   private speedBtns: HTMLButtonElement[] = [];
@@ -65,6 +68,9 @@ export class Hud {
     this.overdrawn.hidden = true;
     this.overdrawn.onclick = () => this.onFinance();
     moneyBox.append(this.money, this.overdrawn);
+    const track = el('span', 'month-bar');
+    track.appendChild(this.monthFill);
+    this.date.append(this.dateText, track);
     bar.append(title, moneyBox, this.date, speed, saveBtn, menuBtn);
 
     const toolbar = el('div', 'toolbar');
@@ -179,7 +185,11 @@ export class Hud {
       if (this.overdrawn.innerHTML !== text) this.overdrawn.innerHTML = text;
     }
     this.money.title = `Last month: income ${fmtMoney(g.lastMonth.income)}, upkeep ${fmtMoney(g.lastMonth.upkeep)}, construction ${fmtMoney(g.lastMonth.build)}. Click for the finance report (F)`;
-    this.date.textContent = g.dateLabel();
+    const label = g.dateLabel();
+    if (this.dateText.textContent !== label) this.dateText.textContent = label;
+    const d = g.date(), days = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+    this.monthFill.style.width = `${(g.monthFrac() * 100).toFixed(1)}%`;
+    this.date.title = `Day ${d.getUTCDate()} of ${days}`;
   }
 }
 

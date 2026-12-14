@@ -17,18 +17,19 @@ export interface FarmSetup {
  * A plant in a town and a farm out in the country that a straight line can join: the farm's
  * station within reach of the farm, the town's within reach of the plant. Biggest towns first.
  */
-export function findFarmSetup(g: Game, farmKind: B.IndustryKind = 'grainfarm', skip: Set<number> = new Set()): FarmSetup {
-  const plantKind: B.IndustryKind = farmKind === 'ranch' ? 'packer' : 'mill';
+const PLANT_FOR: Partial<Record<B.IndustryKind, B.IndustryKind>> = { grainfarm: 'mill', ranch: 'packer', coalmine: 'gasworks', logging: 'furniture' };
+
+export function findFarmSetup(g: Game, farmKind: B.IndustryKind = 'grainfarm', skip: Set<number> = new Set(), plantKind: B.IndustryKind = PLANT_FOR[farmKind]!, minSuit = 0.6): FarmSetup {
   const towns = [...g.world.towns].filter((t) => !skip.has(t.id)).sort((a, b) => b.pop - a.pop);
   for (const town of towns) {
     for (let d = 18; d <= 34; d += 4) for (let a = 0; a < 24; a++) for (const side of [1, -1]) {
       // The line runs out from town to a0; the farm lies beside its end (not beyond it, where the turntable goes).
       const ux = Math.cos((a / 24) * Math.PI * 2), uz = Math.sin((a / 24) * Math.PI * 2);
       const a0 = { x: town.x + ux * d, z: town.z + uz * d };
-      const off = B.FARM_SIZE + 3.8;
+      const off = B.sizeOf(farmKind) + 3.8;
       const fx = a0.x - uz * side * off, fz = a0.z + ux * side * off;
       const s = g.industrySite(farmKind, fx, fz);
-      if (!s.ok || s.suit! < 0.6) continue;
+      if (!s.ok || s.suit! < minSuit) continue;
       const b0 = { x: town.x + ux * 3, z: town.z + uz * 3 };
       const len = Math.hypot(a0.x - b0.x, a0.z - b0.z);
       if (len < B.MIN_STATION_GAP + 1) continue;
@@ -144,4 +145,28 @@ export function buildFarmDemo(g: Game) {
     g.buyTrain([a, b], 'mogul', ['fish', 'fish', 'fish', 'pax']);
   } catch { /* no shore near enough */ }
   g.money = cash; // the demo is on the house
+}
+
+/**
+ * Dev helper (?energy=1): a coal line from a mine to a gasworks (a power station with &year=1882
+ * or later), and a timber line from a logging camp to a furniture factory, each with its train.
+ */
+export function buildEnergyDemo(g: Game) {
+  const cash = g.money;
+  g.money = 1e7;
+  const used = new Set<number>();
+  const power = g.year() >= B.industryById('power').year!;
+  for (const [src, plant, car] of [['coalmine', power ? 'power' : 'gasworks', 'coal'], ['logging', 'furniture', 'logs']] as const) {
+    let s: FarmSetup | null = null;
+    for (const suit of [0.6, 0.45, 0.3]) { try { s = findFarmSetup(g, src, used, plant, suit); break; } catch { /* try poorer ground */ } }
+    if (!s) continue;
+    const setup = s;
+    used.add(setup.town.id);
+    const [a, b] = layFarmLine(g, setup, true, () => {
+      g.buildIndustry(plant, setup.plant.x, setup.plant.z);
+      g.buildIndustry(src, setup.farm.x, setup.farm.z);
+    });
+    g.buyTrain([a, b], 'mogul', [car, car, car, car]);
+  }
+  g.money = cash;
 }

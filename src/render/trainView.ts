@@ -4,7 +4,12 @@ import type { Train } from '../game/game';
 import { legPos, legLane } from '../game/track';
 import { smoothstep } from '../core/util';
 import * as B from '../game/balance';
-import { buildEngine, buildCoach, buildCattleCar, buildGrainCar, buildFoodCar, buildFishCar, type Spinner, type Rod } from './rollingStock';
+import { buildEngine, buildCoach, buildCattleCar, buildGrainCar, buildFoodCar, buildFishCar, type Spinner, type Rod, buildCoalCar, buildLogCar, buildBoxcar } from './rollingStock';
+
+/** Freight cars by id (anything else is a passenger coach). */
+const CAR_BUILDERS: Record<string, (len: number, wheels: Spinner[]) => { obj: THREE.Group; setLoad: (f: number) => void }> = {
+  cattle: buildCattleCar, grain: buildGrainCar, food: buildFoodCar, fish: buildFishCar, coal: buildCoalCar, logs: buildLogCar, boxcar: buildBoxcar,
+};
 import { runAroundPose, swapFade, tableCentre, planOf } from '../game/runaround';
 
 // Load gauges floating over each car while a train stands at a station.
@@ -42,7 +47,7 @@ export class TrainView {
     const parts: [THREE.Group, number][] = [[built.loco, len], [built.tender, tlen]];
     for (const c of train.consist) {
       const ct = B.carById(c);
-      const built = ct.id === 'cattle' ? buildCattleCar(B.CAR_LEN, this.spinners) : ct.id === 'grain' ? buildGrainCar(B.CAR_LEN, this.spinners) : ct.id === 'food' ? buildFoodCar(B.CAR_LEN, this.spinners) : ct.id === 'fish' ? buildFishCar(B.CAR_LEN, this.spinners) : null;
+      const built = CAR_BUILDERS[ct.id]?.(B.CAR_LEN, this.spinners) ?? null;
       const car = built ? built.obj : buildCoach(train.livery, B.CAR_LEN, this.spinners);
       const root = new THREE.Group();
       root.position.y = 0.95;

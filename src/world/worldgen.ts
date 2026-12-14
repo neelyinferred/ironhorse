@@ -24,7 +24,13 @@ export interface Town {
   fed?: number;
   /** Food eaten so far this month (from its own plants and brought in by train). */
   eaten?: number;
+  /** Other goods taken in so far this month: gas and power used, coal, timber and furniture bought. */
+  got?: Partial<Record<TownGood, number>>;
+  /** Last month: the share of its energy needs met by gas and by power. */
+  energy?: { gas: number; power: number };
 }
+
+export type TownGood = 'gas' | 'power' | 'coal' | 'timber' | 'furniture';
 
 export interface Tree {
   x: number;

@@ -91,7 +91,7 @@ export class StationView {
     div.className = s.freight ? 'station-label freight' : 'station-label';
     div.textContent = s.name;
     this.label = new CSS2DObject(div);
-    const up = s.freight ? (this.kind === 'grain' || this.kind === 'both' ? 2.5 : 1.3) : 2.5;
+    const up = s.freight ? (this.kind === 'grain' || this.kind === 'both' ? 2.5 : this.kind === 'coal' || this.kind === 'timber' ? 1.9 : 1.3) : 2.5;
     this.label.position.set(-s.dir.y * 1.15, up, s.dir.x * 1.15); // above the tallest part
     this.group.add(this.label);
 
@@ -254,6 +254,38 @@ export class StationView {
       }
     }
 
+    if (k === 'coal') {
+      // Coal tipple: a timber bin house up on posts, a chute sloping out over the track, coal heaped beside it.
+      const tx = -0.1;
+      for (const dx of [-0.32, 0.32]) for (const dz of [0.95, 1.45]) box(0.06, 0.75, 0.06, M.plankDark, tx + dx, 0.36, dz);
+      for (const dz of [0.95, 1.45]) { const b = box(0.7, 0.04, 0.04, M.plank, tx, 0.42, dz); b.rotation.z = 0.5; }
+      box(0.78, 0.5, 0.62, M.shed, tx, 0.98, 1.2);
+      for (let i = -3; i <= 3; i++) box(0.012, 0.5, 0.63, M.plankDark, tx + i * 0.11, 0.98, 1.2); // board battens
+      this.add(gableGeo(0.86, 0.72, 0.22), M.tin, tx, 1.23, 1.2);
+      const chute = box(0.2, 0.03, 0.7, M.iron, tx, 0.82, 0.62);
+      chute.rotation.x = -0.45;
+      for (const dx of [-0.1, 0.1]) { const w = box(0.02, 0.08, 0.7, M.plankDark, tx + dx, 0.86, 0.62); w.rotation.x = -0.45; }
+      const coal = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 1, flatShading: true });
+      const pile = this.add(new THREE.ConeGeometry(0.42, 0.42, 9), coal, 0.8, 0.2, 1.3);
+      pile.scale.z = 0.8;
+      this.add(new THREE.ConeGeometry(0.22, 0.2, 8), coal, -0.85, 0.1, 1.45);
+    }
+
+    if (k === 'timber') {
+      // Log dock: log decks on the yard and a gin-pole derrick at the dock edge to swing them aboard.
+      const end = new THREE.MeshStandardMaterial({ color: 0xc9a678, roughness: 0.9, flatShading: true });
+      const bark = new THREE.MeshStandardMaterial({ color: 0x5e4632, roughness: 1, flatShading: true });
+      const geo = new THREE.CylinderGeometry(0.07, 0.07, 0.95, 8).rotateZ(Math.PI / 2);
+      for (const [x0, n] of [[-0.6, 4], [0.55, 3]] as const) {
+        for (let layer = 0; layer < n; layer++) for (let i = 0; i < n - layer; i++) {
+          const m = new THREE.Mesh(geo, [bark, end, end]);
+          m.position.set(x0, 0.13 + layer * 0.12, 1.15 + (i - (n - layer - 1) / 2) * 0.142);
+          m.castShadow = true;
+          this.inner.add(m);
+        }
+      }
+    }
+
     if (k === 'goods') {
       // Goods shed: a long timber shed with a tin roof and a wide sliding door onto the dock.
       box(1.4, 0.5, 0.7, M.shed, 0, 0.3, 1.2);
@@ -267,6 +299,28 @@ export class StationView {
     }
 
     for (const o of this.inner.children.slice(yardFrom)) o.position.y += lift;
+    if (k === 'timber') {
+      // Standing on the dock itself, not the yard (which may be up on the bank).
+      const end = new THREE.MeshStandardMaterial({ color: 0xc9a678, roughness: 0.9, flatShading: true });
+      const bark = new THREE.MeshStandardMaterial({ color: 0x5e4632, roughness: 1, flatShading: true });
+      const geo = new THREE.CylinderGeometry(0.07, 0.07, 0.95, 8).rotateZ(Math.PI / 2);
+      // Gin-pole derrick: a mast at the dock edge, its boom rising from the foot out over the track,
+      // a guy rope from the mast head to the boom tip, and a log hanging from the tip.
+      const dx = 1.0, mastTop = new THREE.Vector3(dx, 1.25, 0.62), foot = new THREE.Vector3(dx, 0.2, 0.58), tip = new THREE.Vector3(dx - 0.25, 1.0, -0.2);
+      const pole = (a: THREE.Vector3, b: THREE.Vector3, r: number, m: THREE.Material) => {
+        const p = this.add(new THREE.CylinderGeometry(r, r * 1.2, a.distanceTo(b), 6).rotateX(Math.PI / 2), m, (a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2);
+        p.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), b.clone().sub(a).normalize());
+        return p;
+      };
+      this.add(new THREE.CylinderGeometry(0.035, 0.045, 1.2, 8), M.plankDark, dx, 0.7, 0.62);
+      pole(foot, tip, 0.025, M.plankDark);
+      pole(mastTop, tip, 0.006, M.iron);
+      pole(tip, new THREE.Vector3(tip.x, 0.72, tip.z), 0.006, M.iron);
+      const hang = new THREE.Mesh(geo, [bark, end, end]);
+      hang.position.set(tip.x, 0.66, tip.z); hang.scale.set(0.6, 1, 1); hang.castShadow = true;
+      this.inner.add(hang);
+    }
+
     if (lift > 0.25) {
       // Steps up the bank from the dock.
       for (let i = 0; i < 4; i++) box(0.3, 0.06, 0.12, M.plankDark, -1.25, 0.1 + (lift * (i + 0.5)) / 4, 0.78 + i * 0.05);

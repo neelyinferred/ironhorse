@@ -11,7 +11,7 @@ import { GameView } from './render/gameView';
 import { Hud } from './ui/hud';
 import { Controller } from './ui/controller';
 import { buildDemo } from './dev/demo';
-import { buildFarmDemo } from './dev/farmDemo';
+import { buildFarmDemo, buildEnergyDemo } from './dev/farmDemo';
 import { Guide } from './ui/guide';
 import { restore, readSlot, writeSlot, queueLoad, takeQueuedLoad, type SaveData, type Slot } from './game/save';
 import { showSaveDialog } from './ui/saves';
@@ -102,6 +102,10 @@ function start(cfg: MapConfig, company: string, save?: SaveData | string) {
     }
     // ?farms=1 adds a grain line and a cattle line, each with its farm, plant and train.
     if (new URLSearchParams(location.search).get('farms')) buildFarmDemo(game);
+    // ?year=1885 jumps the calendar ahead (to see what arrives later); ?energy=1 adds a coal line and a timber line.
+    const jump = Number(new URLSearchParams(location.search).get('year'));
+    if (jump > B.START_YEAR) game.day = (Date.UTC(jump, 0, 1) - Date.UTC(B.START_YEAR, 0, 1)) / 86_400_000;
+    if (new URLSearchParams(location.search).get('energy')) buildEnergyDemo(game);
     // ?foodcar=1 adds a train of food cars on the first line (to look at them).
     if (new URLSearchParams(location.search).get('foodcar')) {
       const ids = [...game.stations.keys()];
@@ -196,7 +200,7 @@ function start(cfg: MapConfig, company: string, save?: SaveData | string) {
   if (look && look.length >= 2) {
     const ctl = view.view.controls;
     const off = view.view.camera.position.clone().sub(ctl.target).setLength(look[2] || 120);
-    ctl.target.set(look[0], 0, look[1]);
+    ctl.target.set(look[0], Math.max(0, game.world.hm.get(look[0], look[1])), look[1]);
     view.view.camera.position.copy(ctl.target).add(off);
   }
   const selInd = P.get('selind');

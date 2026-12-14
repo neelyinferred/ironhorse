@@ -1,0 +1,159 @@
+import { describe, it, expect } from 'vitest';
+import { Game } from '../src/game/game';
+import { serialize, restore } from '../src/game/save';
+import { generateWorld } from '../src/world/worldgen';
+import * as B from '../src/game/balance';
+import { findFarmSetup, layFarmLine, buildEnergyDemo } from '../src/dev/farmDemo';
+import { buildDemo } from '../src/dev/demo';
+import { seedRandom, VALLEY } from './helpers';
+
+/** A plant of this kind near a station's town (first spot that will take it). */
+function plantNear(g: Game, kind: B.IndustryKind, st: { x: number; z: number }) {
+  for (let r = 2.5; r < B.FREIGHT_REACH - 1; r += 0.5) for (let k = 0; k < 24; k++) {
+    const x = st.x + Math.cos((k / 24) * Math.PI * 2) * r, z = st.z + Math.sin((k / 24) * Math.PI * 2) * r;
+    if (g.industrySite(kind, x, z).ok) return g.buildIndustry(kind, x, z)!;
+  }
+  throw new Error(`no room for a ${kind}`);
+}
+
+/** Move the calendar on to the first of January of a year. */
+const toYear = (g: Game, y: number) => { g.day = (Date.UTC(y, 0, 1) - Date.UTC(B.START_YEAR, 0, 1)) / 86_400_000; };
+
+describe('coal, timber and energy', () => {
+  it('the power station waits for 1882; the gasworks does not', () => {
+    const g = new Game(generateWorld(VALLEY), 'T', 'fortune');
+    const st = g.world.towns[0];
+    const spot = (kind: B.IndustryKind) => {
+      for (let r = 0.5; r < st.radius + 2; r += 0.5) for (let k = 0; k < 16; k++) {
+        const x = st.x + Math.cos(k / 2.5) * r, z = st.z + Math.sin(k / 2.5) * r;
+        const s = g.industrySite(kind, x, z);
+        if (s.ok || !s.why?.startsWith('Too')) return s;
+      }
+      return null;
+    };
+    expect(spot('gasworks')?.ok).toBe(true);
+    expect(spot('power')?.why).toMatch(/1882/);
+    toYear(g, 1882);
+    expect(spot('power')?.ok).toBe(true);
+  });
+
+  it('a coal line to a gasworks lights a town and helps it grow; gas meets only part of its needs', () => {
+    const run = (train: boolean) => {
+      seedRandom(4);
+      const g = new Game(generateWorld(VALLEY), 'T', 'fortune');
+      const s = findFarmSetup(g, 'coalmine', new Set(), 'gasworks', 0.3);
+      if (train) {
+        const [a, b] = layFarmLine(g, s, true);
+        expect(g.buyTrain([a, b], 'mogul', ['coal', 'coal', 'coal'])).not.toBeNull();
+      }
+      const works = g.buildIndustry('gasworks', s.plant.x, s.plant.z)!;
+      const mine = g.buildIndustry('coalmine', s.farm.x, s.farm.z)!;
+      expect(works).not.toBeNull();
+      expect(mine).not.toBeNull();
+      if (train) expect(g.stopKind([...g.stations.values()].find((x) => x.freight)!)).toBe('coal');
+      const base0 = s.town.base!;
+      for (let d = 0; d < 12 * 30.5; d++) g.tick(1);
+      return { g, works, mine, town: s.town, base0, rail: mine.history.reduce((a, m) => a + m.rail, 0) };
+    };
+    const road = run(false), rail = run(true);
+    // Coal goes by train, and the town gets gas from it (this mine is on poor ground, so coal is the limit).
+    expect(rail.rail).toBeGreaterThan(300);
+    expect(rail.town.energy!.gas).toBeGreaterThan(0.15);
+    expect(rail.town.energy!.power).toBe(0);
+    // Without the line, local pits and wagons still bring some coal, but the town is lit less.
+    expect(rail.town.energy!.gas).toBeGreaterThan(road.town.energy!.gas * 1.3);
+    // A lit town grows, even unfed.
+    expect(rail.town.base!).toBeGreaterThan(rail.base0);
+    // It never burns more coal than the town uses.
+    const need = rail.g.energyNeed(rail.town) * B.GAS_SHARE / B.industryById('gasworks').yield!;
+    expect(rail.works.history[rail.works.history.length - 1].made).toBeLessThan(need * 1.1);
+  });
+
+  it('a power station meets all of a town\'s energy, and the gasworks makes up any shortfall', () => {
+    seedRandom(4);
+    const g = new Game(generateWorld(VALLEY), 'T', 'fortune');
+    g.money += 1e6;
+    toYear(g, 1890);
+    buildDemo(g);
+    const st = [...g.stations.values()][0];
+    const town = g.world.towns[st.towns[0] - 1];
+    const power = plantNear(g, 'power', st), gas = plantNear(g, 'gasworks', st);
+    power.stock = 1000; gas.stock = 1000;
+    for (let d = 0; d < 62; d++) g.tick(1);
+    // Plenty of coal at both: power meets it all, the gasworks has nothing left to do.
+    expect(town.energy!.power).toBeGreaterThan(0.95);
+    expect(town.energy!.gas).toBeLessThan(0.02);
+    // Power out of coal: the gasworks lights what it can.
+    power.stock = 0; power.rate = 0.001;
+    for (let d = 0; d < 62; d++) g.tick(1);
+    expect(town.energy!.gas).toBeGreaterThan(0.4);
+    expect(town.energy!.gas).toBeLessThanOrEqual(B.GAS_SHARE + 1e-6); // gas lights half, no more
+    expect(town.energy!.power).toBeLessThan(0.05);
+  });
+
+  it('a logging line feeds a furniture factory; its town buys some and boxcars take the rest', () => {
+    seedRandom(6);
+    const g = new Game(generateWorld(VALLEY), 'T', 'fortune');
+    g.money += 1e6;
+    buildDemo(g);
+    for (const t of [...g.trains.keys()]) g.sellTrain(t);
+    const [s1, s2] = [...g.stations.values()];
+    const f = plantNear(g, 'furniture', s1);
+    f.stock = 2000; f.rate = 200;
+    const before = g.money;
+    expect(g.buyTrain([s1.id, s2.id], 'mogul', ['boxcar', 'boxcar', 'boxcar'])).not.toBeNull();
+    for (let d = 0; d < 92; d++) g.tick(1);
+    const sum = (k: 'shipped' | 'glut' | 'eaten') => f.history.reduce((a, m) => a + (m[k] ?? 0), 0);
+    expect(sum('eaten')).toBeGreaterThan(0); // sold in its own town
+    expect(sum('shipped')).toBeGreaterThan(50); // and by boxcar to the other
+    expect(g.money).toBeGreaterThan(before - 1e5);
+  });
+
+  it('timber with no factory to take it sells to the stores in town', () => {
+    seedRandom(7);
+    const g = new Game(generateWorld(VALLEY), 'T', 'fortune');
+    const s = findFarmSetup(g, 'logging', new Set(), 'furniture', 0.3);
+    const [a, b] = layFarmLine(g, s, true);
+    const camp = g.buildIndustry('logging', s.farm.x, s.farm.z)!;
+    expect(camp).not.toBeNull();
+    expect(g.stopKind(g.stations.get(a)!)).toBe('timber');
+    expect(g.buyTrain([a, b], 'mogul', ['logs', 'logs'])).not.toBeNull();
+    for (let d = 0; d < 120; d++) g.tick(1);
+    expect(camp.history.reduce((x, m) => x + m.rail, 0)).toBeGreaterThan(0);
+    // The town bought what it burns (it's tallied through the month, then cleared).
+    const town = s.town;
+    for (let d = 0; d < 20; d++) g.tick(1);
+    expect(g.townHas(town, 'timber')).toBeGreaterThan(0);
+    expect(g.townHas(town, 'timber')).toBeLessThanOrEqual(g.townWant(town, 'timber') + 1e-6);
+  });
+
+  it('coal goes by train even with no gasworks: the town buys some for its stoves', () => {
+    seedRandom(8);
+    const g = new Game(generateWorld(VALLEY), 'T', 'fortune');
+    const s = findFarmSetup(g, 'coalmine', new Set(), 'gasworks', 0.3);
+    const [a, b] = layFarmLine(g, s, true);
+    const mine = g.buildIndustry('coalmine', s.farm.x, s.farm.z)!;
+    const t = g.buyTrain([a, b], 'mogul', ['coal', 'coal', 'coal'])!;
+    expect(g.routeTakes(t, 'coal')).toBe(true);
+    for (let d = 0; d < 75; d++) g.tick(1);
+    expect(mine.history.reduce((x, m) => x + m.rail, 0)).toBeGreaterThan(50);
+    expect(g.books.months.reduce((x, m) => x + (m.freight ?? 0), 0)).toBeGreaterThan(0);
+  });
+
+  it('the energy demo builds both lines, and they survive a save', () => {
+    seedRandom(2);
+    const g = new Game(generateWorld(VALLEY), 'T', 'fortune');
+    buildEnergyDemo(g);
+    expect([...g.industries.values()].map((i) => i.kind).sort()).toEqual(['coalmine', 'furniture', 'gasworks', 'logging']);
+    expect(g.trains.size).toBe(2);
+    for (let d = 0; d < 45; d++) g.tick(1);
+    const town = g.world.towns.find((t) => t.energy && t.energy.gas > 0)!;
+    expect(town).toBeDefined();
+    const json = JSON.stringify(serialize(g, '1'));
+    const g2 = new Game(generateWorld(JSON.parse(json).config), 'T');
+    restore(g2, JSON.parse(json));
+    g2.restored();
+    expect(g2.world.towns[town.id - 1].energy).toEqual(town.energy);
+    expect([...g2.industries.values()].length).toBe(4);
+  });
+});

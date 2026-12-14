@@ -6,7 +6,7 @@ import { typeOf, status, type Industry } from '../game/industry';
 import { mulberry32 } from '../core/rng';
 
 /**
- * Farms and food plants on the map. A grain farm is a patchwork of fields with a farmhouse, a
+ * Farms, mines, logging camps and the plants in town, on the map. A grain farm is a patchwork of fields with a farmhouse, a
  * red barn and a silo; a ranch is fenced pasture with a barn and cattle grazing; the mill and the
  * packing plant are brick buildings in town. Each has a small badge showing how it is doing.
  */
@@ -269,6 +269,215 @@ function fishery(hm: HeightField, ind: Industry, g: THREE.Group, rand: () => num
   }
 }
 
+
+const SOOT = 0x2b2826, COALC = 0x17171a, TIMBER = 0x6b5038, TIMBER_DARK = 0x4a3726, LOG_END = 0xc9a678, LOG_BARK = 0x5e4632;
+
+/** A heap: a squat cone (spoil, coal, sawdust). */
+function heap(g: THREE.Object3D, r: number, h: number, c: number, x: number, y: number, z: number) {
+  const m = new THREE.Mesh(new THREE.ConeGeometry(r, h, 9), mat(c, 1));
+  m.position.set(x, y + h / 2 - 0.02, z); m.castShadow = true; m.receiveShadow = true;
+  g.add(m);
+  return m;
+}
+/** A brick chimney with a dark cap band. */
+function chimney(g: THREE.Object3D, r: number, h: number, x: number, y: number, z: number, c = BRICK_DARK) {
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.75, r, h, 12), mat(c));
+  m.position.set(x, y + h / 2, z); m.castShadow = true; g.add(m);
+  const cap = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.85, r * 0.85, 0.06, 12), mat(0x2a2522));
+  cap.position.set(x, y + h - 0.03, z); g.add(cap);
+}
+/** A strut from a to b (local coordinates), square in section. */
+function strut(g: THREE.Object3D, a: THREE.Vector3, b: THREE.Vector3, t: number, c: number) {
+  const len = a.distanceTo(b);
+  const m = new THREE.Mesh(new THREE.BoxGeometry(t, t, len), mat(c));
+  m.position.copy(a).add(b).multiplyScalar(0.5);
+  m.lookAt(b); m.castShadow = true;
+  g.add(m);
+}
+/** A stack of logs lying along X: rows of cylinders, fewer on each layer up. */
+function logDeck(g: THREE.Object3D, n: number, len: number, r: number, x: number, y: number, z: number, ry = 0) {
+  const d = new THREE.Group();
+  const geo = new THREE.CylinderGeometry(r, r, len, 8).rotateZ(Math.PI / 2);
+  for (let layer = 0; layer < n; layer++) for (let i = 0; i < n - layer; i++) {
+    const m = new THREE.Mesh(geo, [mat(LOG_BARK), mat(LOG_END), mat(LOG_END)]);
+    m.position.set(0, r + layer * r * 1.7, (i - (n - layer - 1) / 2) * r * 2.02);
+    m.castShadow = true; d.add(m);
+  }
+  d.position.set(x, y, z); d.rotation.y = ry;
+  g.add(d);
+}
+
+/**
+ * A coal mine: a timber headframe over the shaft with its sheave wheel, the brick engine house
+ * that winds it (and its chimney), a black spoil heap, a coal pile and a few tubs on the yard.
+ */
+function coalMine(hm: HeightField, ind: Industry, g: THREE.Group, rand: () => number) {
+  const half = B.sizeOf(ind.kind);
+  // Sooty in the middle where the coal is handled, fading out to dusty earth at the edges.
+  const soot = new THREE.Color(SOOT), dust = new THREE.Color(0x8a7a60), out = new THREE.Color();
+  g.add(drape(hm, ind, half, (u, v) => out.copy(soot).lerp(dust, Math.min(1, Math.max(0, Math.max(Math.abs(u), Math.abs(v)) * 1.6 - 0.55 + Math.sin(u * 9 + v * 5) * 0.08)))));
+  const at = (u: number, v: number) => groundAt(hm, ind, u, v);
+  // Headframe: four raking legs, braced, with the sheave wheel on top and a back-stay to the engine house.
+  const hx = -0.35, hz = 0.1, base = at(hx, hz), top = base + 1.7;
+  const legs = [[-0.32, -0.32], [0.32, -0.32], [0.32, 0.32], [-0.32, 0.32]];
+  for (const [a, b] of legs) strut(g, new THREE.Vector3(hx + a, base, hz + b), new THREE.Vector3(hx + a * 0.35, top, hz + b * 0.35), 0.05, TIMBER_DARK);
+  for (const f of [0.3, 0.6]) {
+    const y = base + (top - base) * f, k = 1 - 0.65 * f;
+    for (let i = 0; i < 4; i++) {
+      const [a0, b0] = legs[i], [a1, b1] = legs[(i + 1) % 4];
+      strut(g, new THREE.Vector3(hx + a0 * k, y, hz + b0 * k), new THREE.Vector3(hx + a1 * k, y, hz + b1 * k), 0.03, TIMBER);
+    }
+  }
+  box(g, 0.34, 0.06, 0.34, TIMBER_DARK, hx, top - 0.03, hz);
+  const wheel = new THREE.Mesh(new THREE.TorusGeometry(0.2, 0.025, 6, 18), mat(0x3a3d40, 0.5));
+  wheel.position.set(hx, top + 0.2, hz); wheel.castShadow = true; g.add(wheel);
+  strut(g, new THREE.Vector3(hx - 0.2, top + 0.2, hz), new THREE.Vector3(hx + 0.2, top + 0.2, hz), 0.025, 0x3a3d40); // axle
+  strut(g, new THREE.Vector3(hx + 0.1, top, hz), new THREE.Vector3(hx + 1.0, base + 0.2, hz), 0.05, TIMBER_DARK); // back-stay
+  box(g, 0.6, 0.35, 0.6, 0x7d6a52, hx, base, hz); // pithead shed round the shaft
+  gable(g, 0.6, 0.6, 0.35, 0.16, ROOF, hx, base, hz);
+  // Engine house and its chimney.
+  const ex = 0.95, ez = 0.25, ey = at(ex, ez) - 0.05;
+  box(g, 0.55, 0.65, 0.7, BRICK, ex, ey, ez);
+  gable(g, 0.55, 0.7, 0.65, 0.22, ROOF, ex, ey, ez);
+  for (const dz of [-0.18, 0.18]) box(g, 0.01, 0.2, 0.12, 0x2d3236, ex - 0.28, ey + 0.35, ez + dz);
+  chimney(g, 0.09, 1.5, ex + 0.2, ey, ez - 0.45);
+  // Spoil heap, coal pile, and tubs on a short track.
+  heap(g, 0.75, 0.7, 0x3a3632, -1.1, at(-1.1, -1.1), -1.1);
+  heap(g, 0.42, 0.32, COALC, 0.9, at(0.9, -1.1), -1.1);
+  for (let i = 0; i < 3; i++) {
+    const u = -0.1 + i * 0.32, v = -0.75;
+    box(g, 0.2, 0.12, 0.14, 0x4a4d50, u, at(u, v) + 0.03, v);
+    box(g, 0.16, 0.04, 0.1, COALC, u, at(u, v) + 0.13, v);
+  }
+  box(g, 1.2, 0.015, 0.1, 0x55504a, 0.2, at(0.2, -0.75), -0.75);
+  void rand;
+}
+
+/**
+ * A logging camp: a clearing in the forest with stumps, a log bunkhouse with a stovepipe, an
+ * open-sided saw shed with a log on the carriage, log decks waiting for the train, and sawdust.
+ */
+function loggingCamp(hm: HeightField, ind: Industry, g: THREE.Group, rand: () => number) {
+  const half = B.sizeOf(ind.kind);
+  // Worked earth and sawdust round the buildings; the rest of the clearing is stumps on the forest floor.
+  const earth = new THREE.Color(0x7f6a4a), dust = new THREE.Color(0x9c8761), out = new THREE.Color();
+  g.add(drape(hm, ind, 1.9, (u, v) => out.copy(earth).lerp(dust, Math.max(0, Math.min(1, 0.5 + Math.sin(u * 9 + v * 6) * 0.3)))));
+  const at = (u: number, v: number) => groundAt(hm, ind, u, v);
+  // Stumps across the clearing.
+  const stumpGeo = new THREE.CylinderGeometry(0.07, 0.09, 0.12, 7);
+  const stumps = new THREE.InstancedMesh(stumpGeo, mat(0x8a6a48), 40);
+  const tmp = new THREE.Object3D();
+  for (let i = 0; i < 40; i++) {
+    const a = rand() * Math.PI * 2, r = 1.2 + rand() * (half - 1.4);
+    const u = Math.cos(a) * r, v = Math.sin(a) * r;
+    tmp.position.set(u, at(u, v) + 0.05, v); tmp.rotation.y = rand() * 3; tmp.updateMatrix();
+    stumps.setMatrixAt(i, tmp.matrix);
+  }
+  stumps.castShadow = true;
+  g.add(stumps);
+  // Bunkhouse: walls of stacked logs, a shingle roof, a stovepipe.
+  const bx = -0.7, bz = 0.6, by = at(bx, bz) - 0.04;
+  box(g, 0.9, 0.36, 0.5, 0x7a5636, bx, by, bz);
+  for (let i = 0; i < 4; i++) box(g, 0.94, 0.025, 0.52, 0x5c3f27, bx, by + 0.06 + i * 0.09, bz);
+  gable(g, 0.9, 0.5, 0.36, 0.2, 0x4a3f36, bx, by, bz);
+  box(g, 0.14, 0.22, 0.01, 0x2d241c, bx + 0.15, by, bz + 0.255);
+  const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.3, 6), mat(0x2a2a2a, 0.5));
+  pipe.position.set(bx - 0.25, by + 0.6, bz); g.add(pipe);
+  // Saw shed: a roof on posts over a saw table, a log on the carriage.
+  const sx = 0.6, sz = 0.3, sy = at(sx, sz);
+  for (const [du, dv] of [[-0.5, -0.3], [0.5, -0.3], [0.5, 0.3], [-0.5, 0.3]]) box(g, 0.05, 0.42, 0.05, TIMBER_DARK, sx + du, sy, sz + dv);
+  gable(g, 1.1, 0.72, 0.42, 0.18, 0x6f6a62, sx, sy, sz);
+  box(g, 0.9, 0.12, 0.16, TIMBER, sx, sy, sz);
+  logDeck(g, 1, 0.8, 0.07, sx, sy + 0.12, sz);
+  const blade = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 0.01, 16).rotateX(Math.PI / 2), mat(0xbfc4c8, 0.3));
+  blade.position.set(sx + 0.15, sy + 0.2, sz); g.add(blade);
+  heap(g, 0.35, 0.2, 0xd9c39a, sx + 0.75, at(sx + 0.75, sz + 0.55), sz + 0.55); // sawdust
+  // Log decks waiting for the train.
+  for (const [u, v, n] of [[0.1, -1.0, 4], [1.1, -0.95, 3], [-0.9, -0.9, 3]] as const) logDeck(g, n, 0.9, 0.075, u, at(u, v), v);
+}
+
+/** The plant's own footing, then a gasworks: the retort house with its stacks, a coal heap, and the round gasholder in its guide frame. */
+function gasworks(hm: HeightField, ind: Industry, g: THREE.Group) {
+  const y = plinth(hm, ind, g, 2.2, 1.4);
+  // Retort house: long brick shed, two squat stacks, a lantern along the ridge.
+  box(g, 0.75, 0.5, 1.05, BRICK, -0.6, y, 0);
+  gable(g, 0.75, 1.05, 0.5, 0.24, ROOF, -0.6, y, 0);
+  g.children[g.children.length - 1].rotation.y = Math.PI / 2;
+  for (const dz of [-0.3, 0.3]) chimney(g, 0.07, 0.95, -0.6, y + 0.5, dz);
+  for (const dz of [-0.36, -0.12, 0.12, 0.36]) box(g, 0.01, 0.2, 0.1, 0x2d3236, -0.22, y + 0.15, dz);
+  heap(g, 0.3, 0.22, COALC, -0.65, y, 0.75);
+  // Gasholder: a drum in a ring of iron columns tied at the top.
+  const gx = 0.5, gz = -0.05, r = 0.5;
+  const drum = new THREE.Mesh(new THREE.CylinderGeometry(r, r, 0.62, 24), mat(0x5d6b5c, 0.6));
+  drum.position.set(gx, y + 0.31, gz); drum.castShadow = true; g.add(drum);
+  const crown = new THREE.Mesh(new THREE.SphereGeometry(r, 24, 6, 0, Math.PI * 2, 0, 0.35), mat(0x4f5c4e, 0.6));
+  crown.position.set(gx, y + 0.62 - r * Math.cos(0.35), gz); g.add(crown);
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2, cx = gx + Math.cos(a) * (r + 0.06), cz = gz + Math.sin(a) * (r + 0.06);
+    const col = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.03, 0.95, 6), mat(0x3b3f3c, 0.5));
+    col.position.set(cx, y + 0.475, cz); col.castShadow = true; g.add(col);
+  }
+  for (const h of [0.55, 0.94]) {
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(r + 0.06, 0.015, 4, 32).rotateX(Math.PI / 2), mat(0x3b3f3c, 0.5));
+    ring.position.set(gx, y + h, gz); g.add(ring);
+  }
+  // A gas lamp at the gate.
+  const lamp = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.015, 0.4, 6), mat(0x2a2a2a));
+  lamp.position.set(0.1, y + 0.2, 0.62); g.add(lamp);
+  const glow = new THREE.Mesh(new THREE.SphereGeometry(0.035, 8, 6), new THREE.MeshStandardMaterial({ color: 0xfff1c0, emissive: 0xffcf6a, emissiveIntensity: 2 }));
+  glow.position.set(0.1, y + 0.42, 0.62); g.add(glow);
+}
+
+/** A power station: a tall brick turbine hall with arched windows, two stacks, a coal yard and poles carrying the lines away. */
+function powerStation(hm: HeightField, ind: Industry, g: THREE.Group) {
+  const y = plinth(hm, ind, g, 2.3, 1.5);
+  box(g, 1.5, 0.85, 0.8, BRICK, -0.15, y, -0.15);
+  gable(g, 1.5, 0.8, 0.85, 0.2, ROOF, -0.15, y, -0.15);
+  box(g, 0.9, 0.12, 0.18, 0x6f6a62, -0.15, y + 0.95, -0.15); // ridge lantern
+  // Tall arched windows down both long sides.
+  for (const side of [1, -1]) for (let i = 0; i < 5; i++) {
+    const u = -0.75 + i * 0.3, z = -0.15 + side * 0.405;
+    box(g, 0.14, 0.42, 0.01, 0x2d3236, u, y + 0.25, z);
+    const arch = new THREE.Mesh(new THREE.CircleGeometry(0.07, 12, 0, Math.PI), mat(0x2d3236));
+    arch.position.set(u, y + 0.67, z + side * 0.001); arch.rotation.y = side > 0 ? 0 : Math.PI; g.add(arch);
+    box(g, 0.2, 0.03, 0.02, 0xd8c9a8, u, y + 0.22, z + side * 0.005); // sill
+  }
+  box(g, 0.5, 0.5, 0.6, BRICK_DARK, 0.85, y, -0.2); // boiler house
+  for (const dx of [0.75, 1.0]) chimney(g, 0.1, 2.0, dx, y + 0.5, -0.35);
+  heap(g, 0.38, 0.3, COALC, 0.85, y, 0.5);
+  // Poles carrying the line off toward town.
+  for (let i = 0; i < 3; i++) {
+    const u = -0.95 + i * 0.5, v = 0.62;
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.02, 0.7, 6), mat(TIMBER_DARK));
+    pole.position.set(u, y + 0.35, v); pole.castShadow = true; g.add(pole);
+    box(g, 0.22, 0.025, 0.025, TIMBER_DARK, u, y + 0.62, v);
+  }
+  strut(g, new THREE.Vector3(-0.95, y + 0.66, 0.62), new THREE.Vector3(0.05, y + 0.66, 0.62), 0.008, 0x222222); // the line
+}
+
+/** A furniture factory: a brick workshop under a sawtooth roof, a lumber yard of stacked boards, a chimney. */
+function furnitureFactory(hm: HeightField, ind: Industry, g: THREE.Group) {
+  const y = plinth(hm, ind, g, 2.1, 1.3);
+  box(g, 1.3, 0.48, 0.7, BRICK, -0.25, y, -0.2);
+  for (let i = 0; i < 4; i++) {
+    const shape = new THREE.Shape([new THREE.Vector2(0, 0), new THREE.Vector2(0.325, 0), new THREE.Vector2(0.325, 0.18)]);
+    const geo = new THREE.ExtrudeGeometry(shape, { depth: 0.72, bevelEnabled: false }).translate(0, 0, -0.36);
+    const m = new THREE.Mesh(geo, mat(i % 2 ? ROOF : 0x5d5a58));
+    m.position.set(-0.9 + i * 0.325, y + 0.48, -0.2); m.castShadow = true;
+    g.add(m);
+  }
+  for (let i = 0; i < 4; i++) box(g, 0.16, 0.16, 0.01, 0x2d3236, -0.75 + i * 0.32, y + 0.2, 0.155);
+  box(g, 0.3, 0.3, 0.02, 0x3b2a1e, 0.25, y, 0.16); // loading door
+  chimney(g, 0.07, 1.1, -0.85, y + 0.48, -0.45);
+  // Lumber yard: stacks of sawn boards with spacers.
+  for (const [u, v, n] of [[0.75, -0.3, 5], [0.75, 0.25, 4], [-0.55, 0.45, 3]] as const) {
+    for (let k = 0; k < n; k++) box(g, 0.5, 0.04, 0.3, k % 2 ? 0xd6b98a : 0xc9a874, u, y + k * 0.05, v);
+  }
+  // A finished chair by the door.
+  box(g, 0.08, 0.02, 0.08, 0x7a4e2c, 0.5, y + 0.07, 0.4);
+  box(g, 0.08, 0.1, 0.015, 0x7a4e2c, 0.5, y + 0.08, 0.36);
+}
+
 /** One farm or plant: its model and its badge. */
 export class IndustryView {
   group = new THREE.Group();
@@ -283,7 +492,12 @@ export class IndustryView {
     if (ind.kind === 'grainfarm') grainFarm(hm, ind, body, rand);
     else if (ind.kind === 'ranch') ranch(hm, ind, body, rand);
     else if (ind.kind === 'fishery') fishery(hm, ind, body, rand);
+    else if (ind.kind === 'coalmine') coalMine(hm, ind, body, rand);
+    else if (ind.kind === 'logging') loggingCamp(hm, ind, body, rand);
     else if (ind.kind === 'mill') mill(hm, ind, body);
+    else if (ind.kind === 'gasworks') gasworks(hm, ind, body);
+    else if (ind.kind === 'power') powerStation(hm, ind, body);
+    else if (ind.kind === 'furniture') furnitureFactory(hm, ind, body);
     else packer(hm, ind, body);
     // Buildings were placed in the industry's own frame at world heights: rotate around its centre.
     g.add(body);
@@ -291,7 +505,7 @@ export class IndustryView {
 
     this.badge = document.createElement('div');
     const label = new CSS2DObject(this.badge);
-    const top = hm.get(ind.x, ind.z) + (ind.kind === 'grainfarm' || ind.kind === 'ranch' || ind.kind === 'fishery' ? 1.6 : 2.2);
+    const top = hm.get(ind.x, ind.z) + (ind.kind === 'coalmine' ? 2.4 : ind.kind === 'power' ? 3.0 : typeOf(ind).makes ? 1.6 : 2.2);
     label.position.set(0, top, 0);
     g.add(label);
     this.refresh();

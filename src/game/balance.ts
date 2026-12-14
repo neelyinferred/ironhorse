@@ -108,6 +108,9 @@ export const CAR_TYPES: CarType[] = [
   { id: 'grain', name: 'Grain car', cost: 5_000, capacity: 30, unit: 'tons of grain', upkeep: 100, cargo: 'grain' },
   { id: 'fish', name: 'Fish car', cost: 5_500, capacity: 30, unit: 'tons of fish', upkeep: 110, cargo: 'fish' },
   { id: 'food', name: 'Food car', cost: 6_500, capacity: 40, unit: 'crates of food', upkeep: 120, cargo: 'food' },
+  { id: 'coal', name: 'Coal hopper', cost: 4_500, capacity: 35, unit: 'tons of coal', upkeep: 90, cargo: 'coal' },
+  { id: 'logs', name: 'Log car', cost: 4_500, capacity: 30, unit: 'tons of timber', upkeep: 90, cargo: 'timber' },
+  { id: 'boxcar', name: 'Boxcar', cost: 6_000, capacity: 30, unit: 'pieces of furniture', upkeep: 110, cargo: 'furniture' },
 ];
 /** The car that carries a cargo. */
 export const carFor = (cargo: Cargo) => CAR_TYPES.find((c) => c.cargo === cargo)!;
@@ -178,10 +181,10 @@ export const BRIDGE_TYPES: BridgeType[] = [
 ];
 export const bridgeById = (id: string) => BRIDGE_TYPES.find((b) => b.id === id) ?? BRIDGE_TYPES[0];
 
-// ---- Farms and food industries
-export type Cargo = 'grain' | 'livestock' | 'fish' | 'food';
-/** What farms and fisheries produce (and plants take in). */
-export const RAW: Cargo[] = ['grain', 'livestock', 'fish'];
+// ---- Farms, mines, forests and the plants in town
+export type Cargo = 'grain' | 'livestock' | 'fish' | 'coal' | 'timber' | 'food' | 'furniture';
+/** What farms, fisheries, mines and logging camps produce (and plants take in). */
+export const RAW: Cargo[] = ['grain', 'livestock', 'fish', 'coal', 'timber'];
 export const CARGO: Record<Cargo, { name: string; unit: string; units: string; icon: string; price: number; freight: number }> = {
   // price: what a processor pays for one unit; freight: the railway's rate per unit per mile
   grain: { name: 'Grain', unit: 'ton', units: 'tons', icon: '🌾', price: 45, freight: 1.0 },
@@ -189,9 +192,24 @@ export const CARGO: Record<Cargo, { name: string; unit: string; units: string; i
   fish: { name: 'Fish', unit: 'ton', units: 'tons', icon: '🐟', price: 50, freight: 1.5 },
   // Bread, flour and meat from the plants, for towns that don't make enough of their own.
   food: { name: 'Food', unit: 'crate', units: 'crates', icon: '🧺', price: 100, freight: 1.4 },
+  coal: { name: 'Coal', unit: 'ton', units: 'tons', icon: '⚫', price: 30, freight: 0.8 },
+  timber: { name: 'Timber', unit: 'ton', units: 'tons', icon: '🪵', price: 35, freight: 1.0 },
+  furniture: { name: 'Furniture', unit: 'piece', units: 'pieces', icon: '🪑', price: 220, freight: 2.0 },
 };
 
-export type IndustryKind = 'grainfarm' | 'ranch' | 'fishery' | 'mill' | 'packer';
+/** What a plant in town makes: food and furniture can go by train; gas and power are used where they're made. */
+export type Product = 'food' | 'furniture' | 'gas' | 'power';
+export const PRODUCTS: Record<Product, { name: string; units: string }> = {
+  food: { name: 'Food', units: 'crates' },
+  furniture: { name: 'Furniture', units: 'pieces' },
+  gas: { name: 'Gas', units: 'units' },
+  power: { name: 'Power', units: 'units' },
+};
+/** Products that travel by train (as the cargo of the same name). */
+export const shipped = (p: Product | undefined): p is 'food' | 'furniture' => p === 'food' || p === 'furniture';
+export const isEnergy = (p: Product | undefined): p is 'gas' | 'power' => p === 'gas' || p === 'power';
+
+export type IndustryKind = 'grainfarm' | 'ranch' | 'fishery' | 'coalmine' | 'logging' | 'mill' | 'packer' | 'gasworks' | 'power' | 'furniture';
 export interface IndustryType {
   id: IndustryKind;
   name: string;
@@ -200,8 +218,11 @@ export interface IndustryType {
   upkeep: number; // per month
   /** Farms: what they grow, and how much a month on ideal land. */
   makes?: Cargo;
-  /** Processors: what they take, how much a month they can handle when built, and food per unit. */
+  /** Processors: what they take, and what they make of it (food per unit, etc.). */
   takes?: Cargo;
+  product?: Product;
+  /** Not built before this year. */
+  year?: number;
   /** Processors: other cargo they take too, and how much of their main input each unit counts as. */
   alsoTakes?: Partial<Record<Cargo, number>>;
   /** Processors: what they make from each input (for their panel). */
@@ -209,7 +230,8 @@ export interface IndustryType {
   /** Half-width of its footprint (default: farm or plant size). */
   size?: number;
   rate: number;
-  food?: number;
+  /** Processors: product made from each unit of input. */
+  yield?: number;
   /** Farms: how well each kind of land suits them (land key -> 0..1.2). */
   land?: Record<string, number>;
   blurb: string;
@@ -221,10 +243,20 @@ export const INDUSTRIES: IndustryType[] = [
     land: { pasture: 1, plains: 0.55, bottomland: 0.6, scrub: 0.45, marsh: 0.2 }, blurb: 'Fenced grazing and a barn. Best on green pasture.' },
   { id: 'fishery', name: 'Fishery', icon: '🐟', cost: 35_000, upkeep: 650, makes: 'fish', rate: 120, size: 1.6,
     blurb: 'Boats, a wharf and a smokehouse on the shore. Best by open water, near fishing grounds. Fish go to a packing plant, or straight to the stores in town.' },
-  { id: 'mill', name: 'Flour mill & bakery', icon: '🍞', cost: 70_000, upkeep: 1_200, takes: 'grain', rate: 150, food: 1, products: { grain: 'Bread and flour' },
+  { id: 'coalmine', name: 'Coal mine', icon: '⛏️', cost: 50_000, upkeep: 900, makes: 'coal', rate: 160, size: 2,
+    land: { coal: 1, rock: 0.3 }, blurb: 'A pithead with its winding tower, an engine house and the spoil heap. Sunk in dark coal country, best by a known seam.' },
+  { id: 'logging', name: 'Logging camp', icon: '🪓', cost: 30_000, upkeep: 600, makes: 'timber', rate: 150,
+    land: { forest: 1, bottomland: 0.2, pasture: 0.1 }, blurb: 'A bunkhouse, a saw shed and log decks in a clearing. Built in thick forest. Towns burn a little timber, and a furniture factory takes far more.' },
+  { id: 'mill', name: 'Flour mill & bakery', icon: '🍞', cost: 70_000, upkeep: 1_200, takes: 'grain', rate: 150, product: 'food', yield: 1, products: { grain: 'Bread and flour' },
     blurb: 'Grinds grain and bakes bread for the town. Built in a town.' },
-  { id: 'packer', name: 'Meat packing plant', icon: '🥩', cost: 80_000, upkeep: 1_400, takes: 'livestock', alsoTakes: { fish: 0.5 }, rate: 85, food: 2, products: { livestock: 'Meat', fish: 'Tinned fish' },
+  { id: 'packer', name: 'Meat packing plant', icon: '🥩', cost: 80_000, upkeep: 1_400, takes: 'livestock', alsoTakes: { fish: 0.5 }, rate: 85, product: 'food', yield: 2, products: { livestock: 'Meat', fish: 'Tinned fish' },
     blurb: 'Turns cattle (and fish) into meat and tinned fish for the town. Built in a town.' },
+  { id: 'gasworks', name: 'Gasworks', icon: '🔥', cost: 55_000, upkeep: 700, takes: 'coal', rate: 120, product: 'gas', yield: 0.5,
+    blurb: 'Bakes coal into gas for street lamps and parlour lights, stored in a round gasholder. Gas can meet up to half a town\'s need for energy; a lit town grows a little faster. Built in a town.' },
+  { id: 'power', name: 'Power station', icon: '⚡', cost: 120_000, upkeep: 1_600, takes: 'coal', rate: 150, product: 'power', yield: 1, year: 1882,
+    blurb: 'Burns coal to make electricity for the whole town: lights, trams and workshops. A powered town grows much faster. Built in a town.' },
+  { id: 'furniture', name: 'Furniture factory', icon: '🪑', cost: 65_000, upkeep: 1_000, takes: 'timber', rate: 90, product: 'furniture', yield: 0.5,
+    blurb: 'Saws, planes and joins timber into chairs, tables and wardrobes. Its town buys what it needs; boxcars carry the rest to other towns. Built in a town.' },
 ];
 export const industryById = (id: string) => INDUSTRIES.find((i) => i.id === id) ?? INDUSTRIES[0];
 
@@ -278,6 +310,22 @@ export const TOWN_GROWTH_SPARE = 0.004;
 /** A food car waiting at a plant's station can buy from the town's own share, down to this much
  *  of what it eats (it still grows, just more slowly). */
 export const FOOD_FLOOR = 0.75;
+/**
+ * Energy: a town wants ENERGY_PER_POP units per person a month. Gas can meet up to GAS_SHARE of
+ * it (lighting); power all of it. Energy sells at ENERGY_PRICE, and a town with all it wants grows
+ * up to ENERGY_GROWTH more a month (half that if it is not well fed).
+ */
+export const ENERGY_PER_POP = 0.03;
+export const GAS_SHARE = 0.5;
+export const ENERGY_PRICE = 140;
+export const ENERGY_GROWTH = 0.008;
+/** Towns burn a little timber (firewood, building), and buy some furniture, per person a month. */
+export const WOOD_PER_POP = 0.004;
+export const WOOD_STORE_PRICE = 45;
+export const FURNITURE_PER_POP = 0.01;
+/** Towns buy a little coal for their stoves and grates, per person a month. */
+export const COAL_PER_POP = 0.005;
+export const COAL_STORE_PRICE = 40;
 /** Freight loaded or unloaded per car per day. */
 export const LOAD_PER_CAR_DAY = 25;
 /** Industries count this far from a station (farms reach out to it from their fields). */

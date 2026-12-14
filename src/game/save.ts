@@ -1,7 +1,7 @@
 import { newBooks, type Books } from './finance';
 import * as THREE from 'three';
 import type { MapConfig } from '../world/regions';
-import { townRadius } from '../world/worldgen';
+import { townRadius, type Town } from '../world/worldgen';
 import type { TileKind } from '../world/expand';
 import type { Industry } from './industry';
 import type { Game, Station, Train } from './game';
@@ -34,7 +34,7 @@ export interface SaveData {
   config: MapConfig;
   company: string;
   game: { money: number; debt?: number; start?: string; day: number; speed: number; month: Game['month']; lastMonth: Game['month']; nextId: number; trainNo: number; books?: Books };
-  towns: { pop: number; base: number; drift: number; history: number[]; fed?: number; eaten?: number }[];
+  towns: { pop: number; base: number; drift: number; history: number[]; fed?: number; eaten?: number; got?: Town['got']; energy?: Town['energy'] }[];
   industries?: Industry[];
   /** Land bought, in order (replayed before the towns are restored). */
   bought?: { tx: number; tz: number; kind: string }[];
@@ -69,7 +69,7 @@ export function serialize(game: Game, slot: Slot): SaveData {
     company: game.company,
     game: { money: game.money, debt: game.debt, start: game.start, day: game.day, speed: game.speed, month: { ...game.month }, lastMonth: { ...game.lastMonth }, nextId: game.nextId, trainNo: game.trainNo, books: structuredClone(game.books) },
     bought: game.world.bought.map((b) => ({ ...b })),
-    towns: game.world.towns.map((t) => ({ pop: t.pop, base: t.base ?? t.pop, drift: t.drift ?? 0, history: t.history ?? [t.pop], fed: t.fed, eaten: t.eaten })),
+    towns: game.world.towns.map((t) => ({ pop: t.pop, base: t.base ?? t.pop, drift: t.drift ?? 0, history: t.history ?? [t.pop], fed: t.fed, eaten: t.eaten, got: t.got ? { ...t.got } : undefined, energy: t.energy })),
     industries: [...game.industries.values()].map((i) => structuredClone(i)),
     net: {
       nextId: game.net.nextId,
@@ -99,7 +99,7 @@ export function restore(game: Game, d: SaveData) {
   d.towns.forEach((s, i) => {
     const t = game.world.towns[i];
     if (!t) return;
-    t.pop = s.pop; t.base = s.base; t.drift = s.drift; t.history = s.history.slice(); t.fed = s.fed; t.eaten = s.eaten;
+    t.pop = s.pop; t.base = s.base; t.drift = s.drift; t.history = s.history.slice(); t.fed = s.fed; t.eaten = s.eaten; t.got = s.got ? { ...s.got } : undefined; t.energy = s.energy;
     t.radius = townRadius(t.pop);
   });
 

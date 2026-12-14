@@ -432,3 +432,89 @@ export function buildFishCar(len: number, wheels: Spinner[]): { obj: THREE.Group
   carTrucks(g, w, len, wheels);
   return { obj: g, setLoad: (f) => { const n = Math.round(Math.max(0, Math.min(1, f)) * barrels.length); barrels.forEach((b, i) => (b.visible = i < n)); } };
 }
+
+const HOPPER = 0xb3b0a6, HOPPER_RIB = 0x938f86, COAL_LOAD = 0x111113;
+
+/**
+ * A coal hopper: a weathered pale-grey open car with sloping hopper ends and ribbed sides (so the
+ * black coal shows plainly), the coal heaped up
+ * inside as it fills.
+ */
+export function buildCoalCar(len: number, wheels: Spinner[]): { obj: THREE.Group; setLoad: (f: number) => void } {
+  const g = new THREE.Group();
+  const w = 0.32, h = 0.22, y0 = 0.2, L = len - 0.05;
+  const body = mat(HOPPER, 0, 0.85), rib = mat(HOPPER_RIB, 0, 0.85); // not metallic: with no reflections that would turn it dark
+  box(g, w + 0.02, 0.035, L, mat(BLACK), 0, y0 - 0.02, 0); // underframe
+  // Two hopper bays sloping to their doors, and the open box above them.
+  for (const z of [-L * 0.25, L * 0.25]) {
+    for (const s of [-1, 1]) { const sl = box(g, w - 0.03, 0.016, L * 0.3, body, 0, y0 - 0.05, z + s * L * 0.07); sl.rotation.x = s * 0.6; }
+    box(g, 0.12, 0.05, 0.08, rib, 0, y0 - 0.1, z);
+  }
+  for (const s of [-1, 1]) {
+    box(g, 0.014, h, L, body, s * (w / 2), y0 + h / 2, 0);
+    for (let k = -2; k <= 2; k++) box(g, 0.02, h, 0.018, rib, s * (w / 2 + 0.008), y0 + h / 2, k * (L / 5));
+    box(g, 0.024, 0.018, L, rib, s * (w / 2), y0 + h, 0);
+  }
+  for (const z of [L / 2, -L / 2]) box(g, w, h, 0.014, body, 0, y0 + h / 2, z);
+  box(g, w - 0.02, 0.014, L - 0.02, mat(0xc9c5b8, 0.1, 0.8), 0, y0 + 0.01, 0); // pale floor: empty shows plainly
+  const heap = shadow(new THREE.Mesh(new THREE.BoxGeometry(w - 0.03, 1, L - 0.03), mat(COAL_LOAD, 0, 1)));
+  g.add(heap);
+  const mound = shadow(new THREE.Mesh(new THREE.SphereGeometry(1, 10, 5, 0, Math.PI * 2, 0, Math.PI / 2), mat(COAL_LOAD, 0, 1)));
+  mound.scale.set((w - 0.04) / 2, 0.06, (L - 0.06) / 2);
+  g.add(mound);
+  carTrucks(g, w, len, wheels);
+  const setLoad = (f: number) => {
+    const fill = Math.max(0, Math.min(1, f)), top = (h - 0.04) * fill;
+    heap.visible = mound.visible = fill > 0.02;
+    heap.scale.y = Math.max(0.001, top);
+    heap.position.y = y0 + 0.02 + top / 2;
+    mound.position.y = y0 + 0.02 + top;
+  };
+  setLoad(0);
+  return { obj: g, setLoad };
+}
+
+/** A log car: a flat car with tall stakes down each side, the logs piling up between them as it loads. */
+export function buildLogCar(len: number, wheels: Spinner[]): { obj: THREE.Group; setLoad: (f: number) => void } {
+  const g = new THREE.Group();
+  const w = 0.32, y0 = 0.2, L = len - 0.04;
+  box(g, w + 0.02, 0.04, L, mat(BLACK), 0, y0 - 0.02, 0);
+  box(g, w, 0.025, L, mat(WOOD, 0, 0.9), 0, y0 + 0.01, 0); // deck
+  for (const s of [-1, 1]) for (let k = -2; k <= 2; k++) box(g, 0.02, 0.26, 0.02, mat(0x3a2a1c, 0, 0.9), s * (w / 2 - 0.01), y0 + 0.13, k * (L / 5));
+  // Logs: three rows of three, filled bottom up.
+  const logs: THREE.Object3D[] = [];
+  const geo = new THREE.CylinderGeometry(0.045, 0.045, L - 0.06, 8).rotateX(Math.PI / 2);
+  const bark = mat(0x5e4632, 0, 1), end = mat(0xc9a678, 0, 0.9);
+  for (let layer = 0; layer < 3; layer++) for (let i = 0; i < 3; i++) {
+    const m = shadow(new THREE.Mesh(geo, [bark, end, end]));
+    m.position.set((i - 1) * 0.095 + (layer % 2 ? 0.02 : 0), y0 + 0.07 + layer * 0.08, 0);
+    m.visible = false;
+    g.add(m); logs.push(m);
+  }
+  carTrucks(g, w, len, wheels);
+  return { obj: g, setLoad: (f) => { const n = Math.round(Math.max(0, Math.min(1, f)) * logs.length); logs.forEach((l, i) => (l.visible = i < n)); } };
+}
+
+const BOX_BROWN = 0x6a3f26, BOX_SEAM = 0x55311d;
+
+/** A boxcar: a plain closed car in oxide brown with a sliding door each side, a peaked roof and a walkway. */
+export function buildBoxcar(len: number, wheels: Spinner[]): { obj: THREE.Group; setLoad: (f: number) => void } {
+  const g = new THREE.Group();
+  const w = 0.32, h = 0.34, y0 = 0.17, L = len - 0.03;
+  const brown = mat(BOX_BROWN, 0.05, 0.75), seam = mat(BOX_SEAM, 0.05, 0.8);
+  box(g, w + 0.02, 0.04, L, mat(BLACK), 0, y0, 0);
+  box(g, w, h, L, brown, 0, y0 + h / 2 + 0.02, 0);
+  for (const s of [-1, 1]) {
+    for (let k = -5; k <= 5; k++) if (Math.abs(k) > 1) box(g, 0.004, h - 0.02, 0.008, seam, s * (w / 2 + 0.002), y0 + h / 2 + 0.02, k * (L / 12));
+    box(g, 0.012, h * 0.85, 0.22, brown, s * (w / 2 + 0.006), y0 + h * 0.48, 0.02); // sliding door
+    for (const dz of [-0.06, 0.02, 0.1]) box(g, 0.016, h * 0.85, 0.01, seam, s * (w / 2 + 0.012), y0 + h * 0.48, dz);
+    box(g, 0.018, 0.014, 0.46, mat(IRON, 0.5), s * (w / 2 + 0.016), y0 + h - 0.01, 0.02); // door track
+  }
+  for (const s of [-1, 1]) {
+    const roof = box(g, w / 2 + 0.03, 0.016, L + 0.03, mat(ROOF_GREY, 0.1, 0.8), s * (w / 4 + 0.005), y0 + h + 0.03, 0);
+    roof.rotation.z = -s * 0.12;
+  }
+  box(g, 0.06, 0.012, L, mat(WOOD, 0, 0.9), 0, y0 + h + 0.05, 0);
+  carTrucks(g, w, len, wheels);
+  return { obj: g, setLoad: () => {} };
+}
