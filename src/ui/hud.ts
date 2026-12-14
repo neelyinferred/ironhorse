@@ -3,17 +3,17 @@ import { LANDS, RESOURCES } from '../world/land';
 import type { Game } from '../game/game';
 import { el, fmtMoney } from '../core/util';
 
-export type Tool = 'inspect' | 'track' | 'station' | 'double' | 'crossover' | 'commodities' | 'goods' | 'bulldoze' | 'route';
+export type Tool = 'inspect' | 'track' | 'station' | 'double' | 'crossover' | 'commodities' | 'industry' | 'bulldoze' | 'route';
 
 export const TOOLS: { id: Tool; label: string; key: string; icon: string; hint: string }[] = [
-  { id: 'inspect', label: 'Inspect', key: 'I', icon: '&#9906;', hint: 'Click a train, station, town, farm or plant for details. Drag to pan, right-drag to rotate, scroll to zoom. Arrow keys pan and Q/E rotate too.' },
+  { id: 'inspect', label: 'Inspect', key: '?', icon: '&#9906;', hint: 'Click a train, station, town, farm or plant for details. Drag to pan, right-drag to rotate, scroll to zoom. Arrow keys pan and Q/E rotate too.' },
   { id: 'track', label: 'Lay Track', key: 'R', icon: '&#9552;', hint: 'Click to start, click again to lay a section. Keep clicking to continue. Right-click or Esc to stop. Start on existing track to branch off.' },
   { id: 'double', label: 'Double Track', key: 'R', icon: '&#8214;', hint: 'Click a single-track section to lay a second track beside it. Trains keep right, so they pass each other anywhere along it. Stations on double track get two platforms and crossovers at each end.' },
   { id: 'crossover', label: 'Crossover', key: 'R', icon: '&#10799;', hint: 'Click double track to add a crossover with a signal each way. It splits a long stretch into sections, so trains following each other can run closer together.' },
   { id: 'bulldoze', label: 'Bulldoze', key: 'R', icon: '&#10006;', hint: 'Click a track section or crossover to remove it (half the cost refunded). Stations, farms and plants have a Demolish button in their panels.' },
   { id: 'station', label: 'Station', key: 'S', icon: '&#128649;', hint: 'Click on your track near a town. The circle shows which towns the station will serve. Pick Freight stop in the panel for a cheap loading dock out by the farms.' },
   { id: 'commodities', label: 'Commodities', key: 'C', icon: '&#127806;', hint: 'Pick what to build in the panel, then click the map. Farms go on good open land, fisheries on a shore, mines in coal country and logging camps in forest. A freight stop beside it, and a train with the right cars, carries what it makes.' },
-  { id: 'goods', label: 'Goods', key: 'G', icon: '&#127981;', hint: 'Pick what to build in the panel, then click in a town (one of each kind per town). A station near it brings in the raw materials it needs by train.' },
+  { id: 'industry', label: 'Industry', key: 'I', icon: '&#127981;', hint: 'Pick what to build in the panel, then click in a town (one of each kind per town). A station near it brings in the raw materials it needs by train.' },
 ];
 /** The tools grouped under the Tracks button, in the order key 2 steps through them. */
 export const TRACK_TOOLS: Tool[] = ['track', 'double', 'crossover', 'bulldoze'];
@@ -97,7 +97,7 @@ export class Hud {
     trains.onclick = () => this.onTrains();
     toolbar.appendChild(trains);
     toolbar.appendChild(button(byId('commodities')));
-    toolbar.appendChild(button(byId('goods')));
+    toolbar.appendChild(button(byId('industry')));
 
     this.panel.addEventListener('pointerdown', () => (this.panelPressed = true));
     window.addEventListener('pointerup', () => setTimeout(() => (this.panelPressed = false), 0));

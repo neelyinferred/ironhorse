@@ -2399,7 +2399,7 @@ export class Game {
       this.yearEnd(Math.floor(page.i / 12));
       const year = B.START_YEAR + this.books.open.i / 12;
       this.discover(year);
-      for (const ty of B.INDUSTRIES) if (ty.year === year) this.message(`${year}: the ${ty.name.toLowerCase()} has arrived! ${ty.blurb.split('.')[0]}. Build one with ${ty.makes ? 'Commodities (C)' : 'Goods (G)'}.`, 'good');
+      for (const ty of B.INDUSTRIES) if (ty.year === year) this.message(`${year}: the ${ty.name.toLowerCase()} has arrived! ${ty.blurb.split('.')[0]}. Build one with ${ty.makes ? 'Commodities (C)' : 'Industry (I)'}.`, 'good');
     }
     this.lastMonth = this.month;
     this.month = { income: 0, upkeep: 0, build: 0 };
