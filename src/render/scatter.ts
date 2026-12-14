@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { Heightmap } from '../world/heightmap';
+import type { HeightField } from '../world/heightmap';
 import type { World } from '../world/worldgen';
 import { mulberry32 } from '../core/rng';
 import { hipRoof } from './geom';
@@ -18,6 +18,12 @@ export class Scatter {
   private zero = new THREE.Matrix4().makeScale(0, 0, 0);
 
   add(item: Item) { this.items.push(item); }
+
+  /** Take in another scatter's things (new land's trees or towns). */
+  absorb(other: Scatter) {
+    this.items.push(...other.items);
+    for (const c of [...other.group.children]) this.group.add(c);
+  }
 
   clearNear(pts: THREE.Vector3[], r: number) {
     if (!pts.length) return;
@@ -43,10 +49,10 @@ function place(mesh: THREE.InstancedMesh, i: number, x: number, y: number, z: nu
   mesh.setMatrixAt(i, tmp.matrix);
 }
 
-export function buildForest(world: World): Scatter {
+export function buildForest(world: World, trees = world.trees, salt = 0): Scatter {
   const sc = new Scatter();
-  const trees = world.trees, hm = world.hm;
-  const rand = mulberry32(world.config.seed + 17);
+  const hm = world.hm;
+  const rand = mulberry32(world.config.seed + 17 + salt);
   const mat = (c: number) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.9, flatShading: true });
   const trunks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.05, 0.07, 0.35, 5).translate(0, 0.17, 0), mat(0x5b4129), trees.length);
   const nCon = trees.filter((t) => t.conifer).length;
@@ -75,14 +81,14 @@ export function buildForest(world: World): Scatter {
 const WALLS = [0xe8dcc0, 0xd9c3a0, 0xc98f6b, 0xb5654a, 0xe2e2d8, 0xa8836a, 0xcfb08a];
 const ROOFS = [0x7a3b2e, 0x5b4a42, 0x8a5a3c, 0x4d5560, 0x6b3a30];
 
-export function buildTowns(world: World, hm: Heightmap): Scatter {
+export function buildTowns(world: World, hm: HeightField, towns = world.towns): Scatter {
   const sc = new Scatter();
   type House = { x: number; z: number; y: number; rot: number; w: number; d: number; h: number; roof: number; wall: number; roofC: number; spire?: boolean };
   const houses: House[] = [];
-  for (const town of world.towns) {
+  for (const town of towns) {
     const rand = mulberry32(world.config.seed * 31 + town.id);
     const grid = rand() * Math.PI;
-    const count = Math.max(4, Math.min(70, Math.round(town.pop / 160)));
+    const count = Math.max(4, Math.min(town.pop > 12000 ? 150 : 70, Math.round(town.pop / 160)));
     const placed: House[] = [];
     if (town.pop > 3000) {
       placed.push({ x: town.x, z: town.z, y: hm.get(town.x, town.z), rot: grid, w: 0.42, d: 0.42, h: 1.25, roof: 0.7, wall: 0xd8d0c0, roofC: 0x4d5560, spire: true });

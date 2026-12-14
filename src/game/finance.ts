@@ -21,6 +21,7 @@ export const BUILD = {
   platforms: 'Platform tracks',
   crossovers: 'Crossovers',
   trains: 'Trains and refits',
+  land: 'Land',
 } as const;
 export type UpkeepKey = keyof typeof UPKEEP;
 export type BuildKey = keyof typeof BUILD;

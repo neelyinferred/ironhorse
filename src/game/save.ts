@@ -2,6 +2,7 @@ import { newBooks, type Books } from './finance';
 import * as THREE from 'three';
 import type { MapConfig } from '../world/regions';
 import { townRadius } from '../world/worldgen';
+import type { TileKind } from '../world/expand';
 import type { Game, Station, Train } from './game';
 import type { Leg, TEdge, TNode } from './track';
 
@@ -33,6 +34,8 @@ export interface SaveData {
   company: string;
   game: { money: number; debt?: number; start?: string; day: number; speed: number; month: Game['month']; lastMonth: Game['month']; nextId: number; trainNo: number; books?: Books };
   towns: { pop: number; base: number; drift: number; history: number[] }[];
+  /** Land bought, in order (replayed before the towns are restored). */
+  bought?: { tx: number; tz: number; kind: string }[];
   net: { nextId: number; nodes: TNode[]; edges: SavedEdge[]; splitFrom: [number, [number, number]][] };
   stations: (Omit<Station, 'dir'> & { dir: [number, number] })[];
   trains: (Omit<Train, 'leg' | 'runs' | 'held' | 'gates'> & { leg: SavedLeg | null })[];
@@ -63,6 +66,7 @@ export function serialize(game: Game, slot: Slot): SaveData {
     config: game.world.config,
     company: game.company,
     game: { money: game.money, debt: game.debt, start: game.start, day: game.day, speed: game.speed, month: { ...game.month }, lastMonth: { ...game.lastMonth }, nextId: game.nextId, trainNo: game.trainNo, books: structuredClone(game.books) },
+    bought: game.world.bought.map((b) => ({ ...b })),
     towns: game.world.towns.map((t) => ({ pop: t.pop, base: t.base ?? t.pop, drift: t.drift ?? 0, history: t.history ?? [t.pop] })),
     net: {
       nextId: game.net.nextId,
@@ -88,6 +92,7 @@ export function restore(game: Game, d: SaveData) {
   game.month = { ...g.month }; game.lastMonth = { ...g.lastMonth };
   game.nextId = g.nextId; game.trainNo = g.trainNo;
 
+  for (const b of d.bought ?? []) game.landAdded(b.tx, b.tz, b.kind as TileKind, true);
   d.towns.forEach((s, i) => {
     const t = game.world.towns[i];
     if (!t) return;

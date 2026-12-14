@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { World, Town } from '../world/worldgen';
 import { RESOURCES, type Deposit } from '../world/land';
+import { addTile, canBuy, surveyTile, TILE_KINDS, type TileKind } from '../world/expand';
 import { townRadius } from '../world/worldgen';
 import { TrackNet, legSlope, legSpeedCap, bridgeLength, tunnelLength, LANE, type Endpoint, type Leg, type Plan, type TEdge } from './track';
 import { BlockSystem, throatKey, type Run } from './blocks';
@@ -183,6 +184,7 @@ export type GameEvent =
   | { type: 'revenue'; pos: THREE.Vector3; amount: number }
   | { type: 'towns' }
   | { type: 'deposits' } // a resource was discovered (oil)
+  | { type: 'tileAdded'; tx: number; tz: number; towns: Town[] } // land bought: the map grew
   | { type: 'monthEnd' }
   | { type: 'edgeUpgraded'; edge: TEdge }
   | { type: 'bridgeChanged'; edge: TEdge; index: number }
@@ -385,7 +387,44 @@ export class Game {
     for (const n of this.net.nodes.values()) if (n.crossover) v += B.CROSSOVER_COST;
     for (const st of this.stations.values()) v += B.STATION_COST + Math.max(0, (st.tracks ?? 2) - 2) * B.PLATFORM_TRACK_COST;
     for (const t of this.trains.values()) v += this.consistCost(t.engine, t.consist);
+    v += this.landValue();
     return v;
+  }
+
+  /** What the land bought so far cost. */
+  landValue(): number {
+    let v = 0;
+    for (let i = 0; i < this.world.bought.length; i++) v += B.landPrice(i);
+    return v;
+  }
+
+  // ---------------------------------------------------------------- land
+
+  /** Price of the next tile of land. */
+  landPrice(): number { return B.landPrice(this.world.bought.length); }
+
+  /** Buy the tile next to the map at (tx, tz). */
+  buyLand(tx: number, tz: number): boolean {
+    if (!canBuy(this.world, tx, tz)) { this.message('That land is not for sale', 'bad'); return false; }
+    const price = this.landPrice();
+    if (price > this.money) { this.message(`Not enough money (${fmtMoney(price)} needed)`, 'bad'); return false; }
+    const kind = surveyTile(this.world, tx, tz);
+    this.spend(price, 'land');
+    this.landAdded(tx, tz, kind);
+    this.message(`Bought the ${TILE_KINDS[kind].name.toLowerCase()} ${this.compassOf(tx, tz)}`, 'good');
+    return true;
+  }
+
+  /** Grow the map (bought now, or replayed from a save). */
+  landAdded(tx: number, tz: number, kind: TileKind, restoring = false) {
+    const towns = addTile(this.world, tx, tz, kind);
+    for (const t of towns) { t.base = t.pop; t.drift = 0; t.history = [t.pop]; }
+    if (!restoring) this.emit({ type: 'tileAdded', tx, tz, towns });
+  }
+
+  private compassOf(tx: number, tz: number): string {
+    const ns = tz < 0 ? 'north' : tz > 0 ? 'south' : '', ew = tx < 0 ? 'west' : tx > 0 ? 'east' : '';
+    return `to the ${ns}${ns && ew ? '-' : ''}${ew}`;
   }
 
   /** Cash and what the company owns, less what it owes. */

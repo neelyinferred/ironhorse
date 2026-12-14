@@ -10,9 +10,13 @@ export class View {
   camera: THREE.PerspectiveCamera;
   controls: MapControls;
   private keys = new Set<string>();
+  private sun: THREE.DirectionalLight;
+  /** The camera's target stays over this box (the map). */
+  bounds = { x0: 0, z0: 0, x1: 0, z1: 0 };
 
-  constructor(private container: HTMLElement, private size: number) {
+  constructor(private container: HTMLElement, size: number) {
     const c = size / 2;
+    this.bounds = { x0: 0, z0: 0, x1: size, z1: size };
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     this.renderer.setSize(container.clientWidth, container.clientHeight);
@@ -45,7 +49,7 @@ export class View {
     this.controls.zoomToCursor = true;
 
     this.scene.add(new THREE.HemisphereLight(0xdcecff, 0x6b5a3a, 1.1));
-    const sun = new THREE.DirectionalLight(0xfff1d6, 2.2);
+    const sun = this.sun = new THREE.DirectionalLight(0xfff1d6, 2.2);
     sun.position.set(c - 70, 110, c - 50);
     sun.target.position.set(c, 0, c);
     sun.castShadow = true;
@@ -94,13 +98,17 @@ export class View {
       cam.position.copy(tgt).add(off);
     }
     // Keep the view over the map.
-    const m = this.size;
-    const cx = THREE.MathUtils.clamp(tgt.x, 0, m), cz = THREE.MathUtils.clamp(tgt.z, 0, m);
+    const b = this.bounds;
+    const cx = THREE.MathUtils.clamp(tgt.x, b.x0, b.x1), cz = THREE.MathUtils.clamp(tgt.z, b.z0, b.z1);
     if (cx !== tgt.x || cz !== tgt.z) {
       cam.position.x += cx - tgt.x; cam.position.z += cz - tgt.z;
       tgt.x = cx; tgt.z = cz;
     }
     this.controls.update();
+    // The sun's shadows cover the ground round wherever the camera looks (snapped, so they don't shimmer).
+    const sx = Math.round(tgt.x / 8) * 8, sz = Math.round(tgt.z / 8) * 8;
+    this.sun.target.position.set(sx, 0, sz);
+    this.sun.position.set(sx - 70, 110, sz - 50);
   }
 
   render() {

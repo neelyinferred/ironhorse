@@ -136,6 +136,14 @@ export const MIN_STATION_GAP = 2 * CATCHMENT;
 // straight grade from one end of new track to the other, the track goes through it instead of over.
 export const TUNNEL_PER_UNIT = 14_000;
 export const TUNNEL_UPKEEP = 40; // per unit per month
+
+// ---- Land: the map grows a tile at a time, each dearer than the last.
+export const LAND_PRICE = 250_000;
+export const LAND_GROWTH = 1.6;
+/** Price of the next tile after `bought` have been bought. */
+export function landPrice(bought: number): number {
+  return Math.round((LAND_PRICE * Math.pow(LAND_GROWTH, bought)) / 10_000) * 10_000;
+}
 export const TUNNEL_MIN_COVER = 1;
 
 // Bridges: any water crossing or tall gap needs one.

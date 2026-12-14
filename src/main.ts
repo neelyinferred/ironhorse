@@ -162,7 +162,25 @@ function start(cfg: MapConfig, company: string, save?: SaveData | string) {
   // ?land=x,z shows what the ground is like there.
   const landAtParam = new URLSearchParams(location.search).get('land')?.split(',').map(Number);
   if (landAtParam?.length === 2) c.selection = { kind: 'land', x: landAtParam[0], z: landAtParam[1] };
-  if (selT || town || landAtParam) c.renderPanel(true);
+  // ?buy=1,0;0,-1 buys those tracts of land (dev money); ?buysel=tx,tz opens the offer for one; ?landtip=N shows the Nth marker's tip.
+  const P = new URLSearchParams(location.search);
+  for (const b of (P.get('buy') ?? '').split(';').filter(Boolean)) {
+    const [bx, bz] = b.split(',').map(Number);
+    const p = game.landPrice();
+    game.money += p; game.buyLand(bx, bz) || (game.money -= p);
+  }
+  const buySel = P.get('buysel')?.split(',').map(Number);
+  if (buySel?.length === 2) c.selection = { kind: 'buy', tx: buySel[0], tz: buySel[1] };
+  if (P.get('landtip')) setTimeout(() => document.querySelectorAll('.land-marker')[Number(P.get('landtip')) - 1]?.classList.add('show'), 300);
+  // ?look=x,z[,dist] aims the camera there from above.
+  const look = P.get('look')?.split(',').map(Number);
+  if (look && look.length >= 2) {
+    const ctl = view.view.controls;
+    const off = view.view.camera.position.clone().sub(ctl.target).setLength(look[2] || 120);
+    ctl.target.set(look[0], 0, look[1]);
+    view.view.camera.position.copy(ctl.target).add(off);
+  }
+  if (selT || town || landAtParam || buySel) c.renderPanel(true);
   if (new URLSearchParams(location.search).get('saves')) openSaves();
   // ?finance=year (or month, lastMonth, lastYear, all) opens the report there; &finhover=N points at month N.
   const fin = new URLSearchParams(location.search).get('finance');

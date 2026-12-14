@@ -6,9 +6,10 @@ import { Hud, escapeHtml, type Tool } from './hud';
 import { GRADE_DISPLAY, bridgeLength, type Endpoint, type Plan } from '../game/track';
 import * as B from '../game/balance';
 import { landAt, landInfo, RESOURCES } from '../world/land';
+import { canBuy, surveyTile, TILE_KINDS } from '../world/expand';
 import { fmtMoney } from '../core/util';
 
-type Selection = { kind: 'train' | 'station' | 'town' | 'consist'; id: number } | { kind: 'bridge'; id: number; idx: number } | { kind: 'land'; x: number; z: number } | { kind: 'trains' } | null;
+type Selection = { kind: 'train' | 'station' | 'town' | 'consist'; id: number } | { kind: 'buy'; tx: number; tz: number } | { kind: 'bridge'; id: number; idx: number } | { kind: 'land'; x: number; z: number } | { kind: 'trains' } | null;
 
 /** Turns mouse/keyboard input into game actions for the active tool. */
 export class Controller {
@@ -65,6 +66,15 @@ export class Controller {
       else if (k === 't') this.openTrains();
       else if (k === 'escape') this.cancel();
       else if (k === ' ') { e.preventDefault(); this.hud.togglePause(); }
+    });
+
+    gv.onLandMarker = (tx, tz) => {
+      if (this.tool !== 'inspect') this.setTool('inspect');
+      this.selection = { kind: 'buy', tx, tz };
+      this.renderPanel(true);
+    };
+    game.on((e) => {
+      if (e.type === 'tileAdded' && this.selection?.kind === 'buy') { this.selection = null; this.renderPanel(true); }
     });
 
     hud.onTool = (t) => this.setTool(t);
@@ -401,6 +411,7 @@ export class Controller {
   private panelAction(e: MouseEvent) {
     const btn = (e.target as HTMLElement).closest<HTMLElement>('[data-act]');
     if (!btn) return;
+    if (btn.tagName === 'A') e.preventDefault();
     const act = btn.dataset.act!, id = Number(btn.dataset.id);
     const game = this.game;
     switch (act) {
@@ -516,6 +527,12 @@ export class Controller {
       case 'demolish-station': game.removeStation(id); this.selection = null; break;
       case 'add-platform': game.addPlatformTrack(id); break;
       case 'close': this.selection = null; this.follow = null; break;
+      case 'buy-land': {
+        const sel = this.selection;
+        if (sel?.kind === 'buy') game.buyLand(sel.tx, sel.tz);
+        break;
+      }
+      case 'open-finance': this.hud.onFinance(); break;
     }
     this.renderPanel(true);
   }
@@ -667,6 +684,23 @@ export class Controller {
         <p class="muted small">Track costs more to lay through forest (clearing), rock (cuttings) and marsh (fill) than across open farmland.</p>`;
     }
     if (!sel) return null;
+
+    if (sel.kind === 'buy') {
+      const { tx, tz } = sel;
+      if (!canBuy(g.world, tx, tz)) return null;
+      const kind = TILE_KINDS[surveyTile(g.world, tx, tz)];
+      const price = g.landPrice(), short = price > g.money;
+      const where = `${tz < 0 ? 'north' : tz > 0 ? 'south' : ''}${tz && tx ? '-' : ''}${tx < 0 ? 'west' : tx > 0 ? 'east' : ''}`;
+      return `${close}<h3>Land to the ${where}</h3>
+        <p class="muted">A tract the size of the original map, on offer from the territorial land office.</p>
+        <dl><dt>Price</dt><dd>${fmtMoney(price)}</dd>
+        <dt>Survey</dt><dd>${kind.name}</dd>
+        <dt>Towns</dt><dd>about ${kind.towns}</dd></dl>
+        <p>${kind.blurb}</p>
+        <button class="btn primary wide" data-act="buy-land" ${short ? 'disabled' : ''}>Buy for ${fmtMoney(price)}</button>
+        ${short ? `<p class="muted small">You have ${fmtMoney(Math.max(0, g.money))}. <a href="#" class="link" data-act="open-finance">Borrow from the bank</a> to make up the rest.</p>` : ''}
+        <p class="muted small">Land counts toward the company's worth at what it cost. Each purchase raises the price of the next, and the map can grow to three tracts a side.</p>`;
+    }
 
     if (sel.kind === 'land') {
       const li = landInfo(landAt(g.world.land, sel.x, sel.z));

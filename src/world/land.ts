@@ -1,4 +1,4 @@
-import { Heightmap, SEA } from './heightmap';
+import { Heightmap, SEA, TileGrid } from './heightmap';
 import { makeNoise2D, fbm } from '../core/noise';
 import { mulberry32, type Rand } from '../core/rng';
 import type { MapConfig } from './regions';
@@ -78,7 +78,7 @@ export interface Deposit {
 }
 
 /** How each map leans: wetter or drier, more or less coal and ore. */
-interface Bias { moist: number; coal: number; ore: number }
+export interface Bias { moist: number; coal: number; ore: number }
 const BIAS: Record<string, Bias> = {
   valley: { moist: 0, coal: -0.04, ore: -0.1 },
   ridge: { moist: -0.05, coal: 0.1, ore: 0.15 },
@@ -113,16 +113,34 @@ export interface LandMap {
   open: Float32Array;
 }
 
-export function landAt(m: LandMap, x: number, z: number): number {
+/** The land of the whole map: one LandMap per tile, read in world coordinates. */
+export class WorldLand {
+  tiles = new TileGrid<LandMap>();
+  at(x: number, z: number): number {
+    const { item, lx, lz } = this.tiles.locate(Math.round(x), Math.round(z));
+    return item.cells[lz * item.n + lx];
+  }
+}
+
+/** The land at a spot: world coordinates for the whole map, or a tile's own coordinates for one tile. */
+export function landAt(m: LandMap | WorldLand, x: number, z: number): number {
+  if (m instanceof WorldLand) return m.at(x, z);
   const ix = Math.max(0, Math.min(m.n - 1, Math.round(x))), iz = Math.max(0, Math.min(m.n - 1, Math.round(z)));
   return m.cells[iz * m.n + ix];
 }
 
-export function generateLand(hm: Heightmap, config: MapConfig): LandMap {
+/** How the first map leans. */
+export function regionBias(config: MapConfig): Bias {
+  return (config.kind === 'region' ? BIAS[config.regionId] : undefined) ?? { moist: 0, coal: 0, ore: 0 };
+}
+
+/** Land for one tile. `salt` gives later tiles their own random stream; `lean` overrides the map's bias. */
+export function generateLand(hm: Heightmap, config: MapConfig, salt = 0, lean?: Bias | ((x: number, z: number) => Bias), ox = 0, oz = 0): LandMap {
   const n = hm.n;
-  const rand: Rand = mulberry32((config.seed ^ 0x5eed1a4d) >>> 0);
+  const rand: Rand = mulberry32((config.seed ^ 0x5eed1a4d ^ salt) >>> 0);
   const moistN = makeNoise2D(rand), oreN = makeNoise2D(rand), coalN = makeNoise2D(rand), fieldN = makeNoise2D(rand);
-  const bias = (config.kind === 'region' ? BIAS[config.regionId] : undefined) ?? { moist: 0, coal: 0, ore: 0 };
+  const fixed = typeof lean === 'function' ? null : lean ?? regionBias(config);
+  const biasAt = typeof lean === 'function' ? lean : () => fixed!;
   const wet = waterDistance(hm, 24);
   // Open water: how far a water cell is from land.
   const open = new Float32Array(n * n);
@@ -137,10 +155,11 @@ export function generateLand(hm: Heightmap, config: MapConfig): LandMap {
       const i = z * n + x, h = hm.h[i];
       if (h < SEA) { cells[i] = LAND.water; continue; }
       const s = hm.slope(x, z), w = wet[i];
-      const moist = fbm(moistN, x / 34, z / 34, 3) + bias.moist + (w < 5 ? 0.12 : 0) - (h > 9 ? 0.15 : 0);
-      const ore = fbm(oreN, x / 20, z / 20, 3) + bias.ore;
-      const coal = fbm(coalN, x / 26, z / 26, 3) + bias.coal;
-      const field = fbm(fieldN, x / 16, z / 16, 2);
+      const wx = x + ox, wz = z + oz, bias = biasAt(x, z);
+      const moist = fbm(moistN, wx / 34, wz / 34, 3) + bias.moist + (w < 5 ? 0.12 : 0) - (h > 9 ? 0.15 : 0);
+      const ore = fbm(oreN, wx / 20, wz / 20, 3) + bias.ore;
+      const coal = fbm(coalN, wx / 26, wz / 26, 3) + bias.coal;
+      const field = fbm(fieldN, wx / 16, wz / 16, 2);
       let k: number;
       if (h < 0.45) k = LAND.beach;
       else if (h > 13) k = LAND.alpine;
@@ -173,8 +192,8 @@ export function generateLand(hm: Heightmap, config: MapConfig): LandMap {
 }
 
 /** Pick spread-out places in the heart of each kind of land for its raw material. */
-export function placeDeposits(m: LandMap, config: MapConfig, avoid: { x: number; z: number; r: number }[]): Deposit[] {
-  const rand: Rand = mulberry32((config.seed ^ 0x0de9051) >>> 0);
+export function placeDeposits(m: LandMap, config: MapConfig, avoid: { x: number; z: number; r: number }[], salt = 0, firstId = 1): Deposit[] {
+  const rand: Rand = mulberry32((config.seed ^ 0x0de9051 ^ salt) >>> 0);
   const n = m.n, out: Deposit[] = [];
   const core = (x: number, z: number, k: number, r: number) => {
     let c = 0, t = 0;
@@ -204,7 +223,7 @@ export function placeDeposits(m: LandMap, config: MapConfig, avoid: { x: number;
     for (const c of cands) {
       if (mine.length >= want[kind]) break;
       if (out.concat(mine).some((d) => Math.hypot(d.x - c.x, d.z - c.z) < (d.kind === kind ? 22 : 7))) continue;
-      mine.push({ id: out.length + mine.length + 1, kind, x: c.x + 0.5, z: c.z + 0.5, richness: Math.round((0.6 + rand() * 0.8) * 100) / 100, ...(kind === 'oil' ? { foundYear: 1855 + Math.floor(rand() * 45) } : {}) });
+      mine.push({ id: firstId + out.length + mine.length, kind, x: c.x + 0.5, z: c.z + 0.5, richness: Math.round((0.6 + rand() * 0.8) * 100) / 100, ...(kind === 'oil' ? { foundYear: 1855 + Math.floor(rand() * 45) } : {}) });
     }
     out.push(...mine);
   }

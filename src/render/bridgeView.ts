@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { Heightmap } from '../world/heightmap';
+import type { HeightField } from '../world/heightmap';
 import { STEP } from '../game/track';
 import { bandGeometry, yawForX } from './geom';
 
@@ -61,7 +61,7 @@ function piers(from: number, to: number, target: number): number[] {
  * Build the structure for one bridge. `pts` are the edge's track points,
  * [from, to] the bridge's range.
  */
-export function buildBridge(type: string, pts: THREE.Vector3[], from: number, to: number, hm: Heightmap, double: boolean): THREE.Group {
+export function buildBridge(type: string, pts: THREE.Vector3[], from: number, to: number, hm: HeightField, double: boolean): THREE.Group {
   const g = new THREE.Group();
   const hw = double ? 0.62 : 0.32; // half deck width
   const side = (i: number) => {

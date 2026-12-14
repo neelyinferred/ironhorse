@@ -55,7 +55,7 @@ function meander(ctx: GenCtx, ctrl: Pt[], jitter: number, wiggle: number): Pt[] 
   });
 }
 
-function distTo(path: Pt[], x: number, z: number): number {
+export function distTo(path: Pt[], x: number, z: number): number {
   let best = Infinity;
   for (const p of path) {
     const d = (p[0] - x) ** 2 + (p[1] - z) ** 2;
@@ -65,7 +65,7 @@ function distTo(path: Pt[], x: number, z: number): number {
 }
 
 /** Lower land toward a river and cut a channel below sea level. */
-function carveRiver(h: number, d: number, valley = 28, width = 2.6): number {
+export function carveRiver(h: number, d: number, valley = 28, width = 2.6): number {
   const vf = smoothstep(2, valley, d);
   h = 0.6 + (h - 0.6) * (0.3 + 0.7 * vf);
   const ch = smoothstep(width * 0.45, width * 1.25, d);

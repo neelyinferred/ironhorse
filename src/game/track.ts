@@ -1,7 +1,7 @@
 import * as THREE from 'three';
-import { Heightmap, SEA } from '../world/heightmap';
+import { SEA, type HeightField } from '../world/heightmap';
 import * as B from './balance';
-import { landAt, landInfo, type LandMap } from '../world/land';
+import { landAt, landInfo, type LandMap, type WorldLand } from '../world/land';
 
 export const STEP = 0.25; // spacing of points along track
 export const DECK = SEA + 0.55; // bridge deck height over water
@@ -114,9 +114,9 @@ export class TrackNet {
   nextId = 1;
 
   /** What the land is like: sets what track costs to lay across it. */
-  land?: LandMap;
+  land?: LandMap | WorldLand;
 
-  constructor(public hm: Heightmap) {}
+  constructor(public hm: HeightField) {}
 
   addNode(x: number, y: number, z: number): TNode {
     const node: TNode = { id: this.nextId++, x, y, z, edges: [] };

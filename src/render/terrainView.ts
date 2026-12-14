@@ -1,7 +1,7 @@
 import * as THREE from 'three';
-import { Heightmap, SEA } from '../world/heightmap';
+import { Heightmap, SEA, TILE, type Terrain } from '../world/heightmap';
 import { smoothstep } from '../core/util';
-import { LANDS, LAND, type LandMap } from '../world/land';
+import { LANDS, LAND, type LandMap, type WorldLand } from '../world/land';
 
 const col = (hex: number) => new THREE.Color(hex);
 const DEEP = col(0x5d5440), SAND = col(0xd6c594), GRASS_LO = col(0x6f9b45), GRASS_MID = col(0x87a556);
@@ -13,8 +13,8 @@ function hash(x: number, z: number) {
   return s - Math.floor(s);
 }
 
-/** Terrain surface, water, and the "model table" base it sits on. */
-export function buildTerrain(hm: Heightmap, land?: LandMap): THREE.Group {
+/** One tile's ground and water, placed at its offset in the world. */
+function buildSurface(hm: Heightmap, land: LandMap | undefined, ox: number, oz: number): THREE.Group {
   const n = hm.n, g = new THREE.Group();
   const pos = new Float32Array(n * n * 3), colors = new Float32Array(n * n * 3);
   const c = new THREE.Color();
@@ -34,7 +34,7 @@ export function buildTerrain(hm: Heightmap, land?: LandMap): THREE.Group {
     // Farmland is a patchwork of fields: each block a slightly different crop or stubble.
     const k = land!.cells[z * n + x];
     if (k === LAND.plains || k === LAND.bottomland) {
-      const f = hash(Math.floor(x / 4) * 7.3, Math.floor(z / 3) * 3.1);
+      const f = hash(Math.floor((x + ox) / 4) * 7.3, Math.floor((z + oz) / 3) * 3.1);
       out.offsetHSL((f - 0.5) * 0.04, (f - 0.5) * 0.12, (f - 0.5) * 0.1);
     }
     return out;
@@ -42,7 +42,7 @@ export function buildTerrain(hm: Heightmap, land?: LandMap): THREE.Group {
   for (let z = 0; z < n; z++) {
     for (let x = 0; x < n; x++) {
       const i = z * n + x, h = hm.h[i];
-      pos[i * 3] = x; pos[i * 3 + 1] = h; pos[i * 3 + 2] = z;
+      pos[i * 3] = x + ox; pos[i * 3 + 1] = h; pos[i * 3 + 2] = z + oz;
       if (h < SEA - 0.05) c.copy(SAND).lerp(DEEP, Math.min(1, (SEA - h) / 1.5));
       else if (h < 0.45) c.copy(SAND);
       else {
@@ -51,7 +51,7 @@ export function buildTerrain(hm: Heightmap, land?: LandMap): THREE.Group {
           const t = Math.min(1, (h - 0.45) / 7);
           if (t < 0.5) c.copy(GRASS_LO).lerp(GRASS_MID, t * 2); else c.copy(GRASS_MID).lerp(GRASS_HI, (t - 0.5) * 2);
         }
-        c.offsetHSL(0, 0, (hash(x, z) - 0.5) * 0.04);
+        c.offsetHSL(0, 0, (hash(x + ox, z + oz) - 0.5) * 0.04);
         c.lerp(ROCK, smoothstep(0.55, 1.15, hm.slope(x, z)));
         c.lerp(ROCK, smoothstep(9, 13, h) * 0.6);
         c.lerp(SNOW, smoothstep(14, 17, h));
@@ -78,43 +78,73 @@ export function buildTerrain(hm: Heightmap, land?: LandMap): THREE.Group {
   // Water.
   const size = n - 1;
   const water = new THREE.Mesh(
-    new THREE.PlaneGeometry(size, size).rotateX(-Math.PI / 2).translate(size / 2, SEA, size / 2),
+    new THREE.PlaneGeometry(size, size).rotateX(-Math.PI / 2).translate(ox + size / 2, SEA, oz + size / 2),
     new THREE.MeshStandardMaterial({ color: 0x3f7fae, roughness: 0.25, metalness: 0.05, transparent: true, opacity: 0.8 }),
   );
   water.receiveShadow = true;
   water.renderOrder = 1;
   g.add(water);
-
-  // Cut-away sides: earth below the surface, water where the edge is wet.
-  const earth: number[] = [], wet: number[] = [];
-  const edges: [number, number][][] = [[], [], [], []];
-  for (let i = 0; i < n; i++) {
-    edges[0].push([i, 0]); edges[1].push([n - 1, i]); edges[2].push([n - 1 - i, n - 1]); edges[3].push([0, n - 1 - i]);
-  }
-  for (const line of edges) {
-    for (let i = 0; i < line.length - 1; i++) {
-      const [x0, z0] = line[i], [x1, z1] = line[i + 1];
-      const h0 = hm.at(x0, z0), h1 = hm.at(x1, z1);
-      earth.push(x0, h0, z0, x0, BASE_DEPTH, z0, x1, h1, z1, x1, h1, z1, x0, BASE_DEPTH, z0, x1, BASE_DEPTH, z1);
-      const w0 = Math.min(h0, SEA), w1 = Math.min(h1, SEA);
-      if (h0 < SEA || h1 < SEA) wet.push(x0, SEA, z0, x0, w0, z0, x1, SEA, z1, x1, SEA, z1, x0, w0, z0, x1, w1, z1);
-    }
-  }
-  const strip = (v: number[], mat: THREE.Material) => {
-    const sg = new THREE.BufferGeometry();
-    sg.setAttribute('position', new THREE.Float32BufferAttribute(v, 3));
-    sg.computeVertexNormals();
-    return new THREE.Mesh(sg, mat);
-  };
-  g.add(strip(earth, new THREE.MeshStandardMaterial({ color: 0x6b5038, roughness: 1, side: THREE.DoubleSide })));
-  if (wet.length) g.add(strip(wet, new THREE.MeshStandardMaterial({ color: 0x2f6a94, roughness: 0.3, transparent: true, opacity: 0.85, side: THREE.DoubleSide })));
-
-  const table = new THREE.Mesh(
-    new THREE.BoxGeometry(size + 4, 1.2, size + 4),
-    new THREE.MeshStandardMaterial({ color: 0x4a3526, roughness: 0.8 }),
-  );
-  table.position.set(size / 2, BASE_DEPTH - 0.6, size / 2);
-  table.receiveShadow = true;
-  g.add(table);
   return g;
+}
+
+/** The whole map: each tile's surface, and the cut-away sides and table base round the outline. */
+export class TerrainView {
+  group = new THREE.Group();
+  private skirt = new THREE.Group();
+  private earthMat = new THREE.MeshStandardMaterial({ color: 0x6b5038, roughness: 1, side: THREE.DoubleSide });
+  private wetMat = new THREE.MeshStandardMaterial({ color: 0x2f6a94, roughness: 0.3, transparent: true, opacity: 0.85, side: THREE.DoubleSide });
+  private tableMat = new THREE.MeshStandardMaterial({ color: 0x4a3526, roughness: 0.8 });
+
+  constructor(private terrain: Terrain, private land: WorldLand) {
+    for (const t of terrain.tiles.list) this.group.add(buildSurface(t.item, land.tiles.get(t.tx, t.tz), t.tx * TILE, t.tz * TILE));
+    this.group.add(this.skirt);
+    this.rebuildSkirt();
+  }
+
+  /** A newly bought tile. */
+  addTile(tx: number, tz: number) {
+    const hm = this.terrain.tiles.get(tx, tz);
+    if (!hm) return;
+    this.group.add(buildSurface(hm, this.land.tiles.get(tx, tz), tx * TILE, tz * TILE));
+    this.rebuildSkirt();
+  }
+
+  private rebuildSkirt() {
+    for (const o of [...this.skirt.children]) { this.skirt.remove(o); if (o instanceof THREE.Mesh) o.geometry.dispose(); }
+    const T = this.terrain.tiles;
+    const earth: number[] = [], wet: number[] = [];
+    for (const { tx, tz, item: hm } of T.list) {
+      const n = hm.n, ox = tx * TILE, oz = tz * TILE;
+      // Only the edges with no tile beyond them.
+      const sides: [number, number][][] = [];
+      const line = (f: (i: number) => [number, number]) => { const l: [number, number][] = []; for (let i = 0; i < n; i++) l.push(f(i)); return l; };
+      if (!T.has(tx, tz - 1)) sides.push(line((i) => [i, 0]));
+      if (!T.has(tx + 1, tz)) sides.push(line((i) => [n - 1, i]));
+      if (!T.has(tx, tz + 1)) sides.push(line((i) => [n - 1 - i, n - 1]));
+      if (!T.has(tx - 1, tz)) sides.push(line((i) => [0, n - 1 - i]));
+      for (const l of sides) {
+        for (let i = 0; i < l.length - 1; i++) {
+          const [x0, z0] = l[i], [x1, z1] = l[i + 1];
+          const h0 = hm.at(x0, z0), h1 = hm.at(x1, z1);
+          const X0 = x0 + ox, Z0 = z0 + oz, X1 = x1 + ox, Z1 = z1 + oz;
+          earth.push(X0, h0, Z0, X0, BASE_DEPTH, Z0, X1, h1, Z1, X1, h1, Z1, X0, BASE_DEPTH, Z0, X1, BASE_DEPTH, Z1);
+          const w0 = Math.min(h0, SEA), w1 = Math.min(h1, SEA);
+          if (h0 < SEA || h1 < SEA) wet.push(X0, SEA, Z0, X0, w0, Z0, X1, SEA, Z1, X1, SEA, Z1, X0, w0, Z0, X1, w1, Z1);
+        }
+      }
+      const size = n - 1;
+      const table = new THREE.Mesh(new THREE.BoxGeometry(size + 4, 1.2, size + 4), this.tableMat);
+      table.position.set(ox + size / 2, BASE_DEPTH - 0.6, oz + size / 2);
+      table.receiveShadow = true;
+      this.skirt.add(table);
+    }
+    const strip = (v: number[], mat: THREE.Material) => {
+      const sg = new THREE.BufferGeometry();
+      sg.setAttribute('position', new THREE.Float32BufferAttribute(v, 3));
+      sg.computeVertexNormals();
+      return new THREE.Mesh(sg, mat);
+    };
+    this.skirt.add(strip(earth, this.earthMat));
+    if (wet.length) this.skirt.add(strip(wet, this.wetMat));
+  }
 }

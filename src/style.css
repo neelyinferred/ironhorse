@@ -341,3 +341,27 @@ button.sort:focus-visible { outline: 2px solid var(--brass); outline-offset: 1px
 .panel ul.deposits li { padding: 2px 0; }
 .panel ul.deposits small { color: #7a6a50; }
 .map-key-body[hidden] { display: none; }
+
+/* ---------- buying land: "+" markers off the map's edges ---------- */
+.land-marker { position: relative; pointer-events: auto; }
+.land-marker button {
+  width: 30px; height: 30px; border-radius: 50%; cursor: pointer; padding: 0;
+  font: 700 20px/1 var(--sans); color: #2b2116; background: rgba(243, 234, 214, 0.92);
+  border: 2px solid var(--brass); box-shadow: 0 2px 6px rgba(0,0,0,0.35);
+  transition: transform 0.12s, background 0.12s;
+}
+.land-marker button:hover { transform: scale(1.15); background: #fff3c4; }
+.land-marker.dear button { border-color: #a08a64; color: #6b5a40; }
+.land-tip {
+  display: none; position: absolute; left: 50%; bottom: 38px; transform: translateX(-50%); width: 230px;
+  background: var(--paper); color: var(--ink); border: 1px solid #b9a77e; border-radius: 4px; padding: 7px 9px;
+  box-shadow: 0 3px 10px rgba(0,0,0,0.3); font: 12px var(--sans); text-align: left; pointer-events: none;
+}
+.land-tip b { display: block; font: 700 13px var(--serif); }
+.land-tip span { display: block; margin-top: 2px; font-weight: 600; color: #3d5a3a; }
+.land-tip small { display: block; margin-top: 2px; color: #6b5a40; line-height: 1.3; }
+.land-marker.dear .land-tip b { color: #8a2f22; }
+.land-marker:hover .land-tip { display: block; }
+.btn.wide { display: block; width: 100%; margin: 8px 0 4px; }
+.panel a.link { color: #3d5a3a; font-weight: 600; }
+.land-marker.show .land-tip { display: block; }

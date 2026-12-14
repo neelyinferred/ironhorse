@@ -13,7 +13,7 @@ describe('land', () => {
   it('every map has a mix of land, and raw materials on the right ground', () => {
     for (const r of REGIONS) {
       const w = generateWorld({ kind: 'region', regionId: r.id, seed: 11 });
-      const kinds = new Set(w.land.cells);
+      const kinds = new Set(w.land.tiles.get(0, 0)!.cells);
       expect(kinds.size).toBeGreaterThanOrEqual(7);
       for (const k of ['plains', 'pasture', 'forest', 'coal'] as const) expect(kinds.has(LAND[k])).toBe(true);
       for (const kind of ['timber', 'grain', 'livestock', 'coal', 'oil'] as ResourceKey[]) expect(w.deposits.some((d) => d.kind === kind)).toBe(true);
@@ -26,11 +26,11 @@ describe('land', () => {
   it('the same seed gives the same land, and the land leaves heights alone', () => {
     const a = generateWorld({ kind: 'region', regionId: 'valley', seed: 3 });
     const b = generateWorld({ kind: 'region', regionId: 'valley', seed: 3 });
-    expect([...a.land.cells]).toEqual([...b.land.cells]);
+    expect([...a.land.tiles.get(0, 0)!.cells]).toEqual([...b.land.tiles.get(0, 0)!.cells]);
     expect(a.deposits).toEqual(b.deposits);
     // Forests are thick, plains nearly bare.
     const per = (k: number) => {
-      const cells = [...a.land.cells].filter((c) => c === k).length;
+      const cells = [...a.land.tiles.get(0, 0)!.cells].filter((c) => c === k).length;
       return a.trees.filter((t) => landAt(a.land, t.x, t.z) === k).length / Math.max(1, cells);
     };
     expect(per(LAND.forest)).toBeGreaterThan(0.8);
@@ -39,7 +39,7 @@ describe('land', () => {
 
   it('track costs more through forest than across open plains', () => {
     const g = new Game(generateWorld({ kind: 'region', regionId: 'valley', seed: 42 }), 'T', 'fortune');
-    const m = g.world.land, n = m.n;
+    const m = g.world.land.tiles.get(0, 0)!, n = m.n;
     // Find a straight, flattish run of 8 wholly in one kind of land.
     const run = (k: number) => {
       for (let z = 10; z < n - 10; z += 2) for (let x = 10; x < n - 20; x += 2) {

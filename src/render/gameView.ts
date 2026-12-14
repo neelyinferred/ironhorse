@@ -3,10 +3,12 @@ import { RESOURCES, landAt, landInfo } from '../world/land';
 import * as THREE from 'three';
 import { CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
 import type { Game, Train, Station } from '../game/game';
+import type { Town } from '../world/worldgen';
+import { buyable, surveyTile, tileSalt, TILE_KINDS } from '../world/expand';
 import { LANE } from '../game/track';
-import { SEA } from '../world/heightmap';
+import { SEA, TILE } from '../world/heightmap';
 import { View } from './view';
-import { buildTerrain } from './terrainView';
+import { TerrainView } from './terrainView';
 import { buildForest, buildTowns, type Scatter } from './scatter';
 import { TrackView } from './trackView';
 import { StationView } from './stationView';
@@ -32,6 +34,11 @@ export class GameView {
   private townLabels = new Map<number, CSS2DObject>();
   private depositLabels = new Map<number, CSS2DObject>();
   private depositLayer = new THREE.Group();
+  /** "Buy land" markers off the map's edges. */
+  private landLayer = new THREE.Group();
+  private treesShown = 0;
+  /** Set by the controller: a land marker was clicked. */
+  onLandMarker: ((tx: number, tz: number) => void) | null = null;
   private fx = new Effects();
   route: RouteView;
   private signals: SignalView;
@@ -48,6 +55,7 @@ export class GameView {
   private floaters = new Floaters();
   private cursor: THREE.Mesh;
   private ring: THREE.LineLoop;
+  private terrain: TerrainView;
   private raycaster = new THREE.Raycaster();
   private smokeAcc = new Map<number, number>();
   private walkers = new Walkers();
@@ -55,9 +63,11 @@ export class GameView {
 
   constructor(container: HTMLElement, private game: Game) {
     const world = game.world, hm = world.hm;
-    this.view = new View(container, hm.n - 1);
+    this.view = new View(container, TILE);
+    this.fitBounds();
     const scene = this.view.scene;
-    scene.add(buildTerrain(hm, world.land));
+    this.terrain = new TerrainView(hm, world.land);
+    scene.add(this.terrain.group);
     this.forest = buildForest(world);
     this.houses = buildTowns(world, hm);
     this.track = new TrackView(hm);
@@ -77,15 +87,11 @@ export class GameView {
       while (kick >= 2) { kick -= 2; this.fx.dustKick(head, side); }
     };
 
-    for (const t of world.towns) {
-      const div = document.createElement('div');
-      div.className = 'town-label';
-      const obj = new CSS2DObject(div);
-      obj.position.set(t.x, Math.max(hm.get(t.x, t.z), SEA) + 2.4, t.z);
-      scene.add(obj);
-      this.townLabels.set(t.id, obj);
-    }
+    for (const t of world.towns) this.addTownLabel(t);
+    this.treesShown = world.trees.length;
     this.refreshTownLabels();
+    scene.add(this.landLayer);
+    this.refreshLandMarkers();
     scene.add(this.depositLayer);
     this.refreshDeposits();
 
@@ -199,11 +205,64 @@ export class GameView {
         case 'revenue': this.floaters.add(e.pos, '+' + fmtMoney(e.amount)); break;
         case 'towns': this.refreshTownLabels(); break;
         case 'deposits': this.refreshDeposits(); break;
+        case 'tileAdded': this.tileAdded(e.tx, e.tz, e.towns); break;
+        case 'monthEnd': this.refreshLandMarkers(); break;
       }
     });
   }
 
   /** A small marker on each known source of a raw material. */
+  private addTownLabel(t: Town) {
+    const div = document.createElement('div');
+    div.className = 'town-label';
+    const obj = new CSS2DObject(div);
+    obj.position.set(t.x, Math.max(this.game.world.hm.get(t.x, t.z), SEA) + 2.4, t.z);
+    this.view.scene.add(obj);
+    this.townLabels.set(t.id, obj);
+  }
+
+  /** The map grew: its ground, trees, towns and raw materials. */
+  private tileAdded(tx: number, tz: number, towns: Town[]) {
+    const world = this.game.world;
+    this.terrain.addTile(tx, tz);
+    this.fitBounds();
+    this.forest.absorb(buildForest(world, world.trees.slice(this.treesShown), tileSalt(tx, tz)));
+    this.treesShown = world.trees.length;
+    this.houses.absorb(buildTowns(world, world.hm, towns));
+    for (const t of towns) this.addTownLabel(t);
+    this.refreshTownLabels();
+    this.refreshDeposits();
+    this.refreshLandMarkers();
+    // A puff of dust over the new country.
+    const c = new THREE.Vector3((tx + 0.5) * TILE, 0, (tz + 0.5) * TILE);
+    for (let i = 0; i < 14; i++) {
+      const p = c.clone().add(new THREE.Vector3((Math.random() - 0.5) * TILE * 0.8, 0, (Math.random() - 0.5) * TILE * 0.8));
+      p.y = Math.max(world.hm.get(p.x, p.z), SEA);
+      this.fx.dustBurst(p, 1.2, 4, 1.4);
+    }
+  }
+
+  /** A "+" off each side of the map where land can be bought, with its price and a survey on hover. */
+  refreshLandMarkers() {
+    for (const o of [...this.landLayer.children]) { this.landLayer.remove(o); if (o instanceof CSS2DObject) o.element.remove(); }
+    const g = this.game, world = g.world, T = world.hm.tiles;
+    const price = g.landPrice();
+    for (const { tx, tz } of buyable(world)) {
+      // Off the middle of a side the new tile would share.
+      const side = ([[0, -1], [1, 0], [0, 1], [-1, 0]] as const).find(([dx, dz]) => T.has(tx + dx, tz + dz))!;
+      const [dx, dz] = side;
+      const ex = (tx + 0.5) * TILE + dx * TILE / 2, ez = (tz + 0.5) * TILE + dz * TILE / 2;
+      const kind = TILE_KINDS[surveyTile(world, tx, tz)];
+      const el = document.createElement('div');
+      el.className = 'land-marker' + (price > g.money ? ' dear' : '');
+      el.innerHTML = `<button aria-label="Buy land">+</button><div class="land-tip"><b>Buy this land: ${fmtMoney(price)}</b><span>Survey: ${kind.name}</span><small>${kind.blurb}</small></div>`;
+      el.querySelector('button')!.addEventListener('click', (ev) => { ev.stopPropagation(); this.onLandMarker?.(tx, tz); });
+      const obj = new CSS2DObject(el);
+      obj.position.set(ex - dx * 2, Math.max(world.hm.get(ex + dx * 0.5, ez + dz * 0.5), SEA) + 3, ez - dz * 2);
+      this.landLayer.add(obj);
+    }
+  }
+
   refreshDeposits() {
     const hm = this.game.world.hm;
     for (const d of this.game.knownDeposits()) {
@@ -262,17 +321,28 @@ export class GameView {
     return this.raycaster.ray;
   }
 
+  /** Keep the camera over the map, now however big it is. */
+  private fitBounds() {
+    const t = this.game.world.hm.tiles;
+    this.view.bounds = { x0: t.x0, z0: t.z0, x1: t.x1, z1: t.z1 };
+    // Room to stand back and see it all.
+    const k = Math.max(t.x1 - t.x0, t.z1 - t.z0) / TILE;
+    this.view.controls.maxDistance = 240 * (1 + (k - 1) * 0.6);
+    const fog = this.view.scene.fog as THREE.Fog;
+    fog.near = 260 * (1 + (k - 1) * 0.6); fog.far = 560 * (1 + (k - 1) * 0.6);
+  }
+
   /** March the ray across the heightmap (water counts as ground). */
   pickGround(cx: number, cy: number): THREE.Vector3 | null {
     const { origin: o, direction: d } = this.ray(cx, cy);
-    const hm = this.game.world.hm, n = hm.n - 1;
+    const hm = this.game.world.hm;
     const ground = (x: number, z: number) => Math.max(hm.get(x, z), SEA);
     let t = o.y > 25 && d.y < 0 ? (o.y - 25) / -d.y : 0;
     let prev = t;
     for (; t < 1500; t += 0.4) {
       const x = o.x + d.x * t, y = o.y + d.y * t, z = o.z + d.z * t;
       if (y < -6) return null;
-      if (x >= 0 && z >= 0 && x <= n && z <= n && y <= ground(x, z)) {
+      if (hm.inside(x, z) && y <= ground(x, z)) {
         let lo = prev, hi = t;
         for (let i = 0; i < 12; i++) {
           const m = (lo + hi) / 2;

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { LANE, underground, type TEdge } from '../game/track';
-import type { Heightmap } from '../world/heightmap';
+import type { HeightField } from '../world/heightmap';
 import { SEA } from '../world/heightmap';
 import { bandGeometry, yawForX, VERTS_PER_BAND_SEGMENT, type Band } from './geom';
 import { buildBridge } from './bridgeView';
@@ -41,7 +41,7 @@ export class TrackView {
   /** Called as the work head passes new points (for dust and clearing trees). */
   onWork: (pts: THREE.Vector3[], head: THREE.Vector3, side: THREE.Vector3) => void = () => {};
 
-  constructor(private hm: Heightmap) {
+  constructor(private hm: HeightField) {
     this.group.add(this.sidings);
   }
 

@@ -11,7 +11,7 @@ import { STARTS } from '../game/balance';
 
 /** Draw a top-down color preview of a generated world. */
 function drawPreview(canvas: HTMLCanvasElement, world: World) {
-  const hm = world.hm, n = hm.n;
+  const hm = world.hm.tiles.get(0, 0)!, land = world.land.tiles.get(0, 0)!, n = hm.n;
   canvas.width = n; canvas.height = n;
   const ctx = canvas.getContext('2d')!;
   const img = ctx.createImageData(n, n);
@@ -21,7 +21,7 @@ function drawPreview(canvas: HTMLCanvasElement, world: World) {
       const shade = 1 + (hm.at(x - 1, z - 1) - h) * -0.25;
       let r: number, g: number, b: number;
       if (h < SEA) { const d = Math.min(1, -h / 2); r = 70 - 30 * d; g = 130 - 40 * d; b = 175 - 30 * d; }
-      else { const c = landInfo(world.land.cells[z * n + x]).color; r = c >> 16; g = (c >> 8) & 255; b = c & 255; }
+      else { const c = landInfo(land.cells[z * n + x]).color; r = c >> 16; g = (c >> 8) & 255; b = c & 255; }
       img.data[i] = r * shade; img.data[i + 1] = g * shade; img.data[i + 2] = b * shade; img.data[i + 3] = 255;
     }
   }

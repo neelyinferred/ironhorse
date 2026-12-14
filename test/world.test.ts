@@ -12,7 +12,7 @@ const configs: MapConfig[] = [
 describe('world generation', () => {
   it.each(configs.map((c) => [c.kind === 'region' ? c.regionId : 'custom', c] as const))('%s has land, water, towns and trees', (_name, cfg) => {
     const w = generateWorld(cfg);
-    const water = Array.from(w.hm.h).filter((h) => h < 0).length / w.hm.h.length;
+    const water = Array.from(w.hm.tiles.get(0, 0)!.h).filter((h) => h < 0).length / w.hm.tiles.get(0, 0)!.h.length;
     expect(w.towns.length).toBeGreaterThan(3);
     expect(w.trees.length).toBeGreaterThan(100);
     expect(water).toBeGreaterThan(0);
@@ -22,7 +22,7 @@ describe('world generation', () => {
   it('is the same every time for the same seed', () => {
     const a = generateWorld(configs[0]), b = generateWorld(configs[0]);
     expect(a.towns.map((t) => [t.name, t.x, t.z, t.pop])).toEqual(b.towns.map((t) => [t.name, t.x, t.z, t.pop]));
-    expect(Array.from(a.hm.h.slice(0, 500))).toEqual(Array.from(b.hm.h.slice(0, 500)));
+    expect(Array.from(a.hm.tiles.get(0, 0)!.h.slice(0, 500))).toEqual(Array.from(b.hm.tiles.get(0, 0)!.h.slice(0, 500)));
   });
 });
 
