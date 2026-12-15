@@ -1,5 +1,5 @@
 import * as B from './balance';
-import { LAND, LANDS, landAt, RESOURCES } from '../world/land';
+import { LAND, LANDS, landAt, RESOURCES, type Deposit } from '../world/land';
 import type { World, Town } from '../world/worldgen';
 import type { TEdge } from './track';
 
@@ -34,6 +34,8 @@ export interface Industry {
   town?: number;
   /** Farms: output a month. Plants: what they can process a month (grows while busy). */
   rate: number;
+  /** Plants: 2 once upgraded (twice the size); otherwise left out. */
+  level?: number;
   /** Farms: output waiting for a train. Plants: input waiting to be processed. */
   stock: number;
   /** Plants: food their town can't eat, waiting for a food car. */
@@ -56,6 +58,15 @@ export interface Industry {
 
 export const typeOf = (ind: Industry) => B.industryById(ind.kind);
 export const isFarm = (ind: Industry) => !!typeOf(ind).makes;
+/** A theatre or arena: takes no cargo, brings in travellers. */
+export const isVenue = (ind: { kind: B.IndustryKind }) => !!B.industryById(ind.kind).venue;
+/** A venue's pull, doubled once upgraded. */
+export const venueOf = (ind: Industry): B.Venue | null => {
+  const v = typeOf(ind).venue;
+  if (!v) return null;
+  const k = ind.level === 2 ? B.PLANT_UPGRADE_FACTOR : 1;
+  return { draw: v.draw * k, trips: v.trips * k, ticket: v.ticket };
+};
 export const cargoOf = (ind: Industry): B.Cargo => (typeOf(ind).makes ?? typeOf(ind).takes)!;
 /** Does it deal in this cargo: make it (farms, fisheries) or take it in (plants)? */
 export const handles = (ind: Industry, cargo: B.Cargo) => { const t = typeOf(ind); return t.makes ? t.makes === cargo : t.takes === cargo || t.alsoTakes?.[cargo] !== undefined; };
@@ -72,8 +83,19 @@ export function status(ind: Industry): { label: string; tone: 'bad' | 'warn' | '
     return sold >= wasted * 2 ? { label: 'Thriving', tone: 'good' } : sold > 0 ? { label: 'Steady', tone: 'ok' } : { label: 'Selling locally', tone: 'warn' };
   }
   const u = ind.use;
+  if (isVenue(ind)) {
+    if (!ind.history.length) return { label: 'Opening season', tone: 'ok' };
+    return u >= 0.8 ? { label: 'Sold out', tone: 'good' } : u >= 0.4 ? { label: 'Good houses', tone: 'ok' } : u >= 0.1 ? { label: 'Thin crowds', tone: 'warn' } : { label: 'Empty seats', tone: 'bad' };
+  }
   return u >= B.PLANT_BUSY ? { label: 'Thriving', tone: 'good' } : u >= 0.45 ? { label: 'Steady', tone: 'ok' } : u >= 0.25 ? { label: 'Short of supplies', tone: 'warn' } : { label: 'Struggling', tone: 'bad' };
 }
+
+/** A plant's base size: what it takes a month when new, doubled once upgraded. */
+export const baseRate = (i: Industry) => typeOf(i).rate * (i.level === 2 ? B.PLANT_UPGRADE_FACTOR : 1);
+/** Its running costs a month. */
+export const upkeepOf = (i: Industry) => typeOf(i).upkeep * (i.level === 2 ? B.PLANT_UPGRADE_UPKEEP : 1);
+/** How big its buildings stand (1, or bigger once upgraded). */
+export const scaleOf = (i: Industry) => (i.level === 2 ? B.PLANT_UPGRADE_SCALE : 1);
 
 export interface Site {
   ok: boolean;
@@ -90,7 +112,7 @@ export interface Site {
  * Can this kind of industry go here, and how well would it do? Farms want the right land,
  * clear of towns; plants want to be in a town (one of each kind per town).
  */
-export function site(world: World, kind: B.IndustryKind, x: number, z: number, others: Industry[], edges: Iterable<TEdge>, keepOut: { x: number; z: number; r: number; what: string }[] = []): Site {
+export function site(world: World, kind: B.IndustryKind, x: number, z: number, others: Industry[], edges: Iterable<TEdge>, keepOut: { x: number; z: number; r: number; what: string }[] = [], rot = 0): Site {
   const t = B.industryById(kind), hm = world.hm;
   const farm = !!t.makes, fishery = kind === 'fishery';
   const half = B.sizeOf(kind);
@@ -98,8 +120,10 @@ export function site(world: World, kind: B.IndustryKind, x: number, z: number, o
   // Dry, and not too steep, across the footprint (a fishery's buildings only: its wharf runs out over the water).
   let steep = 0, wet = false;
   const reach = fishery ? 0.6 : half;
+  const c = Math.cos(rot), s = Math.sin(rot);
   for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
-    const px = x + dx * reach, pz = z + dz * reach;
+    const u = dx * reach, v = dz * reach;
+    const px = x + u * c + v * s, pz = z - u * s + v * c;
     if (hm.get(px, pz) < 0.35) wet = true;
     steep += hm.slope(px, pz);
   }
@@ -107,12 +131,18 @@ export function site(world: World, kind: B.IndustryKind, x: number, z: number, o
   const rough = kind === 'coalmine' || kind === 'logging'; // hill country
   if (steep / 9 > (rough ? 0.6 : farm ? 0.45 : 0.4)) return { ok: false, why: 'Too steep here' };
   for (const o of others) {
-    const r = B.sizeOf(o.kind) + half + 0.8;
+    const r = B.sizeOf(o.kind) * scaleOf(o) + half + 0.8;
     if (Math.hypot(o.x - x, o.z - z) < r) return { ok: false, why: `Too close to the ${typeOf(o).name.toLowerCase()}` };
   }
   for (const k of keepOut) if (Math.hypot(k.x - x, k.z - z) < k.r + half) return { ok: false, why: `Too close to ${k.what}` };
+  // Track across the footprint (the square itself, turned as it will stand, and a little round it).
+  const lim = half + 0.6, far = lim * Math.SQRT2;
   for (const e of edges) {
-    for (const p of e.pts) if (Math.abs(p.x - x) < half + 0.6 && Math.abs(p.z - z) < half + 0.6 && Math.hypot(p.x - x, p.z - z) < half + 0.6) return { ok: false, why: 'Track runs through here' };
+    for (const p of e.pts) {
+      const dx = p.x - x, dz = p.z - z;
+      if (Math.abs(dx) > far || Math.abs(dz) > far) continue;
+      if (Math.abs(dx * c - dz * s) < lim && Math.abs(dx * s + dz * c) < lim) return { ok: false, why: 'Track runs through here' };
+    }
   }
 
   if (!farm) {
@@ -131,30 +161,52 @@ export function site(world: World, kind: B.IndustryKind, x: number, z: number, o
     if (waterShare(world, x, z, 2.5) <= 0) return { ok: false, why: 'Build it on the shore, beside the water' };
     if (water < B.FISH_MIN_WATER) return { ok: false, why: 'Too little water here: look for a bigger lake or the sea', suit: water };
     const suit = Math.min(1.2, water / B.FISH_GOOD_WATER);
-    const bonus = depositBonus(world, 'fish', x, z, B.FISH_REACH);
+    const bonus = depositBonus(world, 'fish', x, z);
     return { ok: true, suit, bonus, rate: Math.round(t.rate * suit * (1 + bonus)) };
   }
   for (const tw of world.towns) if (Math.hypot(tw.x - x, tw.z - z) < tw.radius + half + 0.5) return { ok: false, why: `Too close to ${tw.name}: ${kind === 'coalmine' ? 'mines' : kind === 'logging' ? 'logging camps' : 'farms'} go in open country` };
-  const suit = suitability(world, kind, x, z);
+  const suit = suitability(world, kind, x, z, rot);
   if (suit < B.FARM_MIN_SUIT) {
     const best = Object.entries(t.land!).sort((a, b) => b[1] - a[1])[0][0];
     return { ok: false, why: `Poor land for a ${t.name.toLowerCase()}: look for ${LANDS.find((l) => l.key === best)!.name.toLowerCase()}`, suit };
   }
-  const bonus = depositBonus(world, t.makes!, x, z);
+  const bonus = footprintBonus(world, kind, x, z, rot);
   return { ok: true, suit, bonus, rate: Math.round(t.rate * suit * (1 + bonus)) };
 }
 
-/** Share of good land around a spot for this kind of farm, weighted by how good. */
-export function suitability(world: World, kind: B.IndustryKind, x: number, z: number): number {
-  const fit = B.industryById(kind).land ?? {};
-  let sum = 0, n = 0;
-  const r = B.FARM_RADIUS;
-  for (let dz = -r; dz <= r; dz++) for (let dx = -r; dx <= r; dx++) {
-    if (dx * dx + dz * dz > r * r) continue;
-    const k = landAt(world.land, x + dx, z + dz);
-    sum += fit[LANDS[k].key] ?? 0; n++;
+/** Points across an industry's footprint (its square, turned by rot), about `step` apart: world x, z. */
+export function footprint(kind: B.IndustryKind, x: number, z: number, rot = 0, step = 0.5): { x: number; z: number; u: number; v: number }[] {
+  const half = B.sizeOf(kind), n = Math.max(2, Math.round((half * 2) / step));
+  const c = Math.cos(rot), s = Math.sin(rot), out: { x: number; z: number; u: number; v: number }[] = [];
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    const u = -half + (i + 0.5) * (half * 2) / n, v = -half + (j + 0.5) * (half * 2) / n;
+    out.push({ x: x + u * c + v * s, z: z - u * s + v * c, u, v });
   }
-  return n ? sum / n : 0;
+  return out;
+}
+
+/** How good the land at a spot is for this kind of farm, mine or camp (its fit for that ground). */
+export function landFit(world: World, kind: B.IndustryKind, x: number, z: number): number {
+  return B.industryById(kind).land?.[LANDS[landAt(world.land, x, z)].key] ?? 0;
+}
+
+/** A raw-material site's help at one spot, for what this kind makes: the best of them there. */
+export function spotBonus(world: World, kind: B.IndustryKind, x: number, z: number): number {
+  const makes = B.industryById(kind).makes;
+  return makes ? depositBonus(world, makes, x, z) : 0;
+}
+
+/** Raw-material sites' help across the footprint: the more of it on a site's ground, the more. */
+export function footprintBonus(world: World, kind: B.IndustryKind, x: number, z: number, rot = 0): number {
+  const pts = footprint(kind, x, z, rot, 0.8);
+  const sum = pts.reduce((a, p) => a + spotBonus(world, kind, p.x, p.z), 0);
+  return Math.round((sum / pts.length) * 100) / 100;
+}
+
+/** How good the land under the footprint is for this kind of farm, mine or camp, on average. */
+export function suitability(world: World, kind: B.IndustryKind, x: number, z: number, rot = 0): number {
+  const pts = footprint(kind, x, z, rot);
+  return pts.reduce((a, p) => a + landFit(world, kind, p.x, p.z), 0) / pts.length;
 }
 
 /** Share of water within r of a spot. */
@@ -178,15 +230,73 @@ export function towardWater(world: World, x: number, z: number): { x: number; z:
   return { x: sx / l, z: sz / l };
 }
 
-/** A known site of the right raw material nearby makes a farm, mine or camp do better. */
-export function depositBonus(world: World, cargo: B.Cargo, x: number, z: number, reach = B.DEPOSIT_REACH): number {
+/** A known site of the right raw material nearby makes a farm, mine, camp or fishery do better. */
+export function depositBonus(world: World, cargo: B.Cargo, x: number, z: number): number {
   let best = 0;
   for (const d of world.deposits) {
     if (d.kind !== cargo || RESOURCES[d.kind] === undefined) continue;
-    const dist = Math.hypot(d.x - x, d.z - z);
-    if (dist < reach) best = Math.max(best, B.DEPOSIT_BONUS * d.richness * (1 - dist / reach));
+    best = Math.max(best, B.DEPOSIT_BONUS * d.richness * depositStrength(world, d, x, z));
   }
   return Math.round(best * 100) / 100;
+}
+
+/** The ground a raw-material site lies in, a mile square at a time, and the box around it. */
+export interface DepositPatch { cells: { x: number; z: number }[]; x0: number; z0: number; x1: number; z1: number }
+
+const patches = new WeakMap<World, Map<number, DepositPatch>>();
+/**
+ * The ground a site lies in: the cells of its own kind of land (open water for fishing grounds)
+ * joined to where it was found, nearest first, up to DEPOSIT_PATCH_MAX of them (FISH_PATCH_MAX
+ * for fish). Worked out once per site.
+ */
+export function depositPatch(world: World, d: Deposit): DepositPatch {
+  let byId = patches.get(world);
+  if (!byId) patches.set(world, (byId = new Map()));
+  const had = byId.get(d.id);
+  if (had) return had;
+  const want = LAND[RESOURCES[d.kind].land as keyof typeof LAND];
+  const max = d.kind === 'fish' ? B.FISH_PATCH_MAX : B.DEPOSIT_PATCH_MAX;
+  const t = world.land.tiles;
+  const ok = (x: number, z: number) => x >= t.x0 && x <= t.x1 && z >= t.z0 && z <= t.z1 && landAt(world.land, x, z) === want;
+  const cx = Math.round(d.x), cz = Math.round(d.z);
+  // Start where it was found, or the nearest cell of its ground if that's just off it.
+  const seeds: { x: number; z: number }[] = [];
+  for (let r = 0; r <= 2 && !seeds.length; r++) {
+    for (let dz = -r; dz <= r; dz++) for (let dx = -r; dx <= r; dx++) if (Math.max(Math.abs(dx), Math.abs(dz)) === r && ok(cx + dx, cz + dz)) seeds.push({ x: cx + dx, z: cz + dz });
+  }
+  if (!seeds.length) seeds.push({ x: cx, z: cz });
+  // Spread across the ground from there, a ring at a time.
+  const seen = new Set(seeds.map((c) => `${c.x},${c.z}`)), cells = [...seeds];
+  for (let head = 0; head < cells.length && cells.length < max; head++) {
+    const c = cells[head];
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const x = c.x + dx, z = c.z + dz, k = `${x},${z}`;
+      if (seen.has(k) || !ok(x, z)) continue;
+      seen.add(k); cells.push({ x, z });
+      if (cells.length >= max) break;
+    }
+  }
+  const p: DepositPatch = {
+    cells,
+    x0: Math.min(...cells.map((c) => c.x)) - 0.5, x1: Math.max(...cells.map((c) => c.x)) + 0.5,
+    z0: Math.min(...cells.map((c) => c.z)) - 0.5, z1: Math.max(...cells.map((c) => c.z)) + 0.5,
+  };
+  byId.set(d.id, p);
+  return p;
+}
+
+/** How much a site helps at a spot (0-1): fully anywhere on its patch, fading to nothing DEPOSIT_FALLOFF off it. */
+export function depositStrength(world: World, d: Deposit, x: number, z: number): number {
+  const p = depositPatch(world, d), F = B.DEPOSIT_FALLOFF;
+  if (x < p.x0 - F || x > p.x1 + F || z < p.z0 - F || z > p.z1 + F) return 0;
+  // Distance to the nearest cell of the patch (each cell a mile square).
+  let off = Infinity;
+  for (const c of p.cells) {
+    const ex = Math.max(0, Math.abs(x - c.x) - 0.5), ez = Math.max(0, Math.abs(z - c.z) - 0.5);
+    off = Math.min(off, Math.hypot(ex, ez));
+    if (off === 0) break;
+  }
+  return off >= F ? 0 : 1 - off / F;
 }
 
 /** Share of a farm's output wagons take to a plant this far away by road. */

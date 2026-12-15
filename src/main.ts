@@ -11,7 +11,7 @@ import { GameView } from './render/gameView';
 import { Hud } from './ui/hud';
 import { Controller } from './ui/controller';
 import { buildDemo } from './dev/demo';
-import { buildFarmDemo, buildEnergyDemo } from './dev/farmDemo';
+import { buildFarmDemo, buildEnergyDemo, buildVenueDemo } from './dev/farmDemo';
 import { Guide } from './ui/guide';
 import { restore, readSlot, writeSlot, queueLoad, takeQueuedLoad, type SaveData, type Slot } from './game/save';
 import { showSaveDialog } from './ui/saves';
@@ -106,10 +106,18 @@ function start(cfg: MapConfig, company: string, save?: SaveData | string) {
     const jump = Number(new URLSearchParams(location.search).get('year'));
     if (jump > B.START_YEAR) game.day = (Date.UTC(jump, 0, 1) - Date.UTC(B.START_YEAR, 0, 1)) / 86_400_000;
     if (new URLSearchParams(location.search).get('energy')) buildEnergyDemo(game);
+    // ?venues=1 builds a theatre (and from 1888 an arena) in the first station towns.
+    if (new URLSearchParams(location.search).get('venues')) buildVenueDemo(game);
     // ?foodcar=1 adds a train of food cars on the first line (to look at them).
     if (new URLSearchParams(location.search).get('foodcar')) {
       const ids = [...game.stations.keys()];
       game.money += 1e6; game.buyTrain([ids[1], ids[0]], 'mogul', ['food', 'food', 'food', 'pax']); game.money -= 1e6;
+    }
+    // ?upgrade=N upgrades the Nth farm or plant (to look at the bigger model).
+    const upg = new URLSearchParams(location.search).get('upgrade');
+    if (upg !== null) {
+      const ind = [...game.industries.values()][Number(upg)];
+      if (ind) { game.money += 1e6; game.upgradeIndustry(ind.id); game.money -= 1e6; }
     }
     let st: { x: number; y: number; z: number } | undefined = [...game.stations.values()][0];
     // ?focus=indN aims at the Nth farm or plant.
@@ -200,7 +208,8 @@ function start(cfg: MapConfig, company: string, save?: SaveData | string) {
   if (look && look.length >= 2) {
     const ctl = view.view.controls;
     const off = view.view.camera.position.clone().sub(ctl.target).setLength(look[2] || 120);
-    ctl.target.set(look[0], Math.max(0, game.world.hm.get(look[0], look[1])), look[1]);
+    // A blank x/z (look=,,14) keeps the current target and sets only the distance.
+    if (P.get('look')!.split(',')[0] !== '') ctl.target.set(look[0], Math.max(0, game.world.hm.get(look[0], look[1])), look[1]);
     view.view.camera.position.copy(ctl.target).add(off);
   }
   // ?plan=x1,z1,x2,z2 shows the track tool's preview for track between those points.
@@ -208,6 +217,18 @@ function start(cfg: MapConfig, company: string, save?: SaveData | string) {
   if (planAt?.length === 4) {
     const pl = game.net.plan({ kind: 'free', x: planAt[0], z: planAt[1] }, { kind: 'free', x: planAt[2], z: planAt[3] });
     view.track.showPreview(pl.pts, pl.valid, pl);
+  }
+  // ?seldep=N picks the Nth known raw-material site (0-based), as if its icon were clicked.
+  const selDep = P.get('seldep');
+  if (selDep !== null) { const d = game.knownDeposits()[Number(selDep)]; if (d) { c.selection = { kind: 'deposit', id: d.id }; c.renderPanel(true); } }
+  // ?foot=kind,x,z,deg shows where that farm, mine or plant would stand there, turned deg degrees.
+  const foot = P.get('foot')?.split(',');
+  if (foot?.length === 4) {
+    const [kind, fx, fz, deg] = [foot[0] as B.IndustryKind, Number(foot[1]), Number(foot[2]), Number(foot[3])];
+    const rot = (deg * Math.PI) / 180;
+    if (B.industryById(kind).makes) (c as unknown as { rawKind: string }).rawKind = kind;
+    c.renderPanel(true);
+    setTimeout(() => view.showFootprint({ kind, x: fx, z: fz, rot, ok: game.industrySite(kind, fx, fz, rot).ok }), 800); // after the first hover pass
   }
   const selInd = P.get('selind');
   if (selInd !== null) { const ind = [...game.industries.values()][Number(selInd)]; if (ind) c.selection = { kind: 'industry', id: ind.id }; }
@@ -224,7 +245,7 @@ function start(cfg: MapConfig, company: string, save?: SaveData | string) {
 
   let last = performance.now();
   const loop = (now: number) => {
-    const dt = Math.min(0.1, (now - last) / 1000);
+    const dt = Math.max(0, Math.min(0.1, (now - last) / 1000));
     last = now;
     game.tick(dt);
     ctrl.update(dt);

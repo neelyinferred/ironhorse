@@ -109,6 +109,83 @@ describe('coal, timber and energy', () => {
     expect(g.money).toBeGreaterThan(before - 1e5);
   });
 
+  it('a factory too small for its town still keeps half its furniture for boxcars; with no train, the town buys it all', () => {
+    const run = (boxcars: boolean) => {
+      seedRandom(6);
+      const g = new Game(generateWorld(VALLEY), 'T', 'fortune');
+      g.money += 1e6;
+      buildDemo(g);
+      for (const t of [...g.trains.keys()]) g.sellTrain(t);
+      const [s1, s2] = [...g.stations.values()];
+      const f = plantNear(g, 'furniture', s1);
+      const town = g.world.towns[f.town! - 1];
+      town.pop = town.base = Math.max(town.pop, 9300); // wants ~93 a month: twice what the factory makes
+      f.stock = 5000;
+      if (boxcars) expect(g.buyTrain([s1.id, s2.id], 'mogul', ['boxcar', 'boxcar'])).not.toBeNull();
+      for (let d = 0; d < 150; d++) g.tick(1);
+      const sum = (k: 'shipped' | 'glut' | 'eaten' | 'made') => f.history.reduce((a, m) => a + ((m as unknown as Record<string, number>)[k] ?? 0), 0);
+      return { eaten: sum('eaten'), shipped: sum('shipped'), glut: sum('glut'), made: sum('made') * 0.5, out: f.out ?? 0 };
+    };
+    const rail = run(true), none = run(false);
+    // With boxcars: about half sold at home, the rest carried away.
+    expect(rail.shipped).toBeGreaterThan(rail.made * 0.3);
+    expect(rail.eaten).toBeLessThan(rail.made * 0.65);
+    // With none: the store fills, then the town buys the rest at full price (nothing sold off cheap).
+    expect(none.shipped).toBe(0);
+    expect(none.glut).toBe(0);
+    expect(Math.abs(none.eaten + none.out - none.made) / none.made).toBeLessThan(0.1); // (the history leaves out the month under way)
+  });
+
+  it('a plant can be upgraded once: twice the capacity and room to grow, for its cost again', () => {
+    seedRandom(6);
+    const g = new Game(generateWorld(VALLEY), 'T', 'fortune');
+    g.money += 1e6;
+    buildDemo(g);
+    const [s1] = [...g.stations.values()];
+    const f = plantNear(g, 'furniture', s1);
+    const ty = B.industryById('furniture');
+    const before = g.money, rate = f.rate, worth = g.assets();
+    expect(g.upgradeBlocked(f)).toBeNull();
+    expect(g.upgradeIndustry(f.id)).toBe(true);
+    expect(g.money).toBeCloseTo(before - ty.cost, 0);
+    expect(f.rate).toBeCloseTo(rate * 2, 6);
+    expect(f.level).toBe(2);
+    expect(g.assets()).toBeCloseTo(worth + ty.cost, 0);
+    expect(g.upgradeBlocked(f)).toMatch(/Already/);
+    expect(g.upgradeIndustry(f.id)).toBe(false);
+    // Busy, it grows towards three times its new, doubled size.
+    f.stock = 1e5;
+    for (let d = 0; d < 30 * 14; d++) { f.stock = 1e5; g.tick(1); }
+    expect(f.rate).toBeGreaterThan(ty.rate * 2 * 1.4);
+    expect(f.rate).toBeLessThanOrEqual(ty.rate * 2 * B.PLANT_MAX_GROWTH + 1e-6);
+    // It survives a save.
+    const json = JSON.stringify(serialize(g, '1'));
+    const g2 = new Game(generateWorld(JSON.parse(json).config), 'T');
+    restore(g2, JSON.parse(json));
+    expect(g2.industries.get(f.id)!.level).toBe(2);
+  });
+
+  it('a logging camp can be upgraded too: twice the timber, and twice the store', () => {
+    seedRandom(7);
+    const g = new Game(generateWorld(VALLEY), 'T', 'fortune');
+    const s = findFarmSetup(g, 'logging', new Set(), 'furniture', 0.3);
+    const camp = g.buildIndustry('logging', s.farm.x, s.farm.z)!;
+    g.money += 1e6;
+    const rate = camp.rate;
+    // Track right by it leaves no room for the bigger yard.
+    const why = g.upgradeBlocked(camp);
+    if (why) expect(why).toMatch(/No room/);
+    else {
+      expect(g.upgradeIndustry(camp.id)).toBe(true);
+      expect(camp.rate).toBeCloseTo(rate * 2, 6);
+      g.tick(1); // into the month
+      camp.month.made = 0;
+      for (let d = 0; d < 10; d++) g.tick(1);
+      expect(camp.month.made).toBeCloseTo((rate * 2 / 30) * 10, 0);
+    }
+    expect(why).toBeNull();
+  });
+
   it('timber with no factory to take it sells to the stores in town', () => {
     seedRandom(7);
     const g = new Game(generateWorld(VALLEY), 'T', 'fortune');

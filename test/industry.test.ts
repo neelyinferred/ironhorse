@@ -3,7 +3,8 @@ import { Game } from '../src/game/game';
 import { serialize, restore } from '../src/game/save';
 import { generateWorld } from '../src/world/worldgen';
 import * as B from '../src/game/balance';
-import { isFarm } from '../src/game/industry';
+import { isFarm, depositBonus, depositPatch, depositStrength, suitability, footprint, landFit } from '../src/game/industry';
+import { LAND, RESOURCES, landAt } from '../src/world/land';
 import { findFarmSetup, findFisherySetup, layFarmLine, buildFarmDemo } from '../src/dev/farmDemo';
 import { buildDemo } from '../src/dev/demo';
 import { seedRandom, VALLEY } from './helpers';
@@ -222,3 +223,73 @@ describe('farms and food', () => {
   });
 });
 
+describe('raw-material sites', () => {
+  it('help fully anywhere on their stretch of ground, fading out a short way off its edge', () => {
+    const g = new Game(generateWorld(VALLEY), 'T', 'fortune');
+    for (const d of g.knownDeposits()) {
+      const p = depositPatch(g.world, d);
+      const want = LAND[RESOURCES[d.kind].land as keyof typeof LAND];
+      expect(p.cells.length).toBeGreaterThan(5);
+      expect(p.cells.length).toBeLessThanOrEqual(d.kind === 'fish' ? B.FISH_PATCH_MAX : B.DEPOSIT_PATCH_MAX);
+      // All its own kind of ground, and the same help on every bit of it.
+      for (const c of p.cells) {
+        expect(landAt(g.world.land, c.x, c.z)).toBe(want);
+        expect(depositStrength(g.world, d, c.x, c.z)).toBe(1);
+      }
+      // Nothing well clear of it.
+      const F = B.DEPOSIT_FALLOFF + 0.75; // (cells are a mile square)
+      for (const [x, z] of [[p.x0 - F, d.z], [p.x1 + F, d.z], [d.x, p.z0 - F], [d.x, p.z1 + F]]) expect(depositStrength(g.world, d, x, z)).toBe(0);
+    }
+    // A compact field of coal country is taken whole, whatever its shape: no circle round the find.
+    const coal = g.knownDeposits().find((d) => d.kind === 'coal' && depositPatch(g.world, d).cells.length < B.DEPOSIT_PATCH_MAX)!;
+    const cells = depositPatch(g.world, coal).cells;
+    const far = Math.max(...cells.map((c) => Math.hypot(c.x - coal.x, c.z - coal.z)));
+    expect(far).toBeGreaterThan(4); // the old rule stopped 4 mi out
+    for (const c of cells) for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const inPatch = cells.some((o) => o.x === c.x + dx && o.z === c.z + dz);
+      if (!inPatch) expect(landAt(g.world.land, c.x + dx, c.z + dz)).not.toBe(LAND.coal); // its edge is where the coal country ends
+    }
+    // Off the edge it fades with distance from the ground, not from the icon.
+    const edge = cells.find((c) => !cells.some((o) => o.x === c.x + 1 && o.z === c.z))!;
+    expect(depositStrength(g.world, coal, edge.x + 1.2, edge.z)).toBeGreaterThan(depositStrength(g.world, coal, edge.x + 2.2, edge.z));
+    expect(depositBonus(g.world, 'coal', coal.x, coal.z)).toBeCloseTo(B.DEPOSIT_BONUS * coal.richness, 1);
+  });
+});
+
+describe('placing a farm, mine or camp', () => {
+  it('yields by the ground under its footprint, turned as the player turned it', () => {
+    const g = new Game(generateWorld(VALLEY), 'T', 'fortune');
+    g.money = 1e7;
+    const coal = g.knownDeposits().find((d) => d.kind === 'coal' && g.industrySite('coalmine', d.x, d.z).ok)!;
+    // Suitability is the land under the square itself.
+    for (const rot of [0, 0.5, 1.2]) {
+      const pts = footprint('coalmine', coal.x, coal.z, rot);
+      const avg = pts.reduce((a, p) => a + landFit(g.world, 'coalmine', p.x, p.z), 0) / pts.length;
+      expect(suitability(g.world, 'coalmine', coal.x, coal.z, rot)).toBeCloseTo(avg, 6);
+    }
+    // Turning it moves its corners, and with them which ground it covers.
+    const a = footprint('coalmine', 0, 0, 0), b = footprint('coalmine', 0, 0, Math.PI / 4);
+    expect(Math.max(...a.map((p) => Math.abs(p.x)))).toBeLessThan(Math.max(...b.map((p) => Math.abs(p.x))));
+    // Built as turned, at the rate the preview promised.
+    const rot = 0.6, site = g.industrySite('coalmine', coal.x, coal.z, rot);
+    const mine = g.buildIndustry('coalmine', coal.x, coal.z, rot)!;
+    expect(mine.rot).toBe(rot);
+    expect(mine.rate).toBe(site.rate);
+    // On the site's ground, it gets the site's help.
+    expect(site.bonus!).toBeGreaterThan(0);
+  });
+
+  it('keeps track out of its square as turned, not a circle', () => {
+    const g = new Game(generateWorld(VALLEY), 'T', 'fortune');
+    const d = g.knownDeposits().find((x) => x.kind === 'coal' && g.industrySite('coalmine', x.x, x.z).ok)!;
+    const half = B.sizeOf('coalmine');
+    // A straight bit of track just off one corner's diagonal: outside the square square-on, inside it turned 45°.
+    const at = half + 0.6 + 0.3;
+    (g.net as unknown as { edges: Map<number, unknown> }).edges.set(9999, { id: 9999, pts: [{ x: d.x + at, z: d.z + at }] });
+    expect(g.industrySite('coalmine', d.x, d.z, 0).why ?? '').not.toMatch(/Track/);
+    expect(g.industrySite('coalmine', d.x, d.z, Math.PI / 4).why ?? '').not.toMatch(/Track/);
+    (g.net as unknown as { edges: Map<number, unknown> }).edges.set(9999, { id: 9999, pts: [{ x: d.x + at * 0.75, z: d.z + at * 0.75 }] });
+    expect(g.industrySite('coalmine', d.x, d.z, 0).why).toMatch(/Track/); // in the corner
+    expect(g.industrySite('coalmine', d.x, d.z, Math.PI / 4).why ?? '').not.toMatch(/Track/); // turned, the corner is elsewhere
+  });
+});

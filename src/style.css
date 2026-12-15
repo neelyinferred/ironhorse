@@ -162,7 +162,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #1d1a16; fon
   text-align: center; line-height: 1.15; border: 1px solid rgba(120, 100, 60, 0.4); white-space: nowrap;
 }
 .town-label i { font-style: normal; font-size: 11px; }
-.deposit-label { font-size: 13px; line-height: 1; width: 20px; height: 20px; display: grid; place-items: center; border-radius: 50%; background: rgba(243, 234, 214, 0.78); border: 1px solid rgba(120, 100, 60, 0.45); box-shadow: 0 1px 2px rgba(0,0,0,0.25); }
+.deposit-label { pointer-events: auto; cursor: pointer; font-size: 13px; line-height: 1; width: 20px; height: 20px; display: grid; place-items: center; border-radius: 50%; background: rgba(243, 234, 214, 0.78); border: 1px solid rgba(120, 100, 60, 0.45); box-shadow: 0 1px 2px rgba(0,0,0,0.25); }
 .town-label span { display: block; font: 10px var(--sans); color: #6b5a40; }
 .town-label.highlight { background: #fff3c4; border-color: var(--brass); box-shadow: 0 0 0 2px rgba(201, 163, 71, 0.6); }
 .station-label {
@@ -431,3 +431,6 @@ button.sort:focus-visible { outline: 2px solid var(--brass); outline-offset: 1px
 .name-field input { flex: 1; min-width: 0; font: 600 13px var(--sans); color: #2b2116; background: #fffaf0; border: 1px solid #cdbb90; border-radius: 4px; padding: 4px 7px; }
 .name-field input:focus { outline: none; border-color: var(--brass); box-shadow: 0 0 0 2px rgba(201, 163, 71, 0.35); }
 .name-field input::placeholder { color: #a8987a; font-weight: 400; }
+.deposit-label:hover, .deposit-label.on { background: #fff3c4; border-color: var(--brass); box-shadow: 0 0 0 2px rgba(201, 163, 71, 0.6); }
+.placing .deposit-label { pointer-events: none; }
+.tooltip .muted { opacity: 0.7; font-size: 11px; }

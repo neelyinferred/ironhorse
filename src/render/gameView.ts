@@ -11,7 +11,8 @@ import { View } from './view';
 import { TerrainView } from './terrainView';
 import { IndustryView } from './industryView';
 import * as B2 from '../game/balance';
-import { isFarm } from '../game/industry';
+import { isFarm, depositStrength, depositPatch, landFit, spotBonus, scaleOf } from '../game/industry';
+import type { Deposit } from '../world/land';
 import { buildForest, buildTowns, type Scatter } from './scatter';
 import { TrackView } from './trackView';
 import { StationView } from './stationView';
@@ -37,6 +38,12 @@ export class GameView {
   private townLabels = new Map<number, CSS2DObject>();
   private depositLabels = new Map<number, CSS2DObject>();
   private depositLayer = new THREE.Group();
+  /** The ground where raw-material sites help, tinted (see showDepositFields). */
+  private fieldMesh: THREE.Mesh | null = null;
+  private fieldKey = '';
+  private footMesh: THREE.Group | null = null;
+  /** A raw-material site's icon was clicked. */
+  onDepositClick: (id: number) => void = () => {};
   /** "Buy land" markers off the map's edges. */
   private landLayer = new THREE.Group();
   private industries = new Map<number, IndustryView>();
@@ -215,9 +222,9 @@ export class GameView {
           this.industries.set(e.industry.id, iv);
           this.view.scene.add(iv.group);
           // Clear the ground: trees off the fields, houses off a plant's lot.
-          const ind = e.industry, half = B2.sizeOf(ind.kind) + (isFarm(ind) ? 0.3 : 0.2);
-          const pts: THREE.Vector3[] = [];
-          for (let u = -half; u <= half; u += 0.4) for (let v = -half; v <= half; v += 0.4) pts.push(new THREE.Vector3(ind.x + u, 0, ind.z + v));
+          const ind = e.industry, half = B2.sizeOf(ind.kind) * scaleOf(ind) + (isFarm(ind) ? 0.3 : 0.2);
+          const pts: THREE.Vector3[] = [], c = Math.cos(ind.rot), s = Math.sin(ind.rot);
+          for (let u = -half; u <= half; u += 0.4) for (let v = -half; v <= half; v += 0.4) pts.push(new THREE.Vector3(ind.x + u * c + v * s, 0, ind.z - u * s + v * c));
           this.forest.clearNear(pts, 0.35);
           this.houses.clearNear(pts, 0.35);
           if (!e.instant) for (let i = 0; i < 6; i++) this.fx.dustBurst(new THREE.Vector3(ind.x + (Math.random() - 0.5) * half * 2, this.game.world.hm.get(ind.x, ind.z), ind.z + (Math.random() - 0.5) * half * 2), 0.5, 3, 0.8);
@@ -296,12 +303,127 @@ export class GameView {
       const div = document.createElement('div');
       div.className = `deposit-label dep-${d.kind}`;
       div.textContent = r.icon;
-      div.title = `${r.name}${d.richness > 1.15 ? ' (rich)' : d.richness < 0.8 ? ' (poor)' : ''}`;
+      div.title = `${r.name}${d.richness > 1.15 ? ' (rich)' : d.richness < 0.8 ? ' (poor)' : ''}: click to see where it helps`;
+      div.addEventListener('click', (e) => { e.stopPropagation(); this.onDepositClick(d.id); });
       const obj = new CSS2DObject(div);
       obj.position.set(d.x, Math.max(hm.get(d.x, d.z), SEA) + 0.9, d.z);
       this.depositLayer.add(obj);
       this.depositLabels.set(d.id, obj);
     }
+  }
+
+  /**
+   * Tint the ground where these sites make a farm, mine, camp or fishery do better: brightest
+   * where they help most, fading out off each site's patch of ground.
+   */
+  showDepositFields(deps: Deposit[]) {
+    const key = deps.map((d) => d.id).join(',');
+    if (key === this.fieldKey) return;
+    this.fieldKey = key;
+    if (this.fieldMesh) { this.view.scene.remove(this.fieldMesh); this.fieldMesh.geometry.dispose(); this.fieldMesh = null; }
+    if (!deps.length) return;
+    const world = this.game.world, hm = world.hm, step = 0.5;
+    // Three bands, square by square: on the site's ground (full help), then fading off it.
+    const BANDS = [
+      { min: 0.999, color: new THREE.Color(0xff7a1a), alpha: 0.6 }, // on the site's own ground
+      { min: 0.45, color: new THREE.Color(0xffb02e), alpha: 0.46 },
+      { min: 0.02, color: new THREE.Color(0xffe680), alpha: 0.34 },
+    ];
+    const pos: number[] = [], col: number[] = [], idx: number[] = [];
+    const y = (x: number, z: number) => Math.max(hm.get(x, z), SEA) + 0.07;
+    const best = new Map<string, number>(); // strongest site at each square (sites can overlap)
+    for (const d of deps) {
+      const p = depositPatch(world, d), F = B.DEPOSIT_FALLOFF;
+      for (let z = Math.floor((p.z0 - F) / step) * step; z <= p.z1 + F; z += step) for (let x = Math.floor((p.x0 - F) / step) * step; x <= p.x1 + F; x += step) {
+        const v = depositStrength(world, d, x + step / 2, z + step / 2);
+        const k = `${x},${z}`;
+        if (v > (best.get(k) ?? 0)) best.set(k, v);
+      }
+    }
+    for (const [k, v] of best) {
+      const band = BANDS.find((b) => v >= b.min);
+      if (!band) continue;
+      const [x, z] = k.split(',').map(Number);
+      const base = pos.length / 3;
+      for (const [cx, cz] of [[x, z], [x + step, z], [x, z + step], [x + step, z + step]]) {
+        pos.push(cx, y(cx, cz), cz);
+        col.push(band.color.r, band.color.g, band.color.b, band.alpha);
+      }
+      idx.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 4));
+    geo.setIndex(idx);
+    const mat = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide });
+    this.fieldMesh = new THREE.Mesh(geo, mat);
+    this.fieldMesh.renderOrder = 1;
+    this.view.scene.add(this.fieldMesh);
+  }
+
+  /**
+   * Where a farm, mine, camp or plant would stand: its square, turned as it will be, draped on
+   * the ground. For farms, mines and camps each bit is coloured by how much it would yield there
+   * (red poor, through yellow, to green; gold where a raw-material site helps too).
+   */
+  showFootprint(f: { kind: B.IndustryKind; x: number; z: number; rot: number; ok: boolean } | null) {
+    if (this.footMesh) { this.view.scene.remove(this.footMesh); this.footMesh.traverse((o) => { if (o instanceof THREE.Mesh || o instanceof THREE.LineLoop) o.geometry.dispose(); }); this.footMesh = null; }
+    if (!f) return;
+    const hm = this.game.world.hm, world = this.game.world;
+    const half = B.sizeOf(f.kind), farm = !!B.industryById(f.kind).makes;
+    const n = Math.max(4, Math.round((half * 2) / 0.4));
+    const cs = Math.cos(f.rot), sn = Math.sin(f.rot);
+    const at = (u: number, v: number) => ({ x: f.x + u * cs + v * sn, z: f.z - u * sn + v * cs });
+    const y = (x: number, z: number) => Math.max(hm.get(x, z), SEA) + 0.09;
+    const pos: number[] = [], col: number[] = [], idx: number[] = [];
+    // Its own scale, apart from the raw-material shading round it: red poor, yellow fair,
+    // green good land, deep emerald good land on a site's ground too.
+    const RAMP = [[0, 0xd8553f], [0.3, 0xf2d04a], [0.6, 0x7fd65a], [1, 0x0f9b6e]].map(([t, c]) => ({ t, c: new THREE.Color(c) }));
+    const ramp = (q: number, out: THREE.Color) => {
+      for (let r = 1; r < RAMP.length; r++) if (q <= RAMP[r].t) return out.copy(RAMP[r - 1].c).lerp(RAMP[r].c, (q - RAMP[r - 1].t) / (RAMP[r].t - RAMP[r - 1].t));
+      return out.copy(RAMP[RAMP.length - 1].c);
+    };
+    const k = new THREE.Color(), red = new THREE.Color(0xd8553f);
+    for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++) {
+      const u = -half + (i * 2 * half) / n, v = -half + (j * 2 * half) / n, p = at(u, v);
+      pos.push(p.x, y(p.x, p.z), p.z);
+      if (!farm || f.kind === 'fishery') k.setHex(f.ok ? 0xfff2c0 : 0xd8553f);
+      else {
+        const fit = Math.min(1, landFit(world, f.kind, p.x, p.z));
+        const b = Math.min(1, spotBonus(world, f.kind, p.x, p.z) / B.DEPOSIT_BONUS);
+        ramp(fit * (0.6 + 0.4 * b), k);
+        if (!f.ok) k.lerp(red, 0.35); // can't go here: still show the ground, tinted
+      }
+      col.push(k.r, k.g, k.b, 0.78);
+    }
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+      const a = j * (n + 1) + i, b = a + 1, c = a + n + 1, d = c + 1;
+      idx.push(a, c, b, b, c, d);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 4));
+    geo.setIndex(idx);
+    const g = new THREE.Group();
+    const fill = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide }));
+    fill.renderOrder = 3;
+    g.add(fill);
+    // Its edge, following the ground.
+    const edge: THREE.Vector3[] = [];
+    const steps = n * 2;
+    for (const [u0, v0, du, dv] of [[-half, -half, 1, 0], [half, -half, 0, 1], [half, half, -1, 0], [-half, half, 0, -1]]) {
+      for (let t = 0; t < steps; t++) { const p = at(u0 + (du * 2 * half * t) / steps, v0 + (dv * 2 * half * t) / steps); edge.push(new THREE.Vector3(p.x, y(p.x, p.z) + 0.02, p.z)); }
+    }
+    const line = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(edge), new THREE.LineBasicMaterial({ color: f.ok ? 0xffffff : 0xff6b5b, transparent: true, opacity: 0.95, depthTest: false }));
+    line.renderOrder = 4;
+    g.add(line);
+    this.footMesh = g;
+    this.view.scene.add(g);
+  }
+
+  /** Ring the icon of the site picked. */
+  markDeposit(id: number | null) {
+    for (const [did, obj] of this.depositLabels) obj.element.classList.toggle('on', did === id);
   }
 
   refreshTownLabels(highlight: Set<number> = new Set()) {
@@ -686,6 +808,7 @@ export class GameView {
     }
     for (const sv of this.stations.values()) sv.setCrowd(g.stations.get(sv.station.id)?.waiting ?? 0);
     this.fx.update(dt);
+    if (!this.game.paused) for (const iv of this.industries.values()) iv.update(dt);
     this.walkers.update(dt);
     this.floaters.update(dt);
     if (render) this.view.render();

@@ -170,3 +170,30 @@ export function buildEnergyDemo(g: Game) {
   }
   g.money = cash;
 }
+
+/** A spot for a building in a town: the nearest good site to its centre, spiralling out. */
+export function findTownSite(g: Game, kind: B.IndustryKind, town: Town): { x: number; z: number } | null {
+  for (let r = 0.5; r <= town.radius + 2.5; r += 0.25) {
+    for (let a = 0; a < Math.PI * 2; a += 0.25 / Math.max(0.5, r)) {
+      const x = town.x + Math.cos(a) * r, z = town.z + Math.sin(a) * r;
+      if (g.industrySite(kind, x, z).ok) return { x, z };
+    }
+  }
+  return null;
+}
+
+/**
+ * Dev helper (?venues=1): a theatre in the town of the first station on the map and (from 1888,
+ * with &year=1888 or later) a sports arena in the second's.
+ */
+export function buildVenueDemo(g: Game) {
+  const cash = g.money;
+  g.money = 1e7;
+  const towns = [...g.stations.values()].filter((s) => !s.freight && s.towns.length).map((s) => g.world.towns[s.towns[0] - 1]);
+  for (const [kind, town] of [['theatre', towns[0]], ['arena', towns[1]]] as const) {
+    if (!town || (B.industryById(kind).year ?? 0) > g.year()) continue;
+    const at = findTownSite(g, kind, town);
+    if (at) g.buildIndustry(kind, at.x, at.z);
+  }
+  g.money = cash;
+}

@@ -221,7 +221,14 @@ export const PRODUCTS: Record<Product, { name: string; units: string }> = {
 export const shipped = (p: Product | undefined): p is 'food' | 'furniture' => p === 'food' || p === 'furniture';
 export const isEnergy = (p: Product | undefined): p is 'gas' | 'power' => p === 'gas' || p === 'power';
 
-export type IndustryKind = 'grainfarm' | 'ranch' | 'fishery' | 'coalmine' | 'logging' | 'mill' | 'packer' | 'gasworks' | 'power' | 'furniture';
+export type IndustryKind = 'grainfarm' | 'ranch' | 'fishery' | 'coalmine' | 'logging' | 'mill' | 'packer' | 'gasworks' | 'power' | 'furniture' | 'theatre' | 'arena';
+/**
+ * A venue draws people into its town by train. `draw`: its town's stations pull this much more of
+ * the travellers boarding elsewhere; `trips`: a station with a train running to it sees this many
+ * more travellers (as a share of its usual) turn up bound for the show; `ticket`: what each visitor
+ * pays at the door (up to its `rate` of seats a month).
+ */
+export interface Venue { draw: number; trips: number; ticket: number }
 export interface IndustryType {
   id: IndustryKind;
   name: string;
@@ -246,6 +253,8 @@ export interface IndustryType {
   yield?: number;
   /** Farms: how well each kind of land suits them (land key -> 0..1.2). */
   land?: Record<string, number>;
+  /** Venues (no cargo): how they bring in travellers. `rate` is then seats a month. */
+  venue?: Venue;
   blurb: string;
 }
 export const INDUSTRIES: IndustryType[] = [
@@ -269,6 +278,10 @@ export const INDUSTRIES: IndustryType[] = [
     blurb: 'Burns coal to make electricity for the whole town: lights, trams and workshops. A powered town grows much faster. Built in a town.' },
   { id: 'furniture', name: 'Furniture factory', icon: '🪑', cost: 65_000, upkeep: 1_000, takes: 'timber', rate: 90, product: 'furniture', yield: 0.5,
     blurb: 'Saws, planes and joins timber into chairs, tables and wardrobes. Its town buys what it needs; boxcars carry the rest to other towns. Built in a town.' },
+  { id: 'theatre', name: 'Theatre', icon: '🎭', cost: 60_000, upkeep: 500, rate: 150, year: 1845, venue: { draw: 0.3, trips: 0.5, ticket: 15 },
+    blurb: 'Plays, concerts and music hall under a gaslit dome. People come by train from the other towns on your lines to see the shows, and buy a ticket at the door. Built in a town; your trains bring the audience.' },
+  { id: 'arena', name: 'Sports arena', icon: '🏟️', cost: 140_000, upkeep: 1_100, rate: 400, year: 1888, size: 1.7, venue: { draw: 0.6, trips: 1, ticket: 10 },
+    blurb: 'Grandstands round a field for ball games, races and exhibitions. Crowds pour in by train from all along your lines on match days. Built in a town; your trains bring the crowds.' },
 ];
 export const industryById = (id: string) => INDUSTRIES.find((i) => i.id === id) ?? INDUSTRIES[0];
 
@@ -282,13 +295,19 @@ export const sizeOf = (kind: IndustryKind) => { const t = industryById(kind); re
 /** A fishery needs at least this share of water around it, and does best with about FISH_GOOD_WATER. */
 export const FISH_MIN_WATER = 0.12;
 export const FISH_GOOD_WATER = 0.45;
-/** Fishing grounds help a fishery this far off (they lie out in open water). */
-export const FISH_REACH = 14;
 /** Fish sold straight to a town's stores: a unit of food per ton, at this price. */
 export const FISH_STORE_PRICE = 70;
 /** A raw-material site of the right kind nearby: up to this much more (times its richness). */
 export const DEPOSIT_BONUS = 0.5;
-export const DEPOSIT_REACH = 9;
+/**
+ * A site is the whole stretch of its own ground (coal country, plains, rock...) joined to where it
+ * was found, and helps alike anywhere on it. Where that ground runs on and on (forest, pasture,
+ * a river), it takes this many square miles of it nearest the find; fishing grounds less.
+ */
+export const DEPOSIT_PATCH_MAX = 250;
+export const FISH_PATCH_MAX = 80;
+/** Off the patch, its help fades to nothing over this far (miles). */
+export const DEPOSIT_FALLOFF = 2.5;
 /** A farm stores up to this many months of output for the railway. */
 export const FARM_STORE_MONTHS = 3;
 /** Without a train, wagons take this share of a farm's output to the nearest plant that wants
@@ -305,10 +324,22 @@ export const PLANT_STORE_MONTHS = 2;
 export const FOOD_PRICE = 100; // what a unit of food sells for in town
 /** Food nobody needs (a plant's surplus with no train to take it, or more than a town can eat) sells at this share. */
 export const FOOD_GLUT = 0.5;
+/**
+ * Goods (furniture): a plant's own town gets at most this share of what it makes; the rest is
+ * kept for boxcars to other towns. Unless no train comes and the store fills: then the town buys
+ * that too.
+ */
+export const LOCAL_GOODS_SHARE = 0.5;
 /** A busy plant expands: by this much a month while running above PLANT_BUSY, up to PLANT_MAX_GROWTH times its first size. */
 export const PLANT_BUSY = 0.85;
 export const PLANT_EXPAND = 0.04;
 export const PLANT_MAX_GROWTH = 3;
+/** Upgrading a plant: doubles what it can take (and the size it may grow to), for its first cost again. */
+export const PLANT_UPGRADE_FACTOR = 2;
+/** An upgraded plant's running costs, against its first. */
+export const PLANT_UPGRADE_UPKEEP = 1.5;
+/** How much bigger an upgraded plant's buildings stand. */
+export const PLANT_UPGRADE_SCALE = 1.3;
 /** Food a town eats, per person per month; well-fed towns grow by up to TOWN_GROWTH a month. */
 export const FOOD_PER_POP = 0.025;
 export const TOWN_GROWTH = 0.012;

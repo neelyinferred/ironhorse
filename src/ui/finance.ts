@@ -121,7 +121,7 @@ export function showFinance(root: HTMLElement, game: Game, onClose: () => void, 
     if (hi - lo < 1) hi = lo + 1;
     const pad = (hi - lo) * 0.08; hi += pad; if (lo < 0) lo -= pad;
     const Y = (v: number) => T + (1 - (v - lo) / (hi - lo)) * CH;
-    const ins = months.map((m) => m.fares + (m.freight ?? 0) + (m.goods ?? 0) + m.sales);
+    const ins = months.map((m) => m.fares + (m.freight ?? 0) + (m.goods ?? 0) + (m.tickets ?? 0) + m.sales);
     const outs = months.map((m) => Object.values(m.upkeep).reduce((a, b) => a + b, 0) + (m.interest ?? 0) + Object.values(m.build).reduce((a, b) => a + b, 0));
     // Scale to ordinary months: a big build (like the first month's) is cut off and labelled
     // rather than flattening every other bar.
@@ -217,7 +217,7 @@ export function showFinance(root: HTMLElement, game: Game, onClose: () => void, 
     const bu = (Object.keys(BUILD) as BuildKey[]).map((k) => row(BUILD[k], tot.build[k], tot.expenses, 'exp')).join('');
     return `<table class="fin-table stmt">
       <tbody><tr class="head"><td colspan="3">Income</td></tr>
-        ${row('Fares', tot.fares, tot.income, 'inc')}${tot.freight ? row('Freight', tot.freight, tot.income, 'inc') : ''}${tot.goods ? row('Food and produce sold', tot.goods, tot.income, 'inc') : ''}${row('Sales and salvage', tot.sales, tot.income, 'inc')}${total('Total income', tot.income)}</tbody>
+        ${row('Fares', tot.fares, tot.income, 'inc')}${tot.freight ? row('Freight', tot.freight, tot.income, 'inc') : ''}${tot.goods ? row('Food and produce sold', tot.goods, tot.income, 'inc') : ''}${tot.tickets ? row('Theatre and arena tickets', tot.tickets, tot.income, 'inc') : ''}${row('Sales and salvage', tot.sales, tot.income, 'inc')}${total('Total income', tot.income)}</tbody>
       <tbody><tr class="head"><td colspan="3">Running costs</td></tr>${up}${row('Interest on loans', tot.interest, tot.expenses, 'exp')}${total('Total running costs', tot.running)}</tbody>
       <tbody><tr class="head"><td colspan="3">Building and buying</td></tr>${bu}${total('Total building and buying', tot.construction)}</tbody>
       <tbody><tr class="net ${tot.profit < 0 ? 'neg' : ''}"><td>${tot.profit >= 0 ? 'Net profit' : 'Net loss'}</td><td class="num">${money(Math.abs(tot.profit))}</td><td></td></tr></tbody>

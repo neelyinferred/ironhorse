@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
 import type { HeightField } from '../world/heightmap';
 import * as B from '../game/balance';
-import { typeOf, status, type Industry } from '../game/industry';
+import { typeOf, status, scaleOf, type Industry } from '../game/industry';
 import { mulberry32 } from '../core/rng';
 
 /**
@@ -17,6 +17,10 @@ const mat = (c: number, rough = 0.85) => {
   if (!m) { m = new THREE.MeshStandardMaterial({ color: c, roughness: rough, flatShading: true }); mats.set(c, m); }
   return m;
 };
+/** A bit of work going on at a site, stepped each frame: t is its running time (seconds), dt the step. */
+type Anim = (t: number, dt: number) => void;
+const smooth = (x: number) => x * x * (3 - 2 * x);
+
 const WALL = 0xeae3d2, ROOF = 0x4d4a48, BARN = 0xa3352a, BARN_ROOF = 0x5a5550, SILO = 0xc9ccc8, BRICK = 0x9c4e36, BRICK_DARK = 0x6f3424, WOODC = 0x8a6a48;
 
 function box(g: THREE.Object3D, w: number, h: number, d: number, c: number, x: number, y: number, z: number, ry = 0) {
@@ -66,11 +70,11 @@ function drape(hm: HeightField, ind: Industry, half: number, col: (u: number, v:
   const geo = new THREE.PlaneGeometry(half * 2, half * 2, seg, seg).rotateX(-Math.PI / 2);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const colors = new Float32Array(pos.count * 3);
-  const c = Math.cos(ind.rot), s = Math.sin(ind.rot);
+  const c = Math.cos(ind.rot), s = Math.sin(ind.rot), big = scaleOf(ind);
   for (let i = 0; i < pos.count; i++) {
     const u = pos.getX(i), v = pos.getZ(i);
-    const wx = ind.x + u * c + v * s, wz = ind.z - u * s + v * c;
-    pos.setXYZ(i, u, hm.get(wx, wz) + lift, v);
+    const wx = ind.x + big * (u * c + v * s), wz = ind.z + big * (-u * s + v * c);
+    pos.setXYZ(i, u, (hm.get(wx, wz) + lift) / big, v);
     const k = col(u / half, v / half);
     colors[i * 3] = k.r; colors[i * 3 + 1] = k.g; colors[i * 3 + 2] = k.b;
   }
@@ -81,13 +85,17 @@ function drape(hm: HeightField, ind: Industry, half: number, col: (u: number, v:
   return m;
 }
 
-/** Something standing at (u, v) in the industry's own frame: its world height. */
+/**
+ * Something standing at (u, v) in the industry's own frame: the ground's height there.
+ * An upgraded site is the same model drawn bigger (scaled k about sea level), so the ground
+ * is read k times further out and given back divided by k: scaled up, it lands on the terrain.
+ */
 function groundAt(hm: HeightField, ind: Industry, u: number, v: number) {
-  const c = Math.cos(ind.rot), s = Math.sin(ind.rot);
-  return hm.get(ind.x + u * c + v * s, ind.z - u * s + v * c);
+  const c = Math.cos(ind.rot), s = Math.sin(ind.rot), k = scaleOf(ind);
+  return hm.get(ind.x + k * (u * c + v * s), ind.z + k * (-u * s + v * c)) / k;
 }
 
-function grainFarm(hm: HeightField, ind: Industry, g: THREE.Group, rand: () => number) {
+function grainFarm(hm: HeightField, ind: Industry, g: THREE.Group, rand: () => number, anims: Anim[]) {
   const half = B.FARM_SIZE;
   // Four strip fields: ripe wheat, young corn, ploughed earth, more wheat; furrows across each.
   const crops = [0xd8b24c, 0x93b04b, 0x8d6a44, 0xc9a541].map((h) => new THREE.Color(h));
@@ -103,10 +111,39 @@ function grainFarm(hm: HeightField, ind: Industry, g: THREE.Group, rand: () => n
   house(g, fx, groundAt(hm, ind, fx, fz), fz);
   barn(g, fx + 0.9, groundAt(hm, ind, fx + 0.9, fz), fz, Math.PI / 2);
   silo(g, 0.16, 0.95, fx + 0.9, groundAt(hm, ind, fx + 0.9, fz - 0.75), fz - 0.75);
+  // An ox team ploughing the bare field, up one furrow and down the next.
+  const team = new THREE.Group();
+  for (const x of [-0.07, 0.07]) {
+    const ox = new THREE.Group();
+    box(ox, 0.11, 0.1, 0.24, 0x8a5a35, 0, 0.07, 0);
+    box(ox, 0.08, 0.08, 0.09, 0x7a4c2c, 0, 0.11, 0.15);
+    box(ox, 0.12, 0.015, 0.015, 0xe8e0d0, 0, 0.18, 0.17); // horns
+    for (const [lx, lz] of [[-0.035, -0.08], [0.035, -0.08], [-0.035, 0.08], [0.035, 0.08]]) box(ox, 0.025, 0.07, 0.025, 0x2a211b, lx, 0, lz);
+    ox.position.x = x; team.add(ox);
+  }
+  box(team, 0.22, 0.02, 0.02, WOODC, 0, 0.17, 0.08); // yoke
+  box(team, 0.015, 0.015, 0.3, 0x3a3532, 0, 0.09, -0.18); // chain back to the plough
+  box(team, 0.05, 0.06, 0.14, 0x4a3a2c, 0, 0.02, -0.38); // plough
+  const man = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.03, 0.16, 6), mat(0x3c4a5e));
+  man.position.set(0, 0.08, -0.52); team.add(man);
+  const hat = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.015, 8), mat(0x6b5a3a));
+  hat.position.set(0, 0.17, -0.52); team.add(hat);
+  team.traverse((o) => (o.castShadow = true));
+  team.scale.setScalar(1.8); // larger than life, so it reads from the usual height
+  g.add(team);
+  const lanes = [0.25, 0.55, 0.85, 1.15, 1.45], len = half * 1.8, speed = 0.12, turn = 1.2;
+  const leg = len / speed + turn;
+  anims.push((t) => {
+    const k = Math.floor(t / leg) % (lanes.length * 2 - 2), lane = k < lanes.length ? k : lanes.length * 2 - 2 - k;
+    const p = Math.min(1, (t % leg) / (len / speed)), up = k % 2 === 0;
+    const u = lanes[lane], v = (up ? -1 : 1) * (len / 2) * (1 - 2 * p);
+    team.position.set(u, groundAt(hm, ind, u, v), v);
+    team.rotation.y = up ? 0 : Math.PI;
+  });
   void rand;
 }
 
-function ranch(hm: HeightField, ind: Industry, g: THREE.Group, rand: () => number) {
+function ranch(hm: HeightField, ind: Industry, g: THREE.Group, rand: () => number, anims: Anim[]) {
   const half = B.FARM_SIZE;
   const grass = new THREE.Color(0x86ad57), out = new THREE.Color();
   g.add(drape(hm, ind, half, (u, v) => out.copy(grass).offsetHSL(0, 0, Math.sin(u * 9 + v * 5) * 0.025)));
@@ -155,6 +192,27 @@ function ranch(hm: HeightField, ind: Industry, g: THREE.Group, rand: () => numbe
     cow.position.set(u, groundAt(hm, ind, u, v), v);
     cow.rotation.y = rand() * Math.PI * 2;
     g.add(cow);
+    // Each wanders off to graze somewhere else in the pasture now and then.
+    const r = mulberry32(ind.id * 131 + i);
+    let tu = u, tv = v, wait = r() * 8;
+    anims.push((_t, dt) => {
+      if (wait > 0) { wait -= dt; return; }
+      const du = tu - cow.position.x, dv = tv - cow.position.z, d = Math.hypot(du, dv);
+      if (d < 0.02) {
+        wait = 4 + r() * 10;
+        tu = Math.max(-half * 0.85, Math.min(half * 0.85, cow.position.x + (r() - 0.5) * 1.6));
+        tv = Math.max(-half * 0.85, Math.min(half * 0.85, cow.position.z + (r() - 0.5) * 1.6));
+        return;
+      }
+      const step = Math.min(d, 0.06 * dt);
+      cow.position.x += (du / d) * step; cow.position.z += (dv / d) * step;
+      cow.position.y = groundAt(hm, ind, cow.position.x, cow.position.z);
+      // Turn to face the way it walks (it's modelled facing +z).
+      const want = Math.atan2(du, dv);
+      let turn = want - cow.rotation.y;
+      turn = Math.atan2(Math.sin(turn), Math.cos(turn));
+      cow.rotation.y += Math.max(-dt * 2, Math.min(dt * 2, turn));
+    });
   }
 }
 
@@ -205,7 +263,7 @@ function packer(hm: HeightField, ind: Industry, g: THREE.Group) {
  * A fishery, in its own frame with the water toward +X: a fish house and a smokehouse on the shore,
  * net racks and barrels, a plank wharf on piles running out over the water, and two boats moored at it.
  */
-function fishery(hm: HeightField, ind: Industry, g: THREE.Group, rand: () => number) {
+function fishery(hm: HeightField, ind: Industry, g: THREE.Group, rand: () => number, anims: Anim[]) {
   const CLAP = 0x8c9ba3, CLAP_DARK = 0x5f6d75, SMOKE = 0x7a4a36, PLANK = 0x8a7458, PILE = 0x4f3f30, NET = 0x3d4a3a;
   const at = (u: number, v: number) => groundAt(hm, ind, u, v);
   const water = (u: number, v: number) => Math.max(at(u, v), 0);
@@ -253,6 +311,7 @@ function fishery(hm: HeightField, ind: Industry, g: THREE.Group, rand: () => num
     g.add(bar);
   }
   // Two fishing boats moored either side of the wharf.
+  const boats: THREE.Group[] = [];
   for (const [u, v, hull] of [[tip - 0.75, -0.48, 0xe8e2d4], [tip - 0.35, 0.5, 0x9b3a2a]] as const) {
     const b = new THREE.Group();
     const wy = water(u, v);
@@ -266,6 +325,47 @@ function fishery(hm: HeightField, ind: Industry, g: THREE.Group, rand: () => num
     b.position.set(u, wy - 0.02, v);
     b.rotation.y = (rand() - 0.5) * 0.15;
     g.add(b);
+    boats.push(b);
+  }
+  // The red boat goes out to the fishing grounds, circles while it casts and hauls its net, and
+  // comes home. Only where there's open water to go to.
+  const boat = boats[1], home = boat.position.clone(), homeRot = boat.rotation.y;
+  const deep = (u: number, v: number) => at(u, v) < -0.08;
+  let spot: THREE.Vector3 | null = null;
+  for (let r = 3.2; r >= 1.6 && !spot; r -= 0.4) for (const a of [0, 0.35, -0.35, 0.7, -0.7]) {
+    const u = home.x + Math.cos(a) * r, v = home.z + Math.sin(a) * r;
+    let clear = true;
+    for (let f = 0.1; f <= 1; f += 0.1) if (!deep(home.x + (u - home.x) * f, home.z + (v - home.z) * f)) { clear = false; break; }
+    if (clear && deep(u + 0.4, v) && deep(u, v + 0.4) && deep(u, v - 0.4)) { spot = new THREE.Vector3(u, home.y, v); break; }
+  }
+  if (spot) {
+    const net = new THREE.Group();
+    const mesh = new THREE.Mesh(new THREE.CircleGeometry(0.3, 18).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x2f3d33, transparent: true, opacity: 0.45, depthWrite: false }));
+    const floats = new THREE.Mesh(new THREE.TorusGeometry(0.3, 0.012, 4, 24).rotateX(Math.PI / 2), mat(0xe8b040));
+    net.add(mesh, floats);
+    net.visible = false;
+    g.add(net);
+    const OUT = 9, FISH = 12, BACK = 9, MOORED = 10, CYCLE = OUT + FISH + BACK + MOORED;
+    const face = (dx: number, dz: number) => Math.atan2(-dz, dx); // the boat is modelled bow to +x
+    anims.push((t) => {
+      const c = (t + ind.id * 7) % CYCLE;
+      net.visible = false;
+      if (c < OUT || (c >= OUT + FISH && c < OUT + FISH + BACK)) {
+        const going = c < OUT, f = smooth(going ? c / OUT : (c - OUT - FISH) / BACK);
+        const [a, b] = going ? [home, spot!] : [spot!, home];
+        boat.position.lerpVectors(a, b, f);
+        boat.rotation.y = face(b.x - a.x, b.z - a.z);
+      } else if (c < OUT + FISH) {
+        // Round the net in a slow circle; the net spreads, then is hauled in.
+        const f = (c - OUT) / FISH, ang = f * Math.PI * 2;
+        boat.position.set(spot!.x + Math.sin(ang) * 0.35, home.y, spot!.z + 0.35 - Math.cos(ang) * 0.35); // round the net, from where it arrived
+        boat.rotation.y = face(Math.cos(ang), Math.sin(ang));
+        net.visible = true;
+        net.position.set(spot!.x, home.y + 0.03, spot!.z + 0.35);
+        net.scale.setScalar(Math.max(0.05, Math.sin(f * Math.PI)));
+      } else { boat.position.copy(home); boat.rotation.y = homeRot; }
+      boat.position.y = home.y + Math.sin(t * 1.7) * 0.01; // riding the swell
+    });
   }
 }
 
@@ -311,7 +411,7 @@ function logDeck(g: THREE.Object3D, n: number, len: number, r: number, x: number
  * A coal mine: a timber headframe over the shaft with its sheave wheel, the brick engine house
  * that winds it (and its chimney), a black spoil heap, a coal pile and a few tubs on the yard.
  */
-function coalMine(hm: HeightField, ind: Industry, g: THREE.Group, rand: () => number) {
+function coalMine(hm: HeightField, ind: Industry, g: THREE.Group, rand: () => number, anims: Anim[]) {
   const half = B.sizeOf(ind.kind);
   // Sooty in the middle where the coal is handled, fading out to dusty earth at the edges.
   const soot = new THREE.Color(SOOT), dust = new THREE.Color(0x8a7a60), out = new THREE.Color();
@@ -350,6 +450,18 @@ function coalMine(hm: HeightField, ind: Industry, g: THREE.Group, rand: () => nu
     box(g, 0.16, 0.04, 0.1, COALC, u, at(u, v) + 0.13, v);
   }
   box(g, 1.2, 0.015, 0.1, 0x55504a, 0.2, at(0.2, -0.75), -0.75);
+  // The winding wheel turns as the cage goes up and down; a full tub runs out along the track.
+  const tub = new THREE.Group();
+  box(tub, 0.2, 0.12, 0.14, 0x4a4d50, 0, 0.03, 0);
+  box(tub, 0.16, 0.04, 0.1, COALC, 0, 0.13, 0);
+  tub.traverse((o) => (o.castShadow = true));
+  g.add(tub);
+  anims.push((t, dt) => {
+    const wind = Math.sin(t * 0.5) > -0.3; // winding, then a pause at the top or bottom
+    if (wind) wheel.rotation.z += dt * 3;
+    const f = smooth(0.5 - 0.5 * Math.cos(t * 0.6)), u = -0.45 + f * 1.25, v = -0.75;
+    tub.position.set(u, at(u, v), v);
+  });
   void rand;
 }
 
@@ -357,7 +469,7 @@ function coalMine(hm: HeightField, ind: Industry, g: THREE.Group, rand: () => nu
  * A logging camp: a clearing in the forest with stumps, a log bunkhouse with a stovepipe, an
  * open-sided saw shed with a log on the carriage, log decks waiting for the train, and sawdust.
  */
-function loggingCamp(hm: HeightField, ind: Industry, g: THREE.Group, rand: () => number) {
+function loggingCamp(hm: HeightField, ind: Industry, g: THREE.Group, rand: () => number, anims: Anim[]) {
   const half = B.sizeOf(ind.kind);
   // Worked earth and sawdust round the buildings; the rest of the clearing is stumps on the forest floor.
   const earth = new THREE.Color(0x7f6a4a), dust = new THREE.Color(0x9c8761), out = new THREE.Color();
@@ -394,6 +506,140 @@ function loggingCamp(hm: HeightField, ind: Industry, g: THREE.Group, rand: () =>
   heap(g, 0.35, 0.2, 0xd9c39a, sx + 0.75, at(sx + 0.75, sz + 0.55), sz + 0.55); // sawdust
   // Log decks waiting for the train.
   for (const [u, v, n] of [[0.1, -1.0, 4], [1.1, -0.95, 3], [-0.9, -0.9, 3]] as const) logDeck(g, n, 0.9, 0.075, u, at(u, v), v);
+  // The saw spins, and out at the edge of the clearing a tree comes down, then another.
+  const tree = new THREE.Group(), pivot = new THREE.Group();
+  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.06, 0.5, 6).translate(0, 0.25, 0), mat(0x5b4129));
+  const crown = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.85, 7).translate(0, 0.85, 0), mat(0x2e5631));
+  pivot.add(trunk, crown); tree.add(pivot);
+  const jack = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.03, 0.16, 6), mat(0xa33a2a)); body.position.y = 0.08;
+  const axe = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.012, 0.12), mat(0x5a4a3a)); axe.position.set(0.04, 0.13, 0.04);
+  jack.add(body, axe);
+  tree.add(jack); jack.position.set(-0.2, 0, 0.06); jack.scale.setScalar(1.7);
+  tree.traverse((o) => (o.castShadow = true));
+  g.add(tree);
+  const CHOP = 5, FALL = 1.6, LIE = 4, GONE = 2, CYCLE = CHOP + FALL + LIE + GONE;
+  let place = -1;
+  anims.push((t, dt) => {
+    blade.rotation.z -= dt * 18;
+    const n = Math.floor(t / CYCLE), c = t % CYCLE;
+    if (n !== place) {
+      // A new tree at the edge of the clearing, falling away from the camp.
+      place = n;
+      const r = mulberry32(ind.id * 977 + n), a = r() * Math.PI * 2, d = 1.55 + r() * 0.3;
+      const u = Math.cos(a) * d, v = Math.sin(a) * d;
+      tree.position.set(u, at(u, v), v);
+      tree.rotation.y = Math.atan2(u, v);
+    }
+    tree.visible = c < CHOP + FALL + LIE;
+    pivot.rotation.x = c < CHOP ? 0 : Math.min(Math.PI / 2 - 0.08, (Math.PI / 2) * Math.pow(Math.min(1, (c - CHOP) / FALL), 2));
+    jack.visible = c < CHOP + FALL;
+    axe.rotation.x = c < CHOP ? Math.sin(t * 9) * 0.9 : 0; // swinging the axe
+  });
+}
+
+/** A flag on a pole, fluttering in the wind. */
+function flag(g: THREE.Object3D, c: number, x: number, y: number, z: number, h: number, anims: Anim[], phase: number) {
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, h, 5), mat(0x3a3532));
+  pole.position.set(x, y + h / 2, z); g.add(pole);
+  const cloth = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 0.09, 4, 1).translate(0.08, 0, 0), new THREE.MeshStandardMaterial({ color: c, side: THREE.DoubleSide, roughness: 0.9 }));
+  cloth.position.set(x, y + h - 0.05, z); g.add(cloth);
+  const pos = cloth.geometry.attributes.position as THREE.BufferAttribute, base = Float32Array.from(pos.array as Float32Array);
+  anims.push((t) => {
+    for (let i = 0; i < pos.count; i++) {
+      const u = base[i * 3];
+      pos.setZ(i, Math.sin(t * 5 + phase + u * 30) * 0.02 * (u / 0.16));
+    }
+    pos.needsUpdate = true;
+  });
+}
+
+/** A theatre: a pale stone hall under a copper dome, a columned portico and its pediment, flags on the roof. */
+function theatre(hm: HeightField, ind: Industry, g: THREE.Group, anims: Anim[]) {
+  const y = plinth(hm, ind, g, 2.1, 1.5);
+  const STONE = 0xe6dcc4, TRIM = 0xc9bc9c, COPPER = 0x5f9e86;
+  // The hall and its stage house behind.
+  box(g, 1.3, 0.7, 0.8, STONE, 0, y, -0.15);
+  box(g, 1.0, 0.95, 0.4, TRIM, 0, y, -0.45);
+  box(g, 1.34, 0.06, 0.84, TRIM, 0, y + 0.7, -0.15); // cornice
+  // The dome on a drum.
+  const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.32, 0.16, 16), mat(STONE)); drum.position.set(0, y + 0.84, -0.1); drum.castShadow = true;
+  const dome = new THREE.Mesh(new THREE.SphereGeometry(0.3, 16, 8, 0, Math.PI * 2, 0, Math.PI / 2), mat(COPPER, 0.5)); dome.position.set(0, y + 0.92, -0.1); dome.castShadow = true;
+  const lantern = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.12, 8), mat(COPPER, 0.5)); lantern.position.set(0, y + 1.27, -0.1);
+  g.add(drum, dome, lantern);
+  // The portico: steps, six columns, the pediment.
+  box(g, 1.0, 0.05, 0.36, TRIM, 0, y, 0.43);
+  box(g, 0.9, 0.05, 0.3, TRIM, 0, y + 0.05, 0.42);
+  for (let i = 0; i < 6; i++) {
+    const col = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.035, 0.52, 8), mat(0xf2ead8)); col.position.set(-0.4 + i * 0.16, y + 0.36, 0.5); col.castShadow = true; g.add(col);
+  }
+  box(g, 0.94, 0.06, 0.3, TRIM, 0, y + 0.62, 0.42);
+  const shape = new THREE.Shape([new THREE.Vector2(-0.49, 0), new THREE.Vector2(0.49, 0), new THREE.Vector2(0, 0.2)]);
+  const ped = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, { depth: 0.3, bevelEnabled: false }).translate(0, 0, -0.15), mat(STONE));
+  ped.position.set(0, y + 0.68, 0.42); ped.castShadow = true; g.add(ped);
+  // Doors and the playbills either side.
+  for (const u of [-0.24, 0, 0.24]) box(g, 0.1, 0.2, 0.01, 0x5a2a22, u, y + 0.1, 0.25);
+  for (const u of [-0.56, 0.56]) box(g, 0.12, 0.18, 0.01, 0xb8382c, u, y + 0.22, 0.255);
+  // Gas lamps by the steps; flags over the cornice.
+  for (const u of [-0.58, 0.58]) {
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.012, 0.3, 5), mat(0x2b2826)); post.position.set(u, y + 0.15, 0.68); g.add(post);
+    const glow = new THREE.Mesh(new THREE.SphereGeometry(0.03, 8, 6), new THREE.MeshStandardMaterial({ color: 0xfff1c0, emissive: 0xffcf6a, emissiveIntensity: 1.5 })); glow.position.set(u, y + 0.32, 0.68); g.add(glow);
+  }
+  flag(g, 0xb8382c, -0.6, y + 0.76, -0.5, 0.35, anims, 0);
+  flag(g, 0xd9a520, 0.6, y + 0.76, -0.5, 0.35, anims, 1.7);
+}
+
+/** A sports arena: oval stands in tiers, full of people, round a green field with a match on. */
+function arena(hm: HeightField, ind: Industry, g: THREE.Group, rand: () => number, anims: Anim[]) {
+  const y = plinth(hm, ind, g, 3.2, 2.6);
+  const A = 1.15, Bv = 0.8; // the field's half-length and half-width
+  // The field, marked out.
+  const field = new THREE.Mesh(new THREE.CircleGeometry(1, 40).rotateX(-Math.PI / 2).scale(A, 1, Bv), mat(0x4f8f3a, 1));
+  field.position.y = y + 0.01; field.receiveShadow = true; g.add(field);
+  const line = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.005, Bv * 1.6), mat(0xf2efe6)); line.position.set(0, y + 0.015, 0); g.add(line);
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.2, 0.008, 4, 24).rotateX(Math.PI / 2), mat(0xf2efe6)); ring.position.set(0, y + 0.015, 0); g.add(ring);
+  for (const sgn of [-1, 1]) {
+    // Goals at each end.
+    for (const dv of [-0.12, 0.12]) box(g, 0.015, 0.14, 0.015, 0xf2efe6, sgn * (A - 0.12), y, dv);
+    box(g, 0.015, 0.015, 0.26, 0xf2efe6, sgn * (A - 0.12), y + 0.14, 0);
+  }
+  // The stands: three rising tiers of seats round the oval, each with its crowd.
+  const crowd = [0xb8382c, 0x2f4f8f, 0xe6dcc4, 0x3a3532, 0xd9a520, 0x6b8e4e, 0x7a4a36];
+  const N = 36;
+  for (let i = 0; i < N; i++) {
+    const a = (i / N) * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a);
+    const ry = -Math.atan2(sa * A, ca * Bv) + Math.PI / 2;
+    for (let k = 0; k < 3; k++) {
+      const out = 0.12 + k * 0.16, u = ca * (A + out), v = sa * (Bv + out);
+      const seg = 2 * Math.PI * (A + Bv) / 2 / N + 0.06;
+      box(g, seg, 0.08 + k * 0.1, 0.16, 0x9a9488, u, y, v, ry);
+      const fan = new THREE.Mesh(new THREE.BoxGeometry(seg * 0.9, 0.04, 0.08), mat(crowd[Math.floor(rand() * crowd.length)]));
+      fan.position.set(u, y + 0.08 + k * 0.1 + 0.02, v); fan.rotation.y = ry; g.add(fan);
+    }
+  }
+  // A roof over the main stand, on posts.
+  const roof = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.03, 0.5), mat(0x7a2e26)); roof.position.set(0, y + 0.62, -(Bv + 0.3)); roof.rotation.x = -0.12; roof.castShadow = true; g.add(roof);
+  for (const u of [-0.65, 0, 0.65]) box(g, 0.03, 0.6, 0.03, 0x3a3532, u, y, -(Bv + 0.52));
+  // Floodlights didn't exist yet; flags did.
+  for (const [u, v, c, ph] of [[-A - 0.55, 0, 0xb8382c, 0], [A + 0.55, 0, 0x2f4f8f, 2], [0, Bv + 0.55, 0xd9a520, 4]] as const) flag(g, c, u, y + 0.4, v, 0.45, anims, ph);
+  // The match: two sides of five chasing a ball up and down.
+  const ball = new THREE.Mesh(new THREE.SphereGeometry(0.025, 8, 6), mat(0xf2efe6)); g.add(ball);
+  const players: { m: THREE.Mesh; side: number; home: THREE.Vector2; ph: number }[] = [];
+  for (let side = 0; side < 2; side++) for (let i = 0; i < 5; i++) {
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.1, 6), mat(side ? 0x2f4f8f : 0xb8382c));
+    m.castShadow = true; g.add(m);
+    players.push({ m, side, home: new THREE.Vector2((side ? 1 : -1) * (0.2 + (i % 3) * 0.3), (i - 2) * 0.25), ph: rand() * 6 });
+  }
+  anims.push((t) => {
+    // The ball wanders the field; each player keeps to his place but is drawn to it.
+    const bx = Math.sin(t * 0.37) * 0.8 + Math.sin(t * 1.1) * 0.2, bz = Math.sin(t * 0.53 + 1) * 0.45;
+    ball.position.set(bx, y + 0.03 + Math.abs(Math.sin(t * 3)) * 0.06, bz);
+    for (const p of players) {
+      const k = 0.35 + 0.15 * Math.sin(t * 0.7 + p.ph);
+      const px = p.home.x + (bx - p.home.x) * k + Math.sin(t * 1.3 + p.ph) * 0.05, pz = p.home.y + (bz - p.home.y) * k;
+      p.m.position.set(px, y + 0.05 + Math.abs(Math.sin(t * 8 + p.ph)) * 0.015, pz);
+    }
+  });
 }
 
 /** The plant's own footing, then a gasworks: the retort house with its stacks, a coal heap, and the round gasholder in its guide frame. */
@@ -483,32 +729,51 @@ export class IndustryView {
   group = new THREE.Group();
   private badge: HTMLDivElement;
 
+  /** Work going on at the site (ploughing, fishing, felling...). */
+  private anims: Anim[] = [];
+  private clock = 0;
+
   constructor(hm: HeightField, public ind: Industry) {
     const g = this.group;
     const rand = mulberry32(ind.id * 7919 + 13);
     g.position.set(ind.x, 0, ind.z);
     g.rotation.y = ind.rot;
     const body = new THREE.Group();
-    if (ind.kind === 'grainfarm') grainFarm(hm, ind, body, rand);
-    else if (ind.kind === 'ranch') ranch(hm, ind, body, rand);
-    else if (ind.kind === 'fishery') fishery(hm, ind, body, rand);
-    else if (ind.kind === 'coalmine') coalMine(hm, ind, body, rand);
-    else if (ind.kind === 'logging') loggingCamp(hm, ind, body, rand);
+    const anims = this.anims;
+    if (ind.kind === 'grainfarm') grainFarm(hm, ind, body, rand, anims);
+    else if (ind.kind === 'ranch') ranch(hm, ind, body, rand, anims);
+    else if (ind.kind === 'fishery') fishery(hm, ind, body, rand, anims);
+    else if (ind.kind === 'coalmine') coalMine(hm, ind, body, rand, anims);
+    else if (ind.kind === 'logging') loggingCamp(hm, ind, body, rand, anims);
     else if (ind.kind === 'mill') mill(hm, ind, body);
     else if (ind.kind === 'gasworks') gasworks(hm, ind, body);
     else if (ind.kind === 'power') powerStation(hm, ind, body);
     else if (ind.kind === 'furniture') furnitureFactory(hm, ind, body);
+    else if (ind.kind === 'theatre') theatre(hm, ind, body, anims);
+    else if (ind.kind === 'arena') arena(hm, ind, body, rand, anims);
     else packer(hm, ind, body);
-    // Buildings were placed in the industry's own frame at world heights: rotate around its centre.
+    // Buildings were placed in the industry's own frame: rotate around its centre.
+    // Upgraded, the whole site is drawn bigger (its heights were read for that: see groundAt).
+    const s = scaleOf(ind);
+    if (s !== 1) body.scale.setScalar(s);
     g.add(body);
     body.traverse((o) => (o.userData.industryId = ind.id));
 
     this.badge = document.createElement('div');
     const label = new CSS2DObject(this.badge);
-    const top = hm.get(ind.x, ind.z) + (ind.kind === 'coalmine' ? 2.4 : ind.kind === 'power' ? 3.0 : typeOf(ind).makes ? 1.6 : 2.2);
+    const top = hm.get(ind.x, ind.z) + (ind.kind === 'coalmine' ? 2.4 : ind.kind === 'power' ? 3.0 : ind.kind === 'theatre' ? 1.9 : ind.kind === 'arena' ? 1.3 : typeOf(ind).makes ? 1.6 : 2.2) * scaleOf(ind);
     label.position.set(0, top, 0);
     g.add(label);
     this.refresh();
+  }
+
+  /** Step the work going on at the site. */
+  update(dt: number) {
+    // The first frame's dt can be negative (rAF's timestamp predates performance.now()).
+    dt = Math.max(0, dt);
+    if (!this.anims.length) return;
+    this.clock += dt;
+    for (const a of this.anims) a(this.clock, dt);
   }
 
   /** Its badge: what it is and how it is doing. */

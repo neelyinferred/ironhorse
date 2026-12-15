@@ -36,6 +36,8 @@ export interface MonthBook {
   /** Freight charges, food and produce sold (absent in older saves). */
   freight?: number;
   goods?: number;
+  /** Theatre and arena tickets. */
+  tickets?: number;
   sales: number; // trains sold, track and stations demolished: what came back
   interest?: number; // on loans
   borrowed?: number;
@@ -75,6 +77,7 @@ export interface Totals {
   fares: number;
   freight: number;
   goods: number;
+  tickets: number;
   sales: number;
   income: number;
   upkeep: Record<UpkeepKey, number>;
@@ -95,9 +98,9 @@ export function addUp(months: MonthBook[]): Totals {
   const upkeep = zero(UPKEEP), build = zero(BUILD);
   const trains = new Map<number, { fares: number; upkeep: number; profit: number }>();
   const stations = new Map<number, number>(), routes = new Map<string, number>();
-  let fares = 0, freight = 0, goods = 0, sales = 0, interest = 0, borrowed = 0, repaid = 0;
+  let fares = 0, freight = 0, goods = 0, tickets = 0, sales = 0, interest = 0, borrowed = 0, repaid = 0;
   for (const m of months) {
-    fares += m.fares; sales += m.sales; freight += m.freight ?? 0; goods += m.goods ?? 0;
+    fares += m.fares; sales += m.sales; freight += m.freight ?? 0; goods += m.goods ?? 0; tickets += m.tickets ?? 0;
     interest += m.interest ?? 0; borrowed += m.borrowed ?? 0; repaid += m.repaid ?? 0;
     for (const k of Object.keys(upkeep) as UpkeepKey[]) upkeep[k] += m.upkeep[k] ?? 0;
     for (const k of Object.keys(build) as BuildKey[]) build[k] += m.build[k] ?? 0;
@@ -111,8 +114,8 @@ export function addUp(months: MonthBook[]): Totals {
   }
   const running = Object.values(upkeep).reduce((a, b) => a + b, 0) + interest;
   const construction = Object.values(build).reduce((a, b) => a + b, 0);
-  const income = fares + freight + goods + sales, expenses = running + construction;
-  return { fares, freight, goods, sales, income, interest, borrowed, repaid, upkeep, build, running, construction, expenses, profit: income - expenses, trains, stations, routes };
+  const income = fares + freight + goods + tickets + sales, expenses = running + construction;
+  return { fares, freight, goods, tickets, sales, income, interest, borrowed, repaid, upkeep, build, running, construction, expenses, profit: income - expenses, trains, stations, routes };
 }
 
 export type Period = 'month' | 'lastMonth' | 'year' | 'lastYear' | 'all';
