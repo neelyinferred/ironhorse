@@ -3,11 +3,12 @@ import { LANDS, RESOURCES } from '../world/land';
 import type { Game } from '../game/game';
 import { el, fmtMoney } from '../core/util';
 
-export type Tool = 'inspect' | 'track' | 'station' | 'double' | 'crossover' | 'commodities' | 'industry' | 'bulldoze' | 'route';
+export type Tool = 'inspect' | 'track' | 'survey' | 'station' | 'double' | 'crossover' | 'commodities' | 'industry' | 'bulldoze' | 'route';
 
 export const TOOLS: { id: Tool; label: string; key: string; icon: string; hint: string }[] = [
   { id: 'inspect', label: 'Inspect', key: '?', icon: '&#9906;', hint: 'Click a train, station, town, farm or plant for details. Drag to pan, right-drag to rotate, scroll to zoom. Arrow keys pan and Q/E rotate too.' },
   { id: 'track', label: 'Lay Track', key: 'R', icon: '&#9552;', hint: 'Click to start, click again to lay a section. Keep clicking to continue. Right-click or Esc to stop. Start on existing track to branch off.' },
+  { id: 'survey', label: 'Survey', key: 'R', icon: '&#9873;', hint: 'Click where a new line should start (on track to branch off it), then where it should end. For a fee, a survey party walks the ground and reports back routes to choose from, marked with flags for Lay Track. Or hire a builder to lay it for you.' },
   { id: 'double', label: 'Double Track', key: 'R', icon: '&#8214;', hint: 'Click a single-track section to lay a second track beside it. Trains keep right, so they pass each other anywhere along it. Stations on double track get two platforms and crossovers at each end.' },
   { id: 'crossover', label: 'Crossover', key: 'R', icon: '&#10799;', hint: 'Click double track to add a crossover with a signal each way. It splits a long stretch into sections, so trains following each other can run closer together.' },
   { id: 'bulldoze', label: 'Bulldoze', key: 'R', icon: '&#10006;', hint: 'Click a track section or crossover to remove it (half the cost refunded). Stations, farms and plants have a Demolish button in their panels.' },
@@ -16,12 +17,15 @@ export const TOOLS: { id: Tool; label: string; key: string; icon: string; hint: 
   { id: 'industry', label: 'Industry', key: 'I', icon: '&#127981;', hint: 'Pick what to build in the panel, then click in a town (one of each kind per town). A station near it brings in the raw materials it needs by train.' },
 ];
 /** The tools grouped under the Tracks button, in the order key 2 steps through them. */
-export const TRACK_TOOLS: Tool[] = ['track', 'double', 'crossover', 'bulldoze'];
+export const TRACK_TOOLS: Tool[] = ['track', 'survey', 'double', 'crossover', 'bulldoze'];
 
 /** Static DOM chrome: top bar, toolbar, side panel, hints, toasts, tooltip. */
 export class Hud {
   root = el('div', 'hud');
   private money = el('div', 'stat money');
+  /** Everyone in the towns, with the change over the past year: opens the population report. */
+  private pop = el('div', 'stat pop');
+  private popKey = '';
   private date = el('div', 'stat date');
   private dateText = el('span', 'date-text');
   /** How far through the month we are. */
@@ -42,6 +46,7 @@ export class Hud {
   onTrains: () => void = () => {};
   onSaves: () => void = () => {};
   onFinance: () => void = () => {};
+  onPopulation: () => void = () => {};
   panelPressed = false;
 
   constructor(private game: Game, parent: HTMLElement) {
@@ -65,6 +70,10 @@ export class Hud {
     this.money.tabIndex = 0;
     this.money.onclick = () => this.onFinance();
     this.money.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); this.onFinance(); } };
+    this.pop.setAttribute('role', 'button');
+    this.pop.tabIndex = 0;
+    this.pop.onclick = () => this.onPopulation();
+    this.pop.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); this.onPopulation(); } };
     const moneyBox = el('div', 'money-box');
     this.overdrawn.hidden = true;
     this.overdrawn.onclick = () => this.onFinance();
@@ -72,7 +81,7 @@ export class Hud {
     const track = el('span', 'month-bar');
     track.appendChild(this.monthFill);
     this.date.append(this.dateText, track);
-    bar.append(title, moneyBox, this.date, speed, saveBtn, menuBtn);
+    bar.append(title, this.pop, moneyBox, this.date, speed, saveBtn, menuBtn);
 
     const toolbar = el('div', 'toolbar');
     const button = (t: (typeof TOOLS)[number], key = true) => {
@@ -187,6 +196,24 @@ export class Hud {
       if (this.overdrawn.innerHTML !== text) this.overdrawn.innerHTML = text;
     }
     this.money.title = `Last month: income ${fmtMoney(g.lastMonth.income)}, upkeep ${fmtMoney(g.lastMonth.upkeep)}, construction ${fmtMoney(g.lastMonth.build)}. Click for the finance report (F)`;
+    // Population: only changes at month end, so rebuilt only when the history grows.
+    const towns = g.world.towns;
+    const key = `${towns.length}:${towns.reduce((a, t) => a + (t.history?.length ?? 0), 0)}`;
+    if (key !== this.popKey) {
+      this.popKey = key;
+      let now = 0, then = 0;
+      const months = Math.min(12, Math.max(0, ...towns.map((t) => (t.history?.length ?? 1) - 1)));
+      for (const t of towns) {
+        const h = t.history ?? [t.pop];
+        now += h[h.length - 1];
+        if (h.length - 1 >= months) then += h[h.length - 1 - months];
+        else then += h[h.length - 1]; // new towns count as unchanged here
+      }
+      const d = now - then, p = then > 0 ? (d / then) * 100 : 0;
+      const arrow = !months ? '' : d > 0 ? `<i class="up">&#9650;${Math.abs(p).toFixed(1)}%</i>` : d < 0 ? `<i class="down">&#9660;${Math.abs(p).toFixed(1)}%</i>` : '<i>&plusmn;0%</i>';
+      this.pop.innerHTML = `<span class="pop-ico" aria-hidden="true">&#128101;</span>${now.toLocaleString('en-US')}${arrow}`;
+      this.pop.title = `${now.toLocaleString('en-US')} people in ${towns.length} towns${months ? `, ${d >= 0 ? '+' : '−'}${Math.abs(d).toLocaleString('en-US')} over the past ${months === 1 ? 'month' : `${months} months`}` : ''}. Click for the population report (P)`;
+    }
     const label = g.dateLabel();
     if (this.dateText.textContent !== label) this.dateText.textContent = label;
     const d = g.date(), days = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();

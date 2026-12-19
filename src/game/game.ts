@@ -1,14 +1,18 @@
 import * as THREE from 'three';
-import type { World, Town, TownGood } from '../world/worldgen';
+import type { World, Town, TownGood, Market } from '../world/worldgen';
 import { RESOURCES, type Deposit } from '../world/land';
 import { addTile, canBuy, surveyTile, TILE_KINDS, type TileKind } from '../world/expand';
-import { townRadius } from '../world/worldgen';
-import { TrackNet, legSlope, legSpeedCap, bridgeLength, tunnelLength, LANE, type Endpoint, type Leg, type Plan, type TEdge } from './track';
-import { BlockSystem, throatKey, type Run } from './blocks';
+import { townRadius, MARKETS } from '../world/worldgen';
+import { TrackNet, legPos, legSlope, legSpeedCap, bridgeLength, tunnelLength, LANE, type Endpoint, type Leg, type Plan, type TEdge } from './track';
+import { BlockSystem, throatKey, type Run, type Section } from './blocks';
 import * as B from './balance';
-import { runAroundDays, runAroundGate, planOf } from './runaround';
 import { newBooks, newMonth, routeKey, addUp, type Books, type BuildKey } from './finance';
 import { clamp, fmtMoney } from '../core/util';
+
+const r2 = (v: number) => Math.round(v * 100) / 100;
+import { carLoads } from './cars';
+import { carveEdge } from './grading';
+import { surveyRoutes, replay, sturdier, tripDays, type SurveyRoute, type SurveyStep, type Obstacle } from './survey';
 import { site, typeOf, isFarm, cargoOf, handles, inputPer, towardWater, emptyMonth, roadShare, baseRate, upkeepOf, scaleOf, isVenue, venueOf, type Industry, type Site } from './industry';
 
 export interface Station {
@@ -50,6 +54,9 @@ export interface LoopPartner {
 export const LOOP_MERGE = 2 * (B.SIDING_LEN + 2.7);
 
 export interface Rider { to: number; n: number; ride: number; from?: number; stops?: number; show?: boolean } // from: where they boarded; stops: made on the way; show: going to a theatre or arena
+/** A town's order: so much of a good by a day, for a bonus. */
+export interface Order { id: number; town: number; good: Market; want: number; got: number; bonus: number; posted: number; due: number }
+
 /** Freight aboard: so much of a cargo bound for a station. */
 export interface Lot { cargo: B.Cargo; to: number; n: number; ride: number; from: number }
 
@@ -84,6 +91,12 @@ export interface GateHold {
 }
 
 export interface Train {
+  /** General cars: the miles each kind last ran set to each cargo (in the latest month it carried any). */
+  flexLast?: Record<string, Record<string, number>>;
+  /** General cars (boxcars, gondolas): the cargo each is set to now, by its place in the train (null: empty). */
+  carLoad?: (B.Cargo | null)[];
+  /** How full each kind of car runs on each leg (from-to station ids), averaged over recent trips. */
+  legFill?: Record<string, Record<string, number>>;
   id: number;
   name: string;
   stops: number[]; // station ids, visited in a loop
@@ -136,6 +149,10 @@ export interface Train {
   runs: Run[]; // single-track runs on the current leg
   runIdx: number; // next run to reserve
   held: { block: number; sEnd: number }[];
+  /** Sections along the current leg (a section holds one train), the next to claim, and those held. */
+  secs?: Section[];
+  secIdx?: number;
+  secHeld?: { key: string; sEnd: number }[];
   /** How far along the leg its reservations reached when last saved (blocks are renumbered on load). */
   reach?: number;
   gates: Gate[]; // double-track stations on the current leg
@@ -167,26 +184,34 @@ export interface Train {
   turn?: TurnPlan | null;
 }
 
+/** A survey party's work: routes between two points, revealed when the party reports. */
+export interface Survey {
+  start: Endpoint;
+  end: Endpoint;
+  from: { x: number; z: number };
+  to: { x: number; z: number };
+  began: number;
+  ready: number;
+  routes: SurveyRoute[];
+  /** The route picked to show and build. */
+  pick: number;
+  /** Bridges at least this sturdy, picked in the report (unset: the builder's choice, the cheapest that spans each crossing). */
+  bridge?: string | null;
+  /** The player has been told the report is in. */
+  told?: boolean;
+}
+
 /**
- * A train turning back at a station. 'table': its engine runs round on platform track `slot`
- * by way of the turntable. 'swap': no room for that, so the engine is changed end for end.
- * The train leaves with its front `dDep` along the new leg, its cars where they stood.
+ * A train turning back at a station: its engine is changed end for end, fading out at the
+ * buffer end and back in at the other end of the train. It leaves with its front `dDep` along
+ * the new leg, its cars where they stood.
  */
 export interface TurnPlan {
-  mode: 'table' | 'swap';
-  slot: number | null;
+  mode: 'swap';
   days: number;
   dDep: number;
-  offB: { x: number; z: number } | null; // sideways to track `slot`, world space
-  table: { x: number; z: number } | null; // sideways to the turntable centre, world space
-  lift?: number; // how far the turntable stands above the station point (rising ground)
-  /** Days of the run-round done: it stops while the engine waits on the table for the line. */
-  clock?: number;
-  /** The engine is out on the line beyond the platform: holding that track and the station throat. */
-  holding?: boolean;
-  /** Changed from a run-round to an engine swap this far into the stop (the line was busy). */
+  /** Days into the stop when the swap began (0: on arrival). */
   swapAt?: number;
-  fromTable?: boolean;
 }
 
 export type GameEvent =
@@ -200,6 +225,8 @@ export type GameEvent =
   | { type: 'trainChanged'; train: Train } // engine or cars changed
   | { type: 'revenue'; pos: THREE.Vector3; amount: number }
   | { type: 'towns' }
+  | { type: 'terrain'; x0: number; z0: number; x1: number; z1: number; edge?: TEdge } // the ground was reshaped (cuttings and embankments)
+  | { type: 'survey' } // a survey was commissioned, reported, picked or cleared
   | { type: 'deposits' } // a resource was discovered (oil)
   | { type: 'industryAdded'; industry: Industry; instant?: boolean }
   | { type: 'industryRemoved'; id: number }
@@ -211,7 +238,7 @@ export type GameEvent =
   | { type: 'blocks' } // block layout / signals changed
   | { type: 'message'; text: string; kind?: 'good' | 'bad' | 'info' };
 
-const LIVERIES = [0x2f5d3a, 0x7a2626, 0x24476b, 0x8a6a1f, 0x4b3a6b, 0x2d5f63];
+export const LIVERIES = [0x2f5d3a, 0x7a2626, 0x24476b, 0x8a6a1f, 0x4b3a6b, 0x2d5f63];
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const COMPASS = ['East', 'South', 'West', 'North'];
 
@@ -232,6 +259,10 @@ export class Game {
   get shownMoney(): number { return this.money - this.unposted; }
   /** Owed to the bank. */
   debt = 0;
+  /** Towns' open orders. */
+  orders: Order[] = [];
+  /** The survey party's work: one at a time. */
+  survey: Survey | null = null;
   day = 0;
   speed = 1;
   paused = false;
@@ -258,6 +289,15 @@ export class Game {
     this.net.land = world.land;
     this.blocks = new BlockSystem(this.net, (nid) => this.net.nodes.get(nid)?.stationId, (sid) => this.platformLen(sid) + B.XO_END);
     this.blocks.homeGreen = (sig) => this.throatClear(sig.throat ?? '');
+    // A train holding the section beyond a signal still shows it green while it runs up to it.
+    const nose = new THREE.Vector3();
+    this.blocks.approaching = (id, sig) => {
+      const t = this.trains.get(id);
+      if (!t || t.state !== 'running' || !t.leg) return false;
+      legPos(t.leg, t.d, nose);
+      const dx = sig.pos.x - nose.x, dz = sig.pos.z - nose.z;
+      return dx * sig.dir.x + dz * sig.dir.y > 0 && dx * dx + dz * dz < 400;
+    };
     for (const t of world.towns) { t.base = t.pop; t.drift = 0; t.history = [t.pop]; }
     this.books = newBooks(0, this.money);
   }
@@ -353,17 +393,6 @@ export class Game {
       if (to !== null) t.xoEnd = this.platformLen(to);
       const end = t.state === 'running' ? t.target : t.at.station; // standing trains sit at the end of the leg they came in on
       if (end !== null && t.endSlot !== null) t.endOff = this.slotOffset(end, t.endSlot);
-      // An engine running round follows the station's tracks wherever they now lie.
-      const here = t.turn?.mode === 'table' && t.at.station !== null ? this.stations.get(t.at.station) : undefined;
-      if (t.turn && here) {
-        if (!this.terminus(here)) t.turn = { ...t.turn, mode: 'swap', slot: null, offB: null, table: null };
-        else {
-          const c = this.tableLane(here);
-          t.turn.offB = this.slotOffset(here.id, t.turn.slot ?? 0) ?? { x: 0, z: 0 };
-          t.turn.table = { x: here.dir.y * c, z: -here.dir.x * c };
-          t.turn.lift = this.tableLift(here);
-        }
-      }
     }
     const reach0 = new Map([...this.trains.values()].map((t) => [t.id, t.held.length ? Math.max(...t.held.map((h) => h.sEnd)) : t.reach ?? -Infinity]));
     for (const t of this.trains.values()) {
@@ -371,8 +400,7 @@ export class Game {
       const old = t.holds ?? [];
       t.gates = []; t.gateIdx = 0; t.holds = [];
       if (t.state !== 'running' || !t.leg) {
-        t.runs = []; t.runIdx = 0;
-        if (t.turn?.holding) this.claimTurnZone(t, true); // an engine running round keeps the line beyond
+        t.runs = []; t.runIdx = 0; t.secs = []; t.secIdx = 0; t.secHeld = [];
         continue;
       }
       const L = this.trainLen(t);
@@ -401,6 +429,12 @@ export class Game {
           if (seg.sEnd > t.d - L - 0.05) { this.blocks.reserve(t.id, seg); t.held.push({ block: seg.block, sEnd: seg.sEnd }); }
         }
       }
+      // The sections under it are its own (those ahead it claims again as it goes).
+      t.secs = this.blocks.sections(t.leg); t.secHeld = []; t.secIdx = 0;
+      while (t.secIdx < t.secs.length && t.secs[t.secIdx].sStart < t.d + 0.05) {
+        const sc = t.secs[t.secIdx++];
+        if (sc.sEnd > t.d - L - 0.05) { this.blocks.reserveSec(t.id, sc.key); t.secHeld.push({ key: sc.key, sEnd: sc.sEnd }); }
+      }
     }
     this.emit({ type: 'blocks' });
   }
@@ -422,7 +456,7 @@ export class Game {
     return site(this.world, kind, x, z, [...this.industries.values()], this.net.edges.values(), this.stationKeepOut(), rot);
   }
 
-  /** Ground a station needs: its platforms, and at the end of a line the stub and turntable beyond. */
+  /** Ground a station needs: its platforms, and at the end of a line the stub track beyond. */
   stationKeepOut(): { x: number; z: number; r: number; what: string }[] {
     const out: { x: number; z: number; r: number; what: string }[] = [];
     for (const st of this.stations.values()) {
@@ -430,7 +464,7 @@ export class Game {
       const node = this.net.nodes.get(st.nodeId);
       if (node && node.edges.length === 1) {
         const away = this.net.leavingDir(node.id, this.net.edges.get(node.edges[0])!);
-        for (const d of [2, B.STUB_STRAIGHT + B.STUB_CONVERGE]) out.push({ x: st.x - away.x * d, z: st.z - away.y * d, r: B.TURNTABLE_R + 0.8, what: `${st.name}'s turntable` });
+        out.push({ x: st.x - away.x * B.STUB_LEN, z: st.z - away.y * B.STUB_LEN, r: 1.6, what: `${st.name}'s end of the line` });
       }
     }
     return out;
@@ -439,17 +473,21 @@ export class Game {
   /** Build an industry, its footprint turned by `rot` (left out: whichever way suits the spot). */
   buildIndustry(kind: B.IndustryKind, x: number, z: number, rot?: number): Industry | null {
     const ty = B.industryById(kind);
+    // A fishery left unturned faces the water: its wharf (local +X) runs out over it.
+    if (kind === 'fishery' && rot === undefined) { const w = towardWater(this.world, x, z); rot = Math.atan2(-w.z, w.x); }
     rot ??= (Math.round(x * 7.3 + z * 3.1) % 4) * (Math.PI / 2) + ((x * 13.7 + z * 5.3) % 1 - 0.5) * 0.4;
-    if (kind === 'fishery') { const w = towardWater(this.world, x, z); rot = Math.atan2(-w.z, w.x); } // wharf (local +X) out over the water
     const where = this.industrySite(kind, x, z, rot);
     if (!where.ok) { this.message(where.why ?? 'Cannot build here', 'bad'); return null; }
-    if (ty.cost > this.money) { this.message(`Not enough money (${fmtMoney(ty.cost)} needed)`, 'bad'); return null; }
+    const cost = ty.cost + (where.lift?.cost ?? 0);
+    if (cost > this.money) { this.message(`Not enough money (${fmtMoney(cost)} needed)`, 'bad'); return null; }
     const ind: Industry = {
       id: this.nextId++, kind, x, z, rot, town: where.town?.id, rate: where.rate!, stock: 0,
-      month: emptyMonth(), history: [], use: 0, income: 0, costs: 0,
+      month: emptyMonth(), history: [], use: 0, income: 0, costs: 0, opened: this.day,
+      ...(ty.makes ? { stock: where.rate! * B.FARM_STORE_MONTHS } : {}),
+      ...(where.lift ? { lift: where.lift } : {}),
     };
     this.industries.set(ind.id, ind);
-    this.spend(ty.cost, 'industries');
+    this.spend(cost, 'industries');
     this.emit({ type: 'industryAdded', industry: ind });
     const out = isVenue(ind) ? `${Math.round(ind.rate).toLocaleString('en-US')} seats a month` : isFarm(ind) ? `${Math.round(ind.rate)} ${B.CARGO[ty.makes!].units} a month` : `up to ${Math.round(ind.rate)} ${B.CARGO[ty.takes!].units} a month`;
     this.message(`${ty.name} built${where.town ? ' in ' + where.town.name : ''}: ${out}`, 'good');
@@ -471,9 +509,9 @@ export class Game {
     for (const o of this.industries.values()) {
       if (o.id !== ind.id && Math.hypot(o.x - ind.x, o.z - ind.z) < grown + B.sizeOf(o.kind) * scaleOf(o) + 0.3) return `No room to expand: the ${typeOf(o).name.toLowerCase()} is too close`;
     }
-    // A turntable's pit (the station itself is on the track, checked above).
+    // The stub track past an end-of-line station (the station itself is on the track, checked above).
     for (const k of this.stationKeepOut()) {
-      if (k.what.endsWith('turntable') && Math.hypot(k.x - ind.x, k.z - ind.z) < k.r + grown - 0.6) return `No room to expand: too close to ${k.what}`;
+      if (k.what.endsWith('end of the line') && Math.hypot(k.x - ind.x, k.z - ind.z) < k.r + grown - 0.6) return `No room to expand: too close to ${k.what}`;
     }
     // A fishery's wharf belongs over the water; anything else needs dry ground under its new edges.
     if (ind.kind !== 'fishery') {
@@ -510,7 +548,9 @@ export class Game {
     const ind = this.industries.get(id);
     if (!ind) return;
     this.industries.delete(id);
-    this.refund(typeOf(ind).cost * (ind.level === 2 ? 2 : 1) * B.REFUND);
+    const named = this.books.industries?.[id];
+    if (named) named.gone = true;
+    this.refund((typeOf(ind).cost * (ind.level === 2 ? 2 : 1) + (ind.lift?.cost ?? 0)) * B.REFUND);
     this.emit({ type: 'industryRemoved', id });
   }
 
@@ -580,10 +620,25 @@ export class Game {
   }
 
   /** Goods earned: food sold, produce sold off locally, freight dumped at the wrong stop. */
-  private earnGoods(amount: number) {
+  /** Money from goods sold: by one of your own farms, plants or mines (`ind`), or freight sold off in town. */
+  private earnGoods(amount: number, ind?: Industry) {
     if (!amount) return;
     this.money += amount; this.month.income += amount; this.unposted += amount;
     this.books.open.goods = (this.books.open.goods ?? 0) + amount;
+    if (ind) { this.books.open.own = (this.books.open.own ?? 0) + amount; this.bookIndustry(ind, amount, 0); }
+  }
+
+  /** A farm, plant or venue's money in and out, in the books under its name. */
+  private bookIndustry(ind: Industry, income: number, costs: number) {
+    const b = this.books, row = ((b.open.industries ??= {})[ind.id] ??= { income: 0, costs: 0 });
+    row.income += income; row.costs += costs;
+    (b.industries ??= {})[ind.id] ??= { name: this.industryName(ind) };
+  }
+
+  /** What the books call an industry: its kind and the town it's in or near. */
+  industryName(ind: Industry): string {
+    const town = ind.town !== undefined ? this.world.towns[ind.town - 1] : this.nearestTown(ind.x, ind.z);
+    return town ? `${typeOf(ind).name}, ${town.name}` : typeOf(ind).name;
   }
 
   /** A day (or part) of farming and processing. */
@@ -616,7 +671,7 @@ export class Game {
           const extra = ind.stock - cap;
           ind.stock = cap; ind.month.local += extra;
           const got = extra * price * B.LOCAL_SALE;
-          ind.income += got; this.earnGoods(got);
+          ind.income += got; this.earnGoods(got, ind);
         }
       } else {
         // Local farmers bring in some whatever the railway does.
@@ -624,7 +679,7 @@ export class Game {
         if (local > 0) {
           ind.stock += local; ind.month.local += local;
           const cost = local * price;
-          ind.costs += cost; this.money -= cost; this.month.upkeep += cost; this.unposted -= cost;
+          ind.costs += cost; this.money -= cost; this.month.upkeep += cost; this.unposted -= cost; this.bookIndustry(ind, 0, cost);
           page.upkeep.supplies = (page.upkeep.supplies ?? 0) + cost;
         }
         const store = this.plantStore(ind);
@@ -648,19 +703,19 @@ export class Game {
             if (town) {
               this.townTake(town, prod, made);
               ind.month.eaten = (ind.month.eaten ?? 0) + made;
-              ind.income += made * B.ENERGY_PRICE; this.earnGoods(made * B.ENERGY_PRICE);
+              ind.income += made * B.ENERGY_PRICE; this.earnGoods(made * B.ENERGY_PRICE, ind);
             }
             continue;
           }
           // Its own town takes what it wants, day by day (food: what it eats, and some to spare);
           // the rest waits for a train. Goods: the town gets at most its share, so there are always
           // some for boxcars to take to other towns.
-          const sell = B.CARGO[prod].price;
           const toTown = (n: number) => {
             if (!town || n <= 0) return 0;
+            const got = n * this.marketPrice(town, prod);
             this.townTake(town, prod, n);
             ind.month.eaten = (ind.month.eaten ?? 0) + n;
-            ind.income += n * sell; this.earnGoods(n * sell);
+            ind.income += got; this.earnGoods(got, ind);
             return n;
           };
           const want = town ? this.townWant(town, prod) : 0;
@@ -675,8 +730,11 @@ export class Game {
           // The store is full (no train has come for it): the town buys what it still wants.
           if (glut > 0 && town) glut -= toTown(Math.min(glut, want - this.townHas(town, prod)));
           if (glut > 0) {
+            // Still more: the town buys it too, at the price a glut fetches.
             ind.month.glut = (ind.month.glut ?? 0) + glut;
-            ind.income += glut * sell * B.FOOD_GLUT; this.earnGoods(glut * sell * B.FOOD_GLUT);
+            const got = town ? glut * this.marketPrice(town, prod) : glut * B.CARGO[prod].price * B.FOOD_GLUT;
+            if (town) this.townSurplus(town, prod, glut);
+            ind.income += got; this.earnGoods(got, ind);
           }
         }
       }
@@ -685,10 +743,62 @@ export class Game {
 
   // ---------------------------------------------------------------- freight
 
-  /** How much of a cargo a train can carry, and has aboard. */
-  freightCap(t: Train, cargo: B.Cargo): number {
-    const car = B.carFor(cargo);
-    return t.consist.filter((c) => c === car.id).length * car.capacity;
+  /**
+   * How much of a cargo a train can carry: its cars built for it, its general cars set to it, and
+   * (unless `free` is false) the general cars still empty that could take it.
+   */
+  freightCap(t: Train, cargo: B.Cargo, free = true): number {
+    let cap = 0;
+    t.consist.forEach((id, i) => {
+      const c = B.carById(id), n = B.carCap(c, cargo);
+      if (!n) return;
+      if (!c.carries) cap += n;
+      else { const set = t.carLoad?.[i] ?? null; if (set === cargo || (free && set === null)) cap += n; }
+    });
+    return cap;
+  }
+  /**
+   * Set a train's general cars to what's aboard: each cargo fills the cars built for it first,
+   * then the general cars already set to it, then empty ones (the biggest for it first); cars
+   * no longer needed are emptied.
+   */
+  syncCars(t: Train) {
+    const load = (t.carLoad ??= []);
+    load.length = t.consist.length;
+    for (let i = 0; i < load.length; i++) if (load[i] === undefined || !B.carById(t.consist[i]).carries) load[i] = null;
+    for (const cargo of B.CARGOS) {
+      // What the general cars must hold: what's aboard beyond the cars built for it.
+      const built = t.consist.reduce((a, id) => a + (B.carById(id).cargo === cargo ? B.carById(id).capacity : 0), 0);
+      let need = this.aboard(t, cargo) - built;
+      t.consist.forEach((id, i) => {
+        if (load[i] !== cargo) return;
+        if (need > 1e-6) need -= B.carCap(B.carById(id), cargo); else load[i] = null;
+      });
+      if (need <= 1e-6) continue;
+      const free = t.consist.map((id, i) => ({ i, cap: B.carCap(B.carById(id), cargo) })).filter((x) => x.cap > 0 && load[x.i] === null && B.carById(t.consist[x.i]).carries).sort((a, b) => b.cap - a.cap);
+      for (const f of free) { if (need <= 1e-6) break; load[f.i] = cargo; need -= f.cap; }
+    }
+  }
+  /**
+   * What each car (in train order) is carrying: passengers spread evenly over the coaches; each
+   * cargo fills its own cars front to back, those built for it first, then the general cars set
+   * to it. `cargo` null: a general car standing empty.
+   */
+  carLoads(t: Train): { car: string; cargo: B.Cargo | 'pax' | null; n: number; cap: number }[] {
+    const out = t.consist.map((id, i) => {
+      const c = B.carById(id);
+      if (B.isPaxCar(c)) return { car: id, cargo: 'pax' as const, n: t.capacity ? (t.pax * c.capacity) / t.capacity : 0, cap: c.capacity };
+      const cargo = c.carries ? t.carLoad?.[i] ?? null : c.cargo!;
+      return { car: id, cargo, n: 0, cap: cargo ? B.carCap(c, cargo) : c.capacity };
+    });
+    for (const cargo of B.CARGOS) {
+      let left = this.aboard(t, cargo);
+      if (left <= 0) continue;
+      const cars = out.map((x, i) => ({ x, i })).filter(({ x }) => x.cargo === cargo)
+        .sort((a, b) => (B.carById(a.x.car).carries ? 1 : 0) - (B.carById(b.x.car).carries ? 1 : 0) || a.i - b.i);
+      for (const { x } of cars) { const n = Math.min(left, x.cap); x.n = n; left -= n; }
+    }
+    return out;
   }
   aboard(t: Train, cargo: B.Cargo): number {
     return (t.freight ?? []).reduce((a, l) => a + (l.cargo === cargo ? l.n : 0), 0);
@@ -698,16 +808,126 @@ export class Game {
    * Sell food (or fish) to the stores of the towns a station serves, the hungriest first, up to what
    * each keeps this month: it's eaten there. Returns what they couldn't take.
    */
-  private sellToStores(at: Station, good: 'food' | 'coal' | 'timber' | 'furniture', n: number, price: number): number {
+  private sellToStores(at: Station, good: Market, n: number, price: number): number {
     let sale = 0;
     const towns = at.towns.map((id) => this.world.towns[id - 1]).filter(Boolean);
     const short = (t: Town) => this.townWant(t, good) - this.townHas(t, good);
     for (const town of towns.sort((a, b) => short(b) - short(a))) {
       const take = Math.min(n, Math.max(0, short(town)));
-      this.townTake(town, good, take); n -= take; sale += take * price;
+      if (take <= 0) continue;
+      sale += take * price * this.marketFactor(town, good); // at the price before it arrived
+      this.townTake(town, good, take); n -= take;
+      if (good === 'food') town.railFood = (town.railFood ?? 0) + take;
     }
     this.earnGoods(sale);
     return n;
+  }
+
+  /**
+   * How well supplied a town is with a good: what it's had against what it wants, last month's
+   * figure blended into this month's pace as the month goes on (1 = just enough).
+   */
+  supplyRatio(t: Town, good: Market): number {
+    const want = this.townWant(t, good);
+    if (want <= 0) return 1;
+    const f = this.monthFrac(), had = this.townHas(t, good) + (t.extra?.[good] ?? 0);
+    const pace = had / (want * Math.max(f, 0.15));
+    const last = t.supply?.[good];
+    return last === undefined ? pace : last * (1 - f) + pace * f;
+  }
+  /** What a good fetches in a town now, as a share of its usual price. */
+  marketFactor(t: Town, good: Market): number { return B.priceFactor(this.supplyRatio(t, good)); }
+  /** The usual price a town pays for a good (fish sell as food, at their own price). */
+  static basePrice(good: Market | 'fish'): number {
+    switch (good) {
+      case 'food': return B.CARGO.food.price;
+      case 'fish': return B.FISH_STORE_PRICE * B.FISH_FOOD;
+      case 'coal': return B.COAL_STORE_PRICE;
+      case 'timber': return B.WOOD_STORE_PRICE;
+      case 'furniture': return B.CARGO.furniture.price;
+    }
+  }
+  /** What a town pays for a unit of a good right now. */
+  marketPrice(t: Town, good: Market): number { return Game.basePrice(good) * this.marketFactor(t, good); }
+  /** Goods a town takes beyond what it wants: no use to it now, but it buys them cheaply. */
+  private townSurplus(t: Town, good: Market, n: number) {
+    (t.extra ??= {})[good] = (t.extra[good] ?? 0) + n;
+  }
+  /**
+   * Freight nobody along the route would take, sold where it is: to the stores in town at the
+   * glut price (the least-supplied town first), or else off cheaply.
+   */
+  private sellSurplus(at: Station, cargo: B.Cargo, n: number) {
+    const good = this.storeGood(cargo);
+    const towns = at.towns.map((id) => this.world.towns[id - 1]).filter(Boolean);
+    if (good && towns.length) {
+      const town = towns.sort((a, b) => this.supplyRatio(a, good) - this.supplyRatio(b, good))[0];
+      const k = cargo === 'fish' ? B.FISH_FOOD : 1; // a ton of fish is this much food
+      this.townSurplus(town, good, n * k);
+      this.earnGoods(n * k * Game.basePrice(good) * this.marketFactor(town, good) * (cargo === 'fish' ? B.FISH_STORE_PRICE / B.CARGO.food.price : 1));
+    } else this.earnGoods(n * B.CARGO[cargo].price * B.LOCAL_SALE);
+  }
+
+  // ---------------------------------------------------------------- town orders
+
+  /** Freight unloaded in a town counts toward its open order for that good (fish count as food). */
+  private orderDelivered(at: Station, cargo: B.Cargo, n: number) {
+    const good = this.storeGood(cargo);
+    if (!good) return;
+    const o = this.orders.find((x) => x.good === good && at.towns.includes(x.town));
+    if (!o) return;
+    o.got += cargo === 'fish' ? n * B.FISH_FOOD : n;
+    if (o.got < o.want) return;
+    const town = this.world.towns[o.town - 1];
+    this.money += o.bonus; this.month.income += o.bonus; this.unposted += o.bonus;
+    this.books.open.bonuses = (this.books.open.bonuses ?? 0) + o.bonus;
+    this.orders = this.orders.filter((x) => x !== o);
+    this.message(`Order filled: ${town?.name ?? 'the town'} got its ${Math.round(o.want)} ${B.CARGO[o.good].units} of ${B.CARGO[o.good].name.toLowerCase()}. Bonus ${fmtMoney(o.bonus)}!`, 'good');
+    this.emit({ type: 'revenue', pos: new THREE.Vector3(at.x, at.y, at.z), amount: o.bonus });
+    this.emit({ type: 'towns' });
+  }
+
+  /**
+   * Goods a town could order from you: those your farms, mines, camps and plants make (food and
+   * furniture from a plant in another town), and how much a month your sources of it make.
+   */
+  orderable(t: Town): { good: Market; rate: number }[] {
+    const out: { good: Market; rate: number }[] = [];
+    for (const good of MARKETS) {
+      let rate = 0;
+      for (const i of this.industries.values()) {
+        if (isVenue(i)) continue;
+        const ty = typeOf(i);
+        const makes = isFarm(i) ? (ty.makes === 'fish' ? 'food' : ty.makes) : ty.product;
+        if (makes !== good) continue;
+        if ((good === 'food' || good === 'furniture') && !isFarm(i) && i.town === t.id) continue; // its own
+        rate += isFarm(i) ? i.rate * (ty.makes === 'fish' ? B.FISH_FOOD : 1) : i.rate * (ty.yield ?? 1);
+      }
+      if (rate > 0) out.push({ good, rate });
+    }
+    return out;
+  }
+
+  /** Month's end: orders past their day lapse; now and then a town your trains serve posts a new one. */
+  private updateOrders() {
+    for (const o of this.orders.filter((x) => this.day >= x.due)) {
+      const town = this.world.towns[o.town - 1];
+      this.message(`${town?.name ?? 'A town'}'s order for ${B.CARGO[o.good].name.toLowerCase()} lapsed (${Math.round(o.got)} of ${Math.round(o.want)} delivered).`);
+    }
+    this.orders = this.orders.filter((x) => this.day < x.due);
+    if (this.orders.length >= B.ORDERS_MAX || Math.random() >= B.ORDER_CHANCE) { this.emit({ type: 'towns' }); return; }
+    const served = this.world.towns.filter((t) => !this.orders.some((o) => o.town === t.id) && [...this.stations.values()].some((s) => !s.freight && s.towns.includes(t.id)));
+    const options = served.flatMap((t) => this.orderable(t).map((x) => ({ t, ...x })));
+    if (!options.length) return;
+    const pick = options[Math.floor(Math.random() * options.length)];
+    const [lo, hi] = B.ORDER_MONTHS, months = lo + Math.floor(Math.random() * (hi - lo + 1));
+    const want = Math.max(40, Math.round((pick.rate * months * B.ORDER_SHARE) / 10) * 10);
+    const bonus = Math.round((want * Game.basePrice(pick.good) * B.ORDER_BONUS + B.ORDER_BASE) / 1000) * 1000;
+    const o: Order = { id: this.nextId++, town: pick.t.id, good: pick.good, want, got: 0, bonus, posted: this.day, due: this.day + months * 30 };
+    this.orders.push(o);
+    const by = new Date(Date.UTC(B.START_YEAR, 0, 1) + o.due * 86_400_000).toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+    this.message(`${pick.t.name} wants ${want} ${B.CARGO[pick.good].units} of ${B.CARGO[pick.good].name.toLowerCase()} by ${by}: ${fmtMoney(bonus)} bonus. Deliver it by train to a station in town.`, 'good');
+    this.emit({ type: 'towns' });
   }
 
   /** What a town takes of a good in a month (food: what it eats, plus some to spare; gas: its share of the town's energy). */
@@ -809,7 +1029,7 @@ export class Game {
       for (const id of st.towns) {
         if (madeInTown(cargo) && madeIn.has(id)) continue;
         const town = this.world.towns[id - 1];
-        if (town) d += Math.max(0, this.townWant(town, good) - this.townHas(town, good));
+        if (town) d += Math.max(0, this.townWant(town, good) - this.townHas(town, good)) / (cargo === 'fish' ? B.FISH_FOOD : 1);
       }
     }
     return d;
@@ -846,7 +1066,7 @@ export class Game {
       this.receive(p, cargo, took, 'rail');
       n -= took;
     }
-    if (n > 0 && cargo === 'fish') n = this.sellToStores(at, 'food', n, B.FISH_STORE_PRICE);
+    if (n > 0 && cargo === 'fish') n = this.sellToStores(at, 'food', n * B.FISH_FOOD, B.FISH_STORE_PRICE) / B.FISH_FOOD;
     if (n > 0 && cargo === 'timber') n = this.sellToStores(at, 'timber', n, B.WOOD_STORE_PRICE);
     if (n > 0 && cargo === 'coal') n = this.sellToStores(at, 'coal', n, B.COAL_STORE_PRICE);
     return n;
@@ -881,7 +1101,8 @@ export class Game {
   /** Load what there is for a train standing at a station. Returns each cargo it could be carrying here. */
   private loadFreight(t: Train, st: Station, dt: number): { cargo: B.Cargo; cap: number; aboard: number; avail: number; full: boolean }[] {
     const out: { cargo: B.Cargo; cap: number; aboard: number; avail: number; full: boolean }[] = [];
-    for (const cargo of Object.keys(B.CARGO) as B.Cargo[]) {
+    // The best-paying first: it gets first call on the general cars.
+    for (const cargo of [...B.CARGOS].sort((a, b) => B.CARGO[b].freight - B.CARGO[a].freight)) {
       const cap = this.freightCap(t, cargo);
       if (!cap) continue;
       const farms = this.freightSources(st, cargo);
@@ -912,11 +1133,12 @@ export class Game {
           // It was sold to the town; now it goes by train instead (and sells where it's delivered).
           const p = farms.find((f) => f.town === town.id)!;
           p.month.eaten = (p.month.eaten ?? 0) - take; p.month.shipped = (p.month.shipped ?? 0) + take;
-          p.income -= take * B.FOOD_PRICE; this.earnGoods(-take * B.FOOD_PRICE);
+          p.income -= take * B.FOOD_PRICE; this.earnGoods(-take * B.FOOD_PRICE, p);
         }
         const lot = t.freight.find((l) => l.cargo === cargo && l.to === to && l.ride === 0);
         if (lot) lot.n += n; else t.freight.push({ cargo, to, n, ride: 0, from: st.id });
         aboard += n; avail -= n;
+        this.syncCars(t); // general cars taken up by it
       }
       out.push({ cargo, cap, aboard, avail, full: aboard >= cap - 1e-6 });
     }
@@ -932,7 +1154,7 @@ export class Game {
   private unloadFreight(t: Train, at: Station, hop: number, ahead: Set<number>): number {
     if (!t.freight?.length) return 0;
     const rate = Game.fareFactor(t);
-    const paid: { from?: number; fare: number }[] = [];
+    const paid: { from?: number; fare: number; load?: string }[] = [];
     let total = 0;
     t.freight = t.freight.filter((l) => {
       l.ride += hop;
@@ -958,11 +1180,12 @@ export class Game {
       }
       // The last stop for it: what nobody would take is sold off cheap here.
       if (!later.length && left > 0) {
-        this.earnGoods(left * c.price * (madeInTown(l.cargo) ? B.FOOD_GLUT : B.LOCAL_SALE));
+        this.sellSurplus(at, l.cargo, left);
         left = 0;
       }
       const fare = (l.n - left) * l.ride * c.freight * rate;
-      if (fare > 0) { total += fare; paid.push({ from: l.from, fare }); }
+      if (fare > 0) { total += fare; paid.push({ from: l.from, fare, load: l.cargo }); }
+      if (l.n - left > 0) this.orderDelivered(at, l.cargo, l.n - left);
       if (left <= 1e-6) return false;
       l.n = left; l.to = later[0];
       return true;
@@ -1091,15 +1314,147 @@ export class Game {
     pts[0] = new THREE.Vector3(na.x, na.y, na.z);
     pts[pts.length - 1] = new THREE.Vector3(nb.x, nb.y, nb.z);
     const edge = this.net.addEdge(a, b, pts, plan.cost, plan.bridges.map((br) => ({ ...br })), plan.tunnels.map((t) => ({ ...t })));
-    // The bridges' and tunnels' shares of the bill go down as such.
+    // The bridges', tunnels' and earthworks' shares of the bill go down as such.
     const bridges = Math.min(plan.cost, plan.bridges.reduce((sum, br) => sum + bridgeLength(br) * B.bridgeById(br.type).costPerUnit, 0));
     const tunnels = Math.min(plan.cost - bridges, plan.tunnelLen * B.TUNNEL_PER_UNIT);
+    const earth = Math.min(plan.cost - bridges - tunnels, (plan.earth?.cost ?? 0) + (plan.cutCost ?? 0));
     if (bridges > 0) this.spend(bridges, 'bridges');
     if (tunnels > 0) this.spend(tunnels, 'tunnels');
-    this.spend(plan.cost - bridges - tunnels, 'track');
+    if (earth > 0) this.spend(earth, 'earthworks');
+    this.spend(plan.cost - bridges - tunnels - earth, 'track');
+    // Cuttings, embankments and open cuts: reshape the ground to the bed.
+    if (plan.earth || plan.cutLen) {
+      edge.graded = true;
+      if (plan.cuts?.length) edge.cuts = plan.cuts.map((c) => ({ ...c }));
+      const box = carveEdge(this.world.hm, edge);
+      if (box) this.emit({ type: 'terrain', ...box, edge });
+    }
     this.emit({ type: 'edgeAdded', edge, built: true });
     this.netChanged();
     return b;
+  }
+
+  // ---------------------------------------------------------------- surveys
+
+  /** What a survey between two points costs, and how long the party takes. */
+  surveyCost(a: Endpoint, b: Endpoint): { fee: number; days: number; dist: number } {
+    const dist = this.net.endpointXZ(a).distanceTo(this.net.endpointXZ(b));
+    return {
+      dist,
+      fee: Math.round((B.SURVEY_BASE + dist * B.SURVEY_PER_UNIT) / 100) * 100,
+      days: B.SURVEY_DAYS,
+    };
+  }
+
+  /** Ground new track must keep off: industries, and the stub past the end of a line. */
+  private surveyObstacles(): Obstacle[] {
+    const out: Obstacle[] = [...this.industries.values()].map((i) => ({ x: i.x, z: i.z, r: B.sizeOf(i.kind) * scaleOf(i) + 0.6 }));
+    for (const k of this.stationKeepOut()) if (k.what.endsWith('end of the line')) out.push({ x: k.x, z: k.z, r: k.r, stub: true });
+    return out;
+  }
+
+  /** Send a survey party from `start` to `end`. Its routes are ready when it reports. */
+  commissionSurvey(start: Endpoint, end: Endpoint): boolean {
+    const { fee, days, dist } = this.surveyCost(start, end);
+    if (dist < B.SURVEY_MIN_DIST) { this.message('Too close to need a survey: just lay the track', 'bad'); return false; }
+    if (fee > this.money) { this.message(`Not enough money (${fmtMoney(fee)} needed)`, 'bad'); return false; }
+    const towns = this.world.towns.map((t) => ({ x: t.x, z: t.z, r: t.radius, name: t.name }));
+    const routes = surveyRoutes(this.net, start, end, this.surveyObstacles(), towns);
+    if (!routes.length) { this.message('The surveyors can find no way to build between those points within the grade limit', 'bad'); return false; }
+    this.spend(fee, 'surveys');
+    const A = this.net.endpointXZ(start), Bp = this.net.endpointXZ(end);
+    this.survey = { start, end, from: { x: A.x, z: A.y }, to: { x: Bp.x, z: Bp.y }, began: this.day, ready: this.day + days, routes, pick: 0 };
+    this.message(`Surveyors set out: their report is due in ${days} days`, 'info');
+    this.emit({ type: 'survey' });
+    return true;
+  }
+
+  /** Has the survey party reported? */
+  surveyDone(): boolean { return !!this.survey && this.day >= this.survey.ready; }
+
+  pickSurveyRoute(i: number) {
+    if (!this.survey || !this.survey.routes[i]) return;
+    this.survey.pick = i;
+    this.emit({ type: 'survey' });
+  }
+
+  /** Build the survey's bridges at least this sturdy (null: the builder's choice). */
+  setSurveyBridge(id: string | null) {
+    if (!this.survey) return;
+    this.survey.bridge = id;
+    this.emit({ type: 'survey' });
+  }
+
+  /** The bridge style a surveyed piece is built with. */
+  surveyBridge(s: SurveyStep): string { return sturdier(s.bridge, this.survey?.bridge); }
+
+  private statsCache = new Map<string, { cost: number; days: number; spans: number[]; types: string[]; why?: string }>();
+  /** A surveyed route's cost and running time with its bridges at least this sturdy, and its bridge spans. */
+  surveyRouteStats(i: number, bridge: string | null | undefined): { cost: number; days: number; spans: number[]; types: string[]; why?: string } {
+    const sv = this.survey!, route = sv.routes[i];
+    const key = `${sv.began}|${i}|${bridge ?? ''}|${this.net.edges.size}|${this.net.nodes.size}`;
+    let got = this.statsCache.get(key);
+    if (!got) {
+      const r = replay(this.net, this.freshEndpoint(sv.start, sv.from), route, this.freshEndpoint(sv.end, sv.to), bridge);
+      got = { cost: r.plans.reduce((a, p) => a + p.cost, 0), days: tripDays(r.plans), spans: r.plans.flatMap((p) => p.bridges.map(bridgeLength)), types: [...new Set(r.plans.flatMap((p) => p.bridges.map((b) => b.type)))], why: r.why };
+      if (this.statsCache.size > 200) this.statsCache.clear();
+      this.statsCache.set(key, got);
+    }
+    return got;
+  }
+
+  clearSurvey() {
+    if (!this.survey) return;
+    this.survey = null;
+    this.emit({ type: 'survey' });
+  }
+
+  /** An endpoint as the network now stands: track it named may have been split or removed since. */
+  private freshEndpoint(ep: Endpoint, at: { x: number; z: number }): Endpoint {
+    if (ep.kind === 'node' && this.net.nodes.has(ep.nodeId)) return ep;
+    if (ep.kind === 'edge') {
+      const p = this.net.edges.get(ep.edgeId)?.pts[ep.index];
+      if (p && Math.hypot(p.x - at.x, p.z - at.z) < 0.05) return ep;
+    }
+    if (ep.kind === 'free') return ep;
+    const n = this.net.nearestNode(at.x, at.z, 0.3);
+    if (n) return { kind: 'node', nodeId: n.id, x: n.x, z: n.z };
+    const e = this.net.nearestEdgePoint(at.x, at.z, 0.5);
+    if (e) { const q = e.edge.pts[e.index]; return { kind: 'edge', edgeId: e.edge.id, index: e.index, x: q.x, z: q.z }; }
+    return { kind: 'free', x: at.x, z: at.z };
+  }
+
+  /** What a contract builder asks to lay the picked route: its cost and their fee, or why they can't. */
+  builderQuote(): { cost: number; fee: number; why?: string } {
+    const sv = this.survey;
+    if (!sv || !this.surveyDone()) return { cost: 0, fee: 0, why: 'No survey report yet' };
+    const r = this.surveyRouteStats(sv.pick, sv.bridge);
+    const fee = Math.round((B.BUILDER_BASE + r.cost * B.BUILDER_SHARE) / 100) * 100;
+    return { cost: r.cost, fee, why: r.why };
+  }
+
+  /** Have a contract builder lay the picked route, piece by piece, as surveyed. */
+  hireBuilder(): boolean {
+    const sv = this.survey;
+    if (!sv) return false;
+    const q = this.builderQuote();
+    if (q.why) { this.message(q.why, 'bad'); return false; }
+    if (q.cost + q.fee > this.money) { this.message(`Not enough money (${fmtMoney(q.cost + q.fee)} needed)`, 'bad'); return false; }
+    const route = sv.routes[sv.pick];
+    this.spend(q.fee, 'surveys');
+    let ep = this.freshEndpoint(sv.start, sv.from);
+    for (let k = 0; k < route.steps.length; k++) {
+      const s = route.steps[k];
+      const to: Endpoint = k === route.steps.length - 1 ? this.freshEndpoint(sv.end, sv.to) : { kind: 'free', x: s.x, z: s.z };
+      const end = this.buildTrack(ep, to, this.net.plan(ep, to, this.surveyBridge(s), s.tunnels));
+      if (end === null) { this.message(`The builders stopped at flag ${k + 1}: the ground has changed since the survey`, 'bad'); return false; }
+      const n = this.net.nodes.get(end)!;
+      ep = { kind: 'node', nodeId: end, x: n.x, z: n.z };
+    }
+    this.message(`The builders have laid the line: ${route.steps.length} pieces, ${fmtMoney(q.cost + q.fee)} in all`, 'good');
+    this.survey = null;
+    this.emit({ type: 'survey' });
+    return true;
   }
 
   removeEdge(id: number): boolean {
@@ -1414,10 +1769,13 @@ export class Game {
     t.engine = engineId;
     t.consist = consist.slice();
     t.cars = consist.length;
-    t.capacity = consist.reduce((a, c) => a + (B.carById(c).cargo ? 0 : B.carById(c).capacity), 0);
+    t.capacity = consist.reduce((a, c) => a + (B.isPaxCar(B.carById(c)) ? B.carById(c).capacity : 0), 0);
     t.freight ??= [];
-    for (const cargo of Object.keys(B.CARGO) as B.Cargo[]) {
-      const cap = this.freightCap(t, cargo), aboard = this.aboard(t, cargo);
+    // The general cars are set afresh to what's aboard; what no car can hold now is lost.
+    t.carLoad = consist.map(() => null);
+    this.syncCars(t);
+    for (const cargo of B.CARGOS) {
+      const cap = this.freightCap(t, cargo, false), aboard = this.aboard(t, cargo);
       if (aboard > cap) for (const l of t.freight) if (l.cargo === cargo) l.n *= cap / aboard;
     }
     t.freight = t.freight.filter((l) => l.n > 1e-6);
@@ -1481,7 +1839,7 @@ export class Game {
       id: this.nextId++, name: Game.cleanName(name) || `Engine No. ${this.trainNo}`, stops: stops.slice(), waitFull, at: this.atStation(stops[first]), target: null, next: (first + 1) % stops.length, targetIdx: first, leg: null,
       d: 0, v: 0, state: 'loading', status: 'Boarding', timer: 0, pax: 0, riders: [], freight: [], alighting: 0, unloading: false, dwell: 0, fullWarned: false,
       capacity: 0, cars: 0, engine: engineId, consist: [], pending: null, earnings: 0, lastTrip: 0, onTime: 1, readyAt: null, tripStart: null,
-      livery: LIVERIES[(this.trainNo - 2) % LIVERIES.length],
+      livery: LIVERIES[(this.trainNo - 1) % LIVERIES.length],
       runs: [], runIdx: 0, held: [], gates: [], gateIdx: 0, holds: [], stopAt: null, waitSince: null, warned: false,
       slotAt: 0, endSlot: null, startOff: null, endOff: null, waitOff: null, waitAt: 0, waitBlend: 0, pull: 0, turn: null,
     };
@@ -1618,7 +1976,6 @@ export class Game {
     for (const o of this.trains.values()) {
       if (o.id === self) continue;
       if (o.state !== 'running' && o.at.station === stationId) add(o.slotAt, o.id);
-      if (o.state !== 'running' && o.at.station === stationId && o.turn?.mode === 'table' && o.turn.slot !== null && (o.turn.clock ?? 0) < o.turn.days) add(o.turn.slot, o.id); // its engine is running round
       if (o.state === 'running' && o.target === stationId && o.endSlot !== null) add(o.endSlot, o.id);
       for (const h of o.holds ?? []) if (h.station === stationId && h.kind === 'pass') add(h.slot, o.id);
     }
@@ -1836,6 +2193,12 @@ export class Game {
         c = this.nextClaim(t, ri, gi);
         if (c && c.s - 0.1 - L > reach) c = null;
       }
+      // Through a station's crossovers: the track beyond must be clear far enough for the whole
+      // train to get through them without stopping.
+      if (ok && reach > -Infinity) {
+        const busy = this.sectionsBusy(t, first.s, reach + L + 0.2);
+        if (busy.length) { ok = false; why = 'lane'; by = busy; at = first.run ? null : first.gates[0].station; }
+      }
       if (!ok) {
         const g0 = first.run ? null : first.gates[0];
         return { stopAt: Math.max(d, first.s - 0.1), node: first.run ? first.run.blocks[0].entry : null, throat: g0 ? g0.throatIn ?? `st${g0.station}` : null, why, station: at, by };
@@ -1843,7 +2206,36 @@ export class Game {
       for (const r of runs) this.tryRun(t, r);
       for (const h of holds) this.commitHold(t, h);
       t.runIdx = ri; t.gateIdx = gi;
+      if (reach > -Infinity) this.claimSections(t, reach + L + 0.2);
     }
+  }
+
+  /** Other trains holding sections of a train's leg between from and to. */
+  private sectionsBusy(t: Train, from: number, to: number): number[] {
+    const out = new Set<number>();
+    for (const sc of t.secs ?? []) {
+      if (sc.sEnd <= from + 0.01 || sc.sStart >= to) continue;
+      for (const o of this.blocks.secHolders(t.id, sc.key)) out.add(o);
+    }
+    return [...out];
+  }
+
+  /**
+   * Claim sections ahead up to `upTo`: a section holds one train, so a train following another
+   * stops at the signal before the section the one ahead still holds.
+   */
+  private claimSections(t: Train, upTo: number): Blocked | null {
+    const secs = t.secs ?? [];
+    t.secIdx ??= 0; t.secHeld ??= [];
+    while (t.secIdx < secs.length && secs[t.secIdx].sStart < upTo) {
+      const sc = secs[t.secIdx];
+      const by = this.blocks.secHolders(t.id, sc.key);
+      if (by.length) return { stopAt: Math.max(t.d, sc.sStart - 0.15), node: null, throat: null, why: 'lane', station: null, by };
+      this.blocks.reserveSec(t.id, sc.key);
+      t.secHeld.push({ key: sc.key, sEnd: sc.sEnd });
+      t.secIdx++;
+    }
+    return null;
   }
 
   private tryRun(t: Train, run: Run): boolean {
@@ -1891,13 +2283,19 @@ export class Game {
     t.leg = leg; t.target = to.id; t.endSlot = null; t.endOff = null;
     t.runs = this.blocks.runs(leg); t.runIdx = 0;
     t.gates = this.gatesFor(t, leg); t.gateIdx = 0; t.holds = []; t.held = [];
+    t.secs = this.blocks.sections(leg); t.secIdx = 0; t.secHeld = [];
     // Whatever the train needs to pull out (track out of the station, the crossovers, a free
-    // platform at a station just ahead) must be ours before it moves; else wait here.
-    const stuck = this.claimAhead(t, 0, 0.2);
+    // platform at a station just ahead, the sections it will stand on) must be ours before it
+    // moves; else wait here.
+    let stuck = this.claimAhead(t, 0, 0.2);
+    if (!stuck) {
+      const busy = this.sectionsBusy(t, 0, Math.max(this.trainLen(t), t.pull ?? 0) + 0.5);
+      if (busy.length) stuck = { stopAt: 0, node: null, throat: null, why: 'lane', station: null, by: busy };
+    }
     t.blockedBy = stuck?.by;
     if (stuck) {
       this.blocks.releaseAll(t.id);
-      t.held = []; t.holds = []; t.runs = []; t.gates = [];
+      t.held = []; t.holds = []; t.runs = []; t.gates = []; t.secs = []; t.secHeld = []; t.secIdx = 0;
       t.leg = prevLeg; t.target = prevTarget; [t.endSlot, t.endOff] = prevEnd;
       t.timer = 0.2;
       const here = t.at.station !== null ? this.stations.get(t.at.station)?.name ?? '' : '';
@@ -1906,8 +2304,8 @@ export class Game {
     }
     const from = t.at.station !== null ? this.stations.get(t.at.station) : undefined;
     // Leave from where the train stands. Carrying straight on, its front is at the station point
-    // (its tail still on the track it came in on). Turning back, the engine has run round (or been
-    // changed) to the other end, and the train starts with its front that far along the way out.
+    // (its tail still on the track it came in on). Turning back, the engine has been
+    // changed to the other end, and the train starts with its front that far along the way out.
     const node = this.net.nodes.get(t.at.node);
     const end = prevLeg?.pts[prevLeg.pts.length - 1];
     const cameIn = !!(prevLeg && node && end && Math.hypot(end.x - node.x, end.z - node.z) < 0.01);
@@ -1934,6 +2332,7 @@ export class Game {
     }
     t.turn = null;
     t.pull = this.turnsBackAt(t, to, leg) ? B.engineGroupLen(t.engine) + B.GAP : 0;
+    this.claimSections(t, t.d + 0.2); // the sections it stands on (checked free above)
     t.v = 0; t.state = 'running'; t.status = `To ${to.name}`;
     t.tripStart = { day: t.readyAt ?? this.day, clean: this.cleanDays(t, leg, t.d) };
     t.readyAt = null;
@@ -1985,23 +2384,26 @@ export class Game {
 
   /**
    * Travellers getting off in a town with a theatre or arena go to the show and buy a ticket:
-   * those who came for it, and the share of the rest its pull drew there (each venue its own
-   * share, up to its seats this month).
+   * those who came for it, and a share of the rest (each venue its own share, up to its seats
+   * this month).
    */
   private admitVisitors(st: Station, off: number, shows: number) {
     const vs = this.venuesAt(st);
     if (!vs.length) return;
-    const total = vs.reduce((a, v) => a + venueOf(v)!.draw, 0);
-    const drawn = off * total / (1 + total) + shows;
+    const total = vs.reduce((a, v) => a + venueOf(v)!.share, 0);
+    const stay = off * Math.min(B.VENUE_SHARE_MAX, total);
     for (const v of vs) {
-      const ve = venueOf(v)!;
-      const n = Math.min(drawn * ve.draw / total, Math.max(0, v.rate - v.month.made));
+      const ve = venueOf(v)!, part = ve.share / total;
+      v.month.arrived = (v.month.arrived ?? 0) + (off + shows) * part;
+      const room = Math.max(0, v.rate - v.month.made);
+      const came = Math.min(shows * part, room), n = Math.min(came + stay * part, room);
       if (n <= 0) continue;
-      v.month.made += n; v.month.rail += n;
+      v.month.made += n; v.month.rail += n; v.month.shows = (v.month.shows ?? 0) + came;
       const got = n * ve.ticket;
       v.income += got;
       this.money += got; this.month.income += got; this.unposted += got;
       this.books.open.tickets = (this.books.open.tickets ?? 0) + got;
+      this.bookIndustry(v, got, 0);
     }
   }
 
@@ -2009,10 +2411,12 @@ export class Game {
     // A train pulls clear into the station, freeing the track behind it.
     this.blocks.releaseAll(t.id);
     t.held = []; t.runs = []; t.runIdx = 0; t.stopAt = null; t.waitSince = null; t.waitOff = null;
+    t.secs = []; t.secIdx = 0; t.secHeld = [];
     t.gates = []; t.gateIdx = 0; t.holds = []; t.waitThroat = null; t.blockedBy = undefined;
     t.slotAt = t.endSlot ?? 0;
     const at = t.target !== null ? this.stations.get(t.target) : undefined;
-    const fromX = t.at.x, fromZ = t.at.z;
+    const fromX = t.at.x, fromZ = t.at.z, fromSt = t.at.station;
+    if (at) this.logLoads(t, fromSt, at.id, Math.hypot(at.x - fromX, at.z - fromZ));
     if (at) {
       t.at = this.atStation(at.id);
       const i = t.stops[t.targetIdx] === at.id ? t.targetIdx : t.stops.indexOf(at.id);
@@ -2030,7 +2434,7 @@ export class Game {
     const rate = B.FARE_PER_UNIT * Game.fareFactor(t);
     let revenue = 0, off = 0, shows = 0;
     const ahead = new Set(t.stops);
-    const paid: { from?: number; fare: number }[] = [];
+    const paid: { from?: number; fare: number; load?: string }[] = [];
     t.riders = (t.riders ?? []).filter((r) => {
       r.ride += hop;
       if (at && r.to !== at.id && ahead.has(r.to)) { r.stops = (r.stops ?? 0) + 1; return true; }
@@ -2046,6 +2450,7 @@ export class Game {
     if (revenue > 0 && at) this.bookFares(t, at.id, paid, revenue / raw);
     // Freight bound here (or for a stop no longer on the route) is unloaded and delivered.
     const carried = at ? this.unloadFreight(t, at, hop, ahead) : 0;
+    this.syncCars(t); // general cars emptied here are free for a new load
     revenue += carried;
     t.alighting = off;
     if (at && off > 0) this.admitVisitors(at, off - shows, shows);
@@ -2079,7 +2484,7 @@ export class Game {
     return this.net.buildLeg(route).edges[0] === leg.edges[leg.edges.length - 1];
   }
 
-  /** End of the line: one track in, and a stub on to the turntable. */
+  /** End of the line: one track in, and a short stub on past the platform to the buffers. */
   terminus(st: Station): boolean {
     return this.net.nodes.get(st.nodeId)?.edges.length === 1;
   }
@@ -2088,71 +2493,6 @@ export class Game {
   stationLanes(st: Station): number[] {
     if (this.stationDouble(st)) return [...Array(this.stationTracks(st)).keys()].map((k) => (k === 0 ? -LANE : LANE + (k - 1) * 2 * LANE));
     return [0, this.sidingOffset(st)];
-  }
-
-  /** Sideways position of an end-of-line station's turntable: centred across its tracks. */
-  tableLane(st: Station): number {
-    const lanes = this.stationLanes(st);
-    return (Math.min(...lanes) + Math.max(...lanes)) / 2;
-  }
-
-  /**
-   * How far above the station point an end-of-line turntable sits: level with the highest ground
-   * under it and the converging tracks, so it never sinks into a rising hillside.
-   */
-  tableLift(st: Station): number {
-    const node = this.net.nodes.get(st.nodeId), e = node && this.net.edges.get(node.edges[0]);
-    if (!node || !e) return 0;
-    const q = e.a === node.id ? e.pts[1] : e.pts[e.pts.length - 2];
-    const l = Math.hypot(node.x - q.x, node.z - q.z) || 1, ux = (node.x - q.x) / l, uz = (node.z - q.z) / l;
-    const vx = st.dir.y, vz = -st.dir.x, c = this.tableLane(st), R = B.TURNTABLE_R;
-    let top = -Infinity;
-    for (let w = B.STUB_STRAIGHT; w <= B.STUB_STRAIGHT + B.STUB_CONVERGE + 2 * R + 0.2; w += 0.25)
-      for (let k = -R; k <= R + 1e-6; k += R / 2) top = Math.max(top, this.world.hm.get(node.x + ux * w + vx * (c + k), node.z + uz * w + vz * (c + k)));
-    return Math.max(0, top + 0.02 - node.y);
-  }
-
-  /**
-   * Step an engine's run-round. Before it heads back past its train and out beyond the platform
-   * it must have that stretch of line (and, at a double-track station, the throat) to itself.
-   * If another train has it, the engine is changed end for end instead: waiting could deadlock
-   * with a train that is itself waiting for a platform here.
-   */
-  private advanceTurn(t: Train, dt: number) {
-    const turn = t.turn!;
-    if (turn.mode !== 'table') return;
-    const clock = turn.clock ?? 0;
-    if (clock >= turn.days) return;
-    const gate = runAroundGate(planOf(t));
-    if (!turn.holding && clock + dt >= gate) {
-      if (!this.claimTurnZone(t)) {
-        Object.assign(turn, { mode: 'swap', slot: null, swapAt: t.dwell, fromTable: true, days: t.dwell + B.SWAP_DAYS });
-        return;
-      }
-      turn.holding = true;
-    }
-    if (turn.holding) this.claimTurnZone(t, true); // (again after a track change rebuilt the blocks)
-    turn.clock = Math.min(turn.days, clock + dt);
-    if (turn.clock >= turn.days && turn.holding) {
-      turn.holding = false;
-      this.blocks.releaseAll(t.id);
-      t.holds = [];
-    }
-  }
-
-  /** The line just beyond the station, as the train came in on it, and the throat there. */
-  private claimTurnZone(t: Train, force = false): boolean {
-    const leg = t.leg, st = t.at.station !== null ? this.stations.get(t.at.station) : undefined;
-    if (!leg || !st) return false;
-    const runs = this.blocks.runs(leg), last = runs[runs.length - 1];
-    if (!last) return true;
-    const seg = last.blocks[last.blocks.length - 1];
-    const key = this.blocks.blocks.get(seg.block)?.double ? throatKey(st.nodeId, seg.block) : null;
-    if (!force && (!this.blocks.canReserve(t.id, last) || (key && !this.throatFree(key, 'both', t.id)))) return false;
-    for (const s of last.blocks) this.blocks.reserve(t.id, s);
-    if (key && !t.holds.some((h) => h.throats.some((x) => x.key === key)))
-      t.holds.push({ kind: 'dep', station: st.id, slot: t.slotAt, at: 0, plat: 0, off: null, release: Infinity, throats: [{ key, mode: 'both' }] });
-    return true;
   }
 
   /** Will the train turn back here, and how does its engine get round to the other end? */
@@ -2164,24 +2504,10 @@ export class Game {
     const leg = this.net.buildLeg(route);
     if (leg.edges[0] !== came.edges[came.edges.length - 1]) return null; // carries straight on
     const L = this.trainLen(t), G = B.engineGroupLen(t.engine);
-    // (Come in along a loop joined to the last station's: nowhere near to cross back, so no run-round.)
-    if ((t.pull ?? 0) > 0 && this.terminus(st) && !t.mergedLeg) {
-      // Pulled up onto the stub: the cars stand just where the train will leave from.
-      const dDep = Math.min(L, leg.len * 0.4);
-      const used = this.slotsUsed(st.id, t.id);
-      const n = this.stationLanes(st).length;
-      const slot = [0, 1].find((k) => k !== t.slotAt && k < n && !used.has(k));
-      if (slot !== undefined) {
-        const sx = st.dir.y, sz = -st.dir.x, c = this.tableLane(st);
-        const offB = this.slotOffset(st.id, slot) ?? { x: 0, z: 0 };
-        const days = runAroundDays({ pull: t.pull!, group: G, platform: this.platformLen(st.id), dDep });
-        return { mode: 'table', slot, days, dDep, offB, table: { x: sx * c, z: sz * c }, lift: this.tableLift(st), clock: 0 };
-      }
-      return { mode: 'swap', slot: null, days: B.SWAP_DAYS, dDep, offB: null, table: null };
-    }
-    if ((t.pull ?? 0) > 0) return { mode: 'swap', slot: null, days: B.SWAP_DAYS, dDep: Math.min(L, leg.len * 0.4), offB: null, table: null };
+    // Pulled up an engine's length past the station point: the cars stand just where the train will leave from.
+    if ((t.pull ?? 0) > 0) return { mode: 'swap', days: B.SWAP_DAYS, dDep: Math.min(L, leg.len * 0.4) };
     // Turning back at a through station: the engine is changed end for end beyond the last car.
-    return { mode: 'swap', slot: null, days: B.SWAP_DAYS, dDep: Math.min(L + G + B.GAP, leg.len * 0.4), offB: null, table: null };
+    return { mode: 'swap', days: B.SWAP_DAYS, dDep: Math.min(L + G + B.GAP, leg.len * 0.4) };
   }
 
   /**
@@ -2266,8 +2592,7 @@ export class Game {
     const work = st ? this.loadFreight(t, st, dt) : [];
     const waitFull = (travelling || work.length > 0) && idx >= 0 && !!t.waitFull[idx];
     const seats = `${Math.floor(t.pax)}/${t.capacity}`;
-    if (t.turn) this.advanceTurn(t, dt);
-    const turned = !t.turn || (t.turn.mode === 'table' ? (t.turn.clock ?? 0) >= t.turn.days : t.dwell >= t.turn.days);
+    const turned = !t.turn || t.dwell >= t.turn.days;
     const minDone = t.dwell >= B.MIN_DWELL_DAYS && turned; // and the engine has got round to the other end
     const anyWork = travelling || work.length > 0;
     const allFull = (!travelling || full) && work.every((w) => w.full);
@@ -2314,13 +2639,23 @@ export class Game {
       return false;
     });
 
+    t.secHeld = (t.secHeld ?? []).filter((h) => {
+      if (t.d - L <= h.sEnd + 0.05) return true;
+      this.blocks.releaseSec(t.id, h.key);
+      return false;
+    });
+
     // Let go of platform tracks and crossovers the whole train has passed.
     t.holds = t.holds.filter((h) => h.release === Infinity || t.d - L <= h.release);
 
     // Claim track ahead in time to stop if it is taken.
     t.stopAt = null;
     const look = (t.v * t.v) / (2 * B.DECEL) + 1.2;
-    const block = this.claimAhead(t, t.d, look);
+    let block = this.claimAhead(t, t.d, look);
+    // Then the sections, as far as the track is ours: behind another train, stop a section short of it.
+    const ours = Math.min(t.d + look, block ? block.stopAt + 0.1 : this.nextClaim(t, t.runIdx, t.gateIdx)?.s ?? Infinity);
+    const behind = this.claimSections(t, ours);
+    if (behind && (!block || behind.stopAt < block.stopAt)) block = behind;
     t.blockedBy = block?.by;
     let waitNode: number | null = null;
     t.waitThroat = null;
@@ -2345,6 +2680,11 @@ export class Game {
     t.v = this.nextSpeed(t, leg, L, t.d, t.v, stopPoint, t.stopAt !== null, dt);
     t.d = Math.min(t.d + t.v * dt, stopPoint);
 
+    if (t.stopAt !== null && block === behind) {
+      // Following another train: wait at the signal for it to clear the section ahead.
+      if (t.v < 0.05) this.waiting(t, '', 'lane');
+      return;
+    }
     if (t.stopAt !== null && (waitNode !== null || t.waitThroat)) {
       if (t.v < 0.05) {
         const node = waitNode !== null ? this.net.nodes.get(waitNode) : undefined;
@@ -2358,6 +2698,7 @@ export class Game {
         // (At a double-track station it simply waits on its own track.)
         if (st && !this.stationDouble(st)) {
           t.held = t.held.filter((h) => { if (h.sEnd > t.d + 0.25) return true; this.blocks.release(t.id, h.block); return false; });
+          t.secHeld = (t.secHeld ?? []).filter((h) => { if (h.sEnd > t.d + 0.25) return true; this.blocks.releaseSec(t.id, h.key); return false; });
           if (!t.waitOff) { t.waitOff = this.slotOffset(st.id, 1); t.waitAt = t.d; t.waitBlend = 0; }
           t.waitBlend = Math.min(1, t.waitBlend + dt * 1.5);
         }
@@ -2430,6 +2771,13 @@ export class Game {
 
   tick(dtSeconds: number) {
     if (this.paused) return;
+    const sv = this.survey;
+    if (sv && !sv.told && this.day >= sv.ready) {
+      sv.told = true;
+      const n = sv.routes.length;
+      this.message(`Survey report in: ${n === 1 ? 'one route' : `${n} routes`} to choose from. Open the Survey tool to compare them`, 'good');
+      this.emit({ type: 'survey' });
+    }
     // Sub-step so fast-forward stays smooth and stable.
     let total = dtSeconds * this.speed * B.DAYS_PER_SECOND;
     const trips = this.venueTrips();
@@ -2518,12 +2866,16 @@ export class Game {
   }
 
   /** A train's fares into the books: by train, by station (half each end) and by route. */
-  private bookFares(t: Train, here: number, paid: { from?: number; fare: number }[], scale: number, kind: 'fares' | 'freight' = 'fares') {
+  private bookFares(t: Train, here: number, paid: { from?: number; fare: number; load?: string }[], scale: number, kind: 'fares' | 'freight' = 'fares') {
     const page = this.books.open;
+    const row = (page.trains[t.id] ??= { fares: 0, upkeep: 0 });
     let total = 0;
     for (const p of paid) {
       const fare = p.fare * scale;
       total += fare;
+      // By what earned it: passengers, or the cargo.
+      const by = ((row.by ??= {})[p.load ?? 'pax'] ??= { fares: 0, upkeep: 0 });
+      by.fares += fare;
       if (p.from !== undefined && p.from !== here) {
         page.stations[p.from] = (page.stations[p.from] ?? 0) + fare / 2;
         page.stations[here] = (page.stations[here] ?? 0) + fare / 2;
@@ -2532,9 +2884,88 @@ export class Game {
       page.routes[k] = (page.routes[k] ?? 0) + fare;
     }
     if (kind === 'fares') page.fares += Math.round(total); else page.freight = (page.freight ?? 0) + Math.round(total);
-    const row = (page.trains[t.id] ??= { fares: 0, upkeep: 0 });
     row.fares += Math.round(total);
     this.books.trains[t.id] ??= { name: t.name };
+  }
+
+  /** How full each kind of car on a train is right now (0–1), on average over its cars of that kind. */
+  carFill(t: Train): Map<string, number> {
+    const sum = new Map<string, { f: number; n: number }>();
+    carLoads({ ...t, pax: (t.riders ?? []).reduce((a, r) => a + r.n, 0) }).forEach((c, i) => {
+      const s = sum.get(t.consist[i]) ?? { f: 0, n: 0 };
+      s.f += c.cap > 0 ? c.n / c.cap : 0; s.n++;
+      sum.set(t.consist[i], s);
+    });
+    return new Map([...sum].map(([id, s]) => [id, s.f / s.n]));
+  }
+
+  /** A hop run: each kind of car's miles, loaded or empty, into the books and the train's record of the leg. */
+  private logLoads(t: Train, from: number | null, to: number, hop: number) {
+    if (hop <= 0 || !t.consist.length) return;
+    const row = (this.books.open.trains[t.id] ??= { fares: 0, upkeep: 0 });
+    const loads = carLoads({ ...t, pax: (t.riders ?? []).reduce((a, r) => a + r.n, 0) });
+    loads.forEach((c, i) => {
+      const id = t.consist[i], f = c.cap > 0 ? c.n / c.cap : 0;
+      const m = ((row.cars ??= {})[id] ??= { miles: 0, full: 0 });
+      m.miles += hop; m.full += hop * f;
+      // A general car: the miles it ran set to each cargo (its costs are shared out by them).
+      if (B.carById(id).carries && c.load && c.load !== 'pax' && c.n > 0) {
+        const fl = ((row.flex ??= {})[id] ??= {});
+        fl[c.load] = (fl[c.load] ?? 0) + hop;
+      }
+    });
+    if (from === null || from === to) return;
+    const leg = ((t.legFill ??= {})[`${from}-${to}`] ??= {});
+    for (const [id, f] of this.carFill(t)) leg[id] = leg[id] === undefined ? f : leg[id] * 0.6 + f * 0.4;
+  }
+
+  /**
+   * Cars that keep running (nearly) empty on a leg of a train's route, with freight loaded at its
+   * start for stops ahead on the route that they can't carry: a chance for a return load.
+   */
+  emptyLegs(t: Train): { from: number; to: number; car: string; fill: number; could: B.Cargo[] }[] {
+    const out: { from: number; to: number; car: string; fill: number; could: B.Cargo[] }[] = [];
+    const n = t.stops.length;
+    for (let i = 0; i < n; i++) {
+      const from = t.stops[i], to = t.stops[(i + 1) % n];
+      const leg = t.legFill?.[`${from}-${to}`];
+      if (!leg) continue;
+      const st = this.stations.get(from);
+      for (const [car, fill] of Object.entries(leg)) {
+        if (fill > B.EMPTY_LEG || !t.consist.includes(car) || B.isPaxCar(B.carById(car))) continue;
+        // What's there for the taking: freight made here that a stop ahead takes, and no car on the train carries.
+        const could = st ? B.CARGOS.filter((c) => {
+          const src = this.freightSources(st, c);
+          if (!src.length || this.freightCap(t, c) > 0) return false;
+          // Another stop on the route takes it (food and furniture: in a town other than where it's made).
+          const madeIn = new Set(src.map((p) => p.town ?? -1));
+          return t.stops.some((sid) => sid !== from && this.stations.get(sid) && this.takesAt(this.stations.get(sid)!, c, madeIn));
+        }) : [];
+        out.push({ from, to, car, fill, could });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * A train's running costs a month, by what its cars carry: each car its own upkeep and an equal
+   * share of the engine's. A general car's is shared out by the miles it ran set to each cargo
+   * (`flex`: this month's, or the last month's it carried any); one that has never carried anything goes down to 'empty'. (A train with no
+   * cars puts the engine down to passengers.)
+   */
+  upkeepByLoad(t: Train, flex: Record<string, Record<string, number>> = {}): Map<string, number> {
+    const out = new Map<string, number>();
+    const add = (k: string, v: number) => out.set(k, (out.get(k) ?? 0) + v);
+    const eng = B.engineById(t.engine).upkeep, n = t.consist.length;
+    if (!n) { out.set('pax', eng); return out; }
+    for (const id of t.consist) {
+      const car = B.carById(id), cost = car.upkeep + eng / n;
+      if (!car.carries) { add(car.cargo ?? 'pax', cost); continue; }
+      const ran = Object.entries(flex[id] ?? {}), total = ran.reduce((a, [, m]) => a + m, 0);
+      if (total <= 0) { add('empty', cost); continue; }
+      for (const [k, m] of ran) add(k, cost * m / total);
+    }
+    return out;
   }
 
   /** A year closed: what it made, against the year before, and the train that did best. */
@@ -2603,16 +3034,25 @@ export class Game {
       u.engines += eng; u.cars += cars; upkeep += eng + cars;
       const row = (page.trains[t.id] ??= { fares: 0, upkeep: 0 });
       row.upkeep += eng + cars;
+      // Split by what each car carries: its own upkeep, and the engine's shared by car.
+      // General cars that carried nothing this month (running back empty, say) go down to what they last carried.
+      const flex = { ...(t.flexLast ?? {}), ...(row.flex ?? {}) };
+      t.flexLast = flex;
+      for (const [load, cost] of this.upkeepByLoad(t, flex)) {
+        const by = ((row.by ??= {})[load] ??= { fares: 0, upkeep: 0 });
+        by.upkeep += cost;
+      }
     }
     // Farms and plants: running costs, the month's record, and plants that are busy expand.
     for (const ind of this.industries.values()) {
       const ty = typeOf(ind);
       const up = upkeepOf(ind);
       u.industries = (u.industries ?? 0) + up; upkeep += up;
-      ind.costs += up;
+      ind.costs += up; this.bookIndustry(ind, 0, up);
       if (isVenue(ind)) {
-        // How full its seats were: visitors over seats.
-        const fill = Math.min(1, ind.month.made / Math.max(1, ind.rate));
+        // How full its seats were: visitors over seats (its first month, over the part it was open).
+        const open = !ind.history.length && ind.opened !== undefined ? clamp((this.day - ind.opened) / 30, 0.1, 1) : 1;
+        const fill = Math.min(1, ind.month.made / Math.max(1, ind.rate * open));
         ind.use = ind.history.length ? ind.use * 0.5 + fill * 0.5 : fill;
       } else if (!isFarm(ind)) {
         const busy = ind.month.made / Math.max(1, ind.rate);
@@ -2652,27 +3092,43 @@ export class Game {
     }
     this.lastMonth = this.month;
     this.month = { income: 0, upkeep: 0, build: 0 };
+    this.updateOrders();
 
     // Without industry, towns don't really grow: people just move about, so each town wanders a
     // few percent around its base size. (Industries will raise the base when they arrive.)
     for (const t of this.world.towns) {
+      // How well supplied it was with each good (this sets next month's prices).
+      for (const g of MARKETS) {
+        const want = this.townWant(t, g);
+        if (want > 0) (t.supply ??= {})[g] = (this.townHas(t, g) + (t.extra?.[g] ?? 0)) / want;
+      }
       // Well-fed towns grow: food from their own mills and packing plants, and brought in by train, against what they eat.
       t.fed = Math.min(B.FOOD_KEEP, (t.eaten ?? 0) / Math.max(1, this.foodNeed(t)));
-      t.eaten = 0;
+      const rail = (t.eaten ?? 0) > 0 ? Math.min(1, (t.railFood ?? 0) / t.eaten!) : 0;
+      t.eaten = 0; t.railFood = 0;
       // Fed: up to TOWN_GROWTH a month at 100%; food to spare adds a slower TOWN_GROWTH_SPARE.
-      let growth = t.fed > 0.4 ? B.TOWN_GROWTH * clamp((t.fed - 0.4) / 0.6, 0, 1) + B.TOWN_GROWTH_SPARE * clamp((t.fed - 1) / (B.FOOD_KEEP - 1), 0, 1) : 0;
+      const gFood = t.fed > 0.4 ? B.TOWN_GROWTH * clamp((t.fed - 0.4) / 0.6, 0, 1) : 0;
+      const gSpare = t.fed > 0.4 ? B.TOWN_GROWTH_SPARE * clamp((t.fed - 1) / (B.FOOD_KEEP - 1), 0, 1) : 0;
+      let growth = gFood + gSpare;
+      const popWas = t.pop, baseWas = t.base ?? t.pop;
       // Energy: gas and power against what it uses; a lit town grows faster (more so if well fed).
       const need = Math.max(1, this.energyNeed(t));
       t.energy = { gas: this.townHas(t, 'gas') / need, power: this.townHas(t, 'power') / need };
-      t.got = undefined;
+      t.got = undefined; t.extra = undefined;
       const lit = Math.min(1, t.energy.gas + t.energy.power);
-      if (lit > 0) growth += B.ENERGY_GROWTH * lit * (0.5 + 0.5 * Math.min(1, t.fed));
+      const gEnergy = lit > 0 ? B.ENERGY_GROWTH * lit * (0.5 + 0.5 * Math.min(1, t.fed)) : 0;
+      growth += gEnergy;
       if (growth > 0) t.base = Math.round((t.base ?? t.pop) * (1 + growth));
       const shock = (Math.random() + Math.random() + Math.random() - 1.5) * 0.02; // roughly ±1%/month
       t.drift = clamp((t.drift ?? 0) * 0.8 + shock, -B.TOWN_DRIFT_MAX, B.TOWN_DRIFT_MAX);
       t.pop = Math.round((t.base ?? t.pop) * (1 + t.drift));
       t.radius = townRadius(t.pop);
       (t.history ??= []).push(t.pop);
+      // Why: what each cause added to its settled size; the rest is people moving about.
+      const food = Math.round(baseWas * gFood), spare = Math.round(baseWas * gSpare), energy = Math.round(baseWas * gEnergy);
+      const why = (t.why ??= []);
+      while (why.length < t.history.length - 2) why.push(null);
+      why.push({ food, spare, energy, moved: t.pop - popWas - food - spare - energy, fed: r2(t.fed), rail: r2(rail), lit: r2(lit) });
     }
     this.emit({ type: 'towns' });
     if (this.industries.size) this.emit({ type: 'industries' });

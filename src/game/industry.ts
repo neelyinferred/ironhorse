@@ -22,6 +22,9 @@ export interface MonthRecord {
   glut?: number;
   /** Plants: their other inputs (fish at a packing plant), in their own units: received, and used. */
   side?: Partial<Record<B.Cargo, { rail: number; road: number; used: number }>>;
+  /** Venues: travellers who got off at its town's stations, and visitors who came just for the show. */
+  arrived?: number;
+  shows?: number;
 }
 
 export interface Industry {
@@ -51,9 +54,13 @@ export interface Industry {
   /** Money in and out this month (for its panel). */
   income: number;
   costs: number;
+  /** A fishery up the hill from its wharf: the funicular between, its length along the wharf's line and how high it climbs. */
+  lift?: { len: number; rise: number; cost: number };
   /** Last month's. */
   lastIncome?: number;
   lastCosts?: number;
+  /** The day it opened (judged on its first month only for the part it was open). */
+  opened?: number;
 }
 
 export const typeOf = (ind: Industry) => B.industryById(ind.kind);
@@ -65,7 +72,7 @@ export const venueOf = (ind: Industry): B.Venue | null => {
   const v = typeOf(ind).venue;
   if (!v) return null;
   const k = ind.level === 2 ? B.PLANT_UPGRADE_FACTOR : 1;
-  return { draw: v.draw * k, trips: v.trips * k, ticket: v.ticket };
+  return { draw: v.draw * k, trips: v.trips * k, share: v.share, ticket: v.ticket };
 };
 export const cargoOf = (ind: Industry): B.Cargo => (typeOf(ind).makes ?? typeOf(ind).takes)!;
 /** Does it deal in this cargo: make it (farms, fisheries) or take it in (plants)? */
@@ -93,7 +100,7 @@ export function status(ind: Industry): { label: string; tone: 'bad' | 'warn' | '
 /** A plant's base size: what it takes a month when new, doubled once upgraded. */
 export const baseRate = (i: Industry) => typeOf(i).rate * (i.level === 2 ? B.PLANT_UPGRADE_FACTOR : 1);
 /** Its running costs a month. */
-export const upkeepOf = (i: Industry) => typeOf(i).upkeep * (i.level === 2 ? B.PLANT_UPGRADE_UPKEEP : 1);
+export const upkeepOf = (i: Industry) => typeOf(i).upkeep * (i.level === 2 ? B.PLANT_UPGRADE_UPKEEP : 1) + (i.lift ? Math.round(i.lift.len * B.LIFT_UPKEEP) : 0);
 /** How big its buildings stand (1, or bigger once upgraded). */
 export const scaleOf = (i: Industry) => (i.level === 2 ? B.PLANT_UPGRADE_SCALE : 1);
 
@@ -106,6 +113,8 @@ export interface Site {
   /** Output (farms) or capacity (plants) a month if built here. */
   rate?: number;
   town?: Town;
+  /** A fishery up the hill: the funicular it needs down to its wharf. */
+  lift?: { len: number; rise: number; cost: number };
 }
 
 /**
@@ -156,13 +165,29 @@ export function site(world: World, kind: B.IndustryKind, x: number, z: number, o
   }
 
   if (fishery) {
-    // On the shore: water close by for the wharf, and open water around for the boats.
-    const water = waterShare(world, x, z, B.FARM_RADIUS);
-    if (waterShare(world, x, z, 2.5) <= 0) return { ok: false, why: 'Build it on the shore, beside the water' };
+    // The wharf runs out along the fishery's facing (local +X) to the water: on the shore, or up
+    // the hill above it with a funicular to haul the fish up.
+    const dx = c, dz = -s;
+    let shore = -1;
+    for (let u = 0.5; u <= B.LIFT_MAX; u += 0.25) if (hm.get(x + dx * u, z + dz * u) < 0.35) { shore = u; break; }
+    if (shore < 0) return { ok: false, why: waterShare(world, x, z, B.LIFT_MAX) > 0 ? 'The wharf must face the water: turn it with [ ]' : 'Build it on the shore, or on the hill just above it' };
+    let lift: Site['lift'];
+    if (shore > B.FISH_SHORE) {
+      const rise = hm.get(x, z), len = shore;
+      // Nothing in the funicular's way: no track across its line.
+      for (const e of edges) for (const p of e.pts) {
+        const px = p.x - x, pz = p.z - z, along = px * dx + pz * dz;
+        if (along > half && along < len && Math.abs(px * dz - pz * dx) < 0.7) return { ok: false, why: 'Track runs where the funicular would go' };
+      }
+      lift = { len: Math.round(len * 100) / 100, rise: Math.round(rise * 100) / 100, cost: B.liftCost(len, rise) };
+    }
+    // Open water around the wharf for the boats.
+    const wx = x + dx * shore, wz = z + dz * shore;
+    const water = waterShare(world, wx, wz, B.FARM_RADIUS);
     if (water < B.FISH_MIN_WATER) return { ok: false, why: 'Too little water here: look for a bigger lake or the sea', suit: water };
     const suit = Math.min(1.2, water / B.FISH_GOOD_WATER);
-    const bonus = depositBonus(world, 'fish', x, z);
-    return { ok: true, suit, bonus, rate: Math.round(t.rate * suit * (1 + bonus)) };
+    const bonus = depositBonus(world, 'fish', wx, wz);
+    return { ok: true, suit, bonus, rate: Math.round(t.rate * suit * (1 + bonus)), lift };
   }
   for (const tw of world.towns) if (Math.hypot(tw.x - x, tw.z - z) < tw.radius + half + 0.5) return { ok: false, why: `Too close to ${tw.name}: ${kind === 'coalmine' ? 'mines' : kind === 'logging' ? 'logging camps' : 'farms'} go in open country` };
   const suit = suitability(world, kind, x, z, rot);
@@ -221,10 +246,12 @@ export function waterShare(world: World, x: number, z: number, r: number): numbe
 
 /** Which way the water lies from a spot (unit vector), for a fishery's wharf. */
 export function towardWater(world: World, x: number, z: number): { x: number; z: number } {
+  // Out to a funicular's reach, the nearest water counting most.
   let sx = 0, sz = 0;
-  for (let dz = -4; dz <= 4; dz += 0.5) for (let dx = -4; dx <= 4; dx += 0.5) {
-    if (dx * dx + dz * dz > 16 || (dx === 0 && dz === 0)) continue;
-    if (world.hm.get(x + dx, z + dz) < 0.35) { const d = Math.hypot(dx, dz); sx += dx / d; sz += dz / d; }
+  const R = B.LIFT_MAX;
+  for (let dz = -R; dz <= R; dz += 0.5) for (let dx = -R; dx <= R; dx += 0.5) {
+    if (dx * dx + dz * dz > R * R || (dx === 0 && dz === 0)) continue;
+    if (world.hm.get(x + dx, z + dz) < 0.35) { const d = Math.hypot(dx, dz); sx += dx / (d * d * d); sz += dz / (d * d * d); }
   }
   const l = Math.hypot(sx, sz) || 1;
   return { x: sx / l, z: sz / l };

@@ -1,7 +1,8 @@
+import { consistViewHtml } from './consistView';
 import { popChartHtml, chartIndexAt } from './popChart';
 import * as THREE from 'three';
-import type { Game, Station, Train } from '../game/game';
-import type { Town } from '../world/worldgen';
+import { Game, type Station, type Train } from '../game/game';
+import { MARKETS, type Town } from '../world/worldgen';
 import type { GameView } from '../render/gameView';
 import { Hud, TRACK_TOOLS, escapeHtml, type Tool } from './hud';
 import { GRADE_DISPLAY, bridgeLength, type Endpoint, type Plan } from '../game/track';
@@ -10,6 +11,7 @@ import { landAt, landInfo, LAND, RESOURCES } from '../world/land';
 import { canBuy, surveyTile, TILE_KINDS } from '../world/expand';
 import { typeOf, isFarm, cargoOf, status, towardWater, baseRate, upkeepOf, isVenue, venueOf, type Industry } from '../game/industry';
 import { fmtMoney } from '../core/util';
+import { MAX_ROUTES, type SurveyStep } from '../game/survey';
 
 type Selection = { kind: 'train' | 'station' | 'town' | 'consist' | 'industry' | 'deposit'; id: number } | { kind: 'buy'; tx: number; tz: number } | { kind: 'bridge'; id: number; idx: number } | { kind: 'land'; x: number; z: number } | { kind: 'trains' } | null;
 
@@ -22,6 +24,8 @@ function g2town(game: Game, ind: Industry): string {
 export class Controller {
   tool: Tool = 'inspect';
   private trackStart: Endpoint | null = null;
+  /** Survey tool: where the line should start, once clicked. */
+  private surveyStart: Endpoint | null = null;
   private plan: Plan | null = null;
   private hoverEp: Endpoint | null = null;
   private routeDraft: number[] = [];
@@ -39,6 +43,8 @@ export class Controller {
   private rawKind: B.IndustryKind = 'grainfarm';
   /** How a farm, mine, camp or plant being placed is turned ([ and ] turn it). */
   private placeRot = 0;
+  /** A fishery's turn away from facing the water straight on. */
+  private fishTurn = 0;
   private townKind: B.IndustryKind = 'mill';
   private get industryKind(): B.IndustryKind { return this.tool === 'industry' ? this.townKind : this.rawKind; }
   /** The Station tool builds freight stops instead of stations. */
@@ -47,7 +53,9 @@ export class Controller {
   /** Bridge style used when new track needs a bridge. */
   private bridgeType = 'trestle';
   /** Lay Track: go through big hills instead of over them. */
-  private tunnels = false;
+  private tunnels: import('../game/track').Bore = false;
+  /** Lay Track: ease to this grade (displayed percent) with cuttings and embankments; null follows the ground. */
+  private grade: number | null = null;
   private selection: Selection = null;
   private follow: number | null = null;
   private down: { x: number; y: number; button: number } | null = null;
@@ -88,8 +96,10 @@ export class Controller {
       else if (k === 'escape') this.cancel();
       else if (k === ' ') { e.preventDefault(); this.hud.togglePause(); }
       else if ((k === '[' || k === ']') && (this.tool === 'commodities' || this.tool === 'industry')) {
-        // Turn what's being placed, 15° a press.
-        this.placeRot = (this.placeRot + (k === ']' ? 1 : -1) * (Math.PI / 12) + Math.PI * 2) % (Math.PI * 2);
+        // Turn what's being placed, 15° a press (a fishery from facing the water).
+        const step = (k === ']' ? 1 : -1) * (Math.PI / 12);
+        if (this.industryKind === 'fishery') this.fishTurn = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, this.fishTurn + step));
+        else this.placeRot = (this.placeRot + step + Math.PI * 2) % (Math.PI * 2);
         this.hoverDirty = true;
       }
     });
@@ -131,6 +141,7 @@ export class Controller {
     });
     hud.panel.addEventListener('pointerleave', () => { if (this.chartHover !== null) { this.chartHover = null; this.renderPanel(true); } });
     game.on((e) => { if (e.type === 'message') hud.toast(e.text, e.kind); });
+    game.on((e) => { if (e.type === 'survey') { this.hoverDirty = true; this.renderPanel(true); } });
     this.setTool('inspect');
     if (game.trains.size === 0 && game.net.edges.size === 0) hud.toast('Welcome! Lay track (R) between two towns, add a station (S) at each, then buy a train (T).', 'info');
   }
@@ -140,6 +151,7 @@ export class Controller {
     // Site icons are clickable when inspecting; when building, clicks go through them to the map.
     document.body.classList.toggle('placing', t !== 'inspect');
     this.trackStart = null;
+    this.surveyStart = null;
     this.plan = null;
     if (t !== 'route') { this.routeDraft = []; this.routeFull = []; this.editingTrain = null; this.insertAfter = null; }
     this.hud.setTool(t);
@@ -154,6 +166,7 @@ export class Controller {
   }
 
   private cancel() {
+    if (this.tool === 'survey' && this.surveyStart) { this.surveyStart = null; this.hoverDirty = true; this.renderPanel(true); return; }
     if (this.tool === 'track' && this.trackStart) { this.trackStart = null; this.plan = null; this.gv.track.showPreview(null, true); this.hoverDirty = true; return; }
     if (this.tool !== 'inspect') { this.setTool('inspect'); return; }
     this.selection = null; this.follow = null;
@@ -174,6 +187,18 @@ export class Controller {
     const r = this.snapRadius(), net = this.game.net;
     const node = net.nearestNode(p.x, p.z, r);
     if (node) return { kind: 'node', nodeId: node.id, x: node.x, z: node.z };
+    // Laying track: the survey's flags (one at existing track is left to the track itself).
+    const sv = this.game.survey;
+    if (this.tool === 'track' && sv && this.game.surveyDone()) {
+      const steps = sv.routes[sv.pick].steps;
+      let best: SurveyStep | null = null, bd = r;
+      steps.forEach((st, k) => {
+        if (k === steps.length - 1 && sv.end.kind !== 'free') return;
+        const d = Math.hypot(st.x - p.x, st.z - p.z);
+        if (d < bd) { bd = d; best = st; }
+      });
+      if (best) return { kind: 'free', x: (best as SurveyStep).x, z: (best as SurveyStep).z };
+    }
     const ep = net.nearestEdgePoint(p.x, p.z, r * 0.8);
     if (ep) { const q = ep.edge.pts[ep.index]; return { kind: 'edge', edgeId: ep.edge.id, index: ep.index, x: q.x, z: q.z }; }
     return { kind: 'free', x: p.x, z: p.z };
@@ -184,6 +209,21 @@ export class Controller {
     if (ep.kind === 'node') { const n = net.nodes.get(ep.nodeId)!; return new THREE.Vector3(n.x, n.y, n.z); }
     if (ep.kind === 'edge') return net.edges.get(ep.edgeId)!.pts[ep.index].clone();
     return new THREE.Vector3(ep.x, Math.max(this.game.world.hm.get(ep.x, ep.z), 0), ep.z);
+  }
+
+  /** The surveyed piece ending at this endpoint, if any: Lay Track builds it as surveyed. */
+  private surveyStep(ep: Endpoint): { k: number; n: number; step: SurveyStep } | null {
+    const g = this.game, sv = g.survey;
+    if (!sv || !g.surveyDone()) return null;
+    const steps = sv.routes[sv.pick].steps, p = this.epPos(ep);
+    const k = steps.findIndex((st, i) => Math.hypot(st.x - p.x, st.z - p.z) < (i === steps.length - 1 && ep.kind !== 'free' ? 0.6 : 0.05));
+    return k < 0 ? null : { k, n: steps.length, step: steps[k] };
+  }
+
+  /** A piece of track from the start to here: as surveyed, when it ends at a survey flag. */
+  private trackPlan(start: Endpoint, ep: Endpoint): Plan {
+    const st = this.surveyStep(ep)?.step;
+    return this.game.net.plan(start, ep, st ? this.game.surveyBridge(st) : this.bridgeType, st ? st.tunnels : this.tunnels, undefined, this.grade === null ? null : this.grade / GRADE_DISPLAY);
   }
 
   // ---------------------------------------------------------------- hover
@@ -292,8 +332,9 @@ export class Controller {
       const farm = !!ty.makes;
       gv.setCursor(null);
       gv.showFootprint({ kind: this.industryKind, x: p.x, z: p.z, rot, ok: where.ok });
-      if (!where.ok) { hud.tooltip(`${ty.name}: ${escapeHtml(where.why ?? 'cannot build here')}${this.industryKind === 'fishery' ? '' : '<br><span class="muted">[ ] to turn it</span>'}`, x, y, true); return; }
-      const lines: string[] = [`Build ${ty.name.toLowerCase()}: <b>${fmtMoney(ty.cost)}</b>${this.industryKind === 'fishery' ? '' : ' <span class="muted">&middot; [ ] to turn</span>'}`];
+      if (!where.ok) { hud.tooltip(`${ty.name}: ${escapeHtml(where.why ?? 'cannot build here')}<br><span class="muted">[ ] to turn it</span>`, x, y, true); return; }
+      const lines: string[] = [`Build ${ty.name.toLowerCase()}: <b>${fmtMoney(ty.cost + (where.lift?.cost ?? 0))}</b> <span class="muted">&middot; [ ] to turn</span>`];
+      if (where.lift) lines.push(`Up the hill: a funicular ${where.lift.len.toFixed(1)} mi down to the wharf, climbing ${where.lift.rise.toFixed(1)} (${fmtMoney(where.lift.cost)}, ${fmtMoney(Math.round(where.lift.len * B.LIFT_UPKEEP))} a month)`);
       if (ty.venue) {
         const town = where.town!;
         const sts = [...game.stations.values()].filter((s) => !s.freight && s.towns.includes(town.id));
@@ -312,7 +353,7 @@ export class Controller {
         const st = [...game.stations.values()].find((s) => game.serves(s, fake));
         lines.push(st ? `Trains can collect at ${escapeHtml(st.name)}` : `<i>No station in reach: for trains, put a freight stop by the fields</i>`);
       } else {
-        lines.push(`In <b>${escapeHtml(where.town!.name)}</b> &middot; takes up to ${where.rate} ${cargo.units} a month`);
+        lines.push(`In <b>${escapeHtml(where.town!.name)}</b> &middot; takes up to ${Math.round(where.rate!)} ${cargo.units} a month`);
         const farms = [...game.industries.values()].filter((f) => isFarm(f) && (cargoOf(f) === ty.takes || ty.alsoTakes?.[cargoOf(f)] !== undefined) && Math.hypot(f.x - p.x, f.z - p.z) <= B.ROAD_RANGE).length;
         const makers = B.INDUSTRIES.filter((it) => it.makes && (it.makes === ty.takes || ty.alsoTakes?.[it.makes] !== undefined)).map((it) => it.name.toLowerCase() + 's').join(' and ');
         lines.push(farms ? `${farms} of your ${makers} within reach by road` : `<i>Local suppliers bring a little; your own ${makers} supply far more</i>`);
@@ -349,13 +390,30 @@ export class Controller {
       return;
     }
 
+    if (this.tool === 'survey') {
+      if (!this.surveyStart) {
+        hud.tooltip(snapped ? 'Click to survey a line branching off here' : 'Click where the new line should start', x, y);
+        return;
+      }
+      const c = game.surveyCost(this.surveyStart, ep);
+      const short = c.dist < B.SURVEY_MIN_DIST, poor = c.fee > game.money;
+      hud.tooltip([
+        `Survey to here: <b>${fmtMoney(c.fee)}</b> &middot; ${c.days} days`,
+        `${c.dist.toFixed(0)} mi as the crow flies`,
+        game.survey ? '<i>Replaces the survey you have</i>' : '',
+        short ? '<span class="err">Too close to need a survey</span>' : poor ? '<span class="err">Not enough money</span>' : '',
+      ].filter(Boolean).join('<br>'), x, y, short || poor);
+      return;
+    }
+
     if (this.tool === 'track') {
       if (!this.trackStart) {
         gv.track.showPreview(null, true);
         hud.tooltip(snapped ? 'Click to start from this track' : 'Click to start laying track', x, y);
         return;
       }
-      const plan = game.net.plan(this.trackStart, ep, this.bridgeType, this.tunnels);
+      const plan = this.trackPlan(this.trackStart, ep);
+      const flagged = this.surveyStep(ep);
       this.plan = plan;
       const afford = plan.cost <= game.money;
       const ok = plan.valid && afford;
@@ -363,8 +421,11 @@ export class Controller {
       const grade = (plan.maxSlope * GRADE_DISPLAY).toFixed(1);
       const lines = [
         `<b>${fmtMoney(plan.cost)}</b> &middot; ${(plan.len).toFixed(1)} mi &middot; grade ${grade}%`,
-        plan.bridgeLen > 0 ? `Includes ${plan.bridgeLen.toFixed(1)} mi of ${B.bridgeById(this.bridgeType).name.toLowerCase()}` : '',
+        flagged ? `<i>Surveyed piece ${flagged.k + 1} of ${flagged.n}${flagged.step.tunnels ? ', tunnelling' : ''}</i>` : '',
+        plan.bridgeLen > 0 ? `Includes ${plan.bridgeLen.toFixed(1)} mi of ${B.bridgeById(flagged ? game.surveyBridge(flagged.step) : this.bridgeType).name.toLowerCase()}` : '',
         plan.tunnelLen > 0 ? `Includes ${plan.tunnelLen.toFixed(1)} mi of tunnel (${fmtMoney(plan.tunnelLen * B.TUNNEL_PER_UNIT)})` : '',
+        plan.cutLen ? `Includes ${plan.cutLen.toFixed(1)} mi of open cut (${fmtMoney(plan.cutCost ?? 0)})` : '',
+        plan.earth && plan.earth.cost > 0 ? `Cuttings ${plan.earth.cut.toFixed(1)} mi, embankments ${plan.earth.fill.toFixed(1)} mi: ${fmtMoney(plan.earth.cost)}` : '',
         plan.landExtra >= 500 ? `${fmtMoney(plan.landExtra)} extra for the ground${plan.landWhy ? ` (mostly ${plan.landWhy.toLowerCase()})` : ''}` : '',
         !plan.valid ? `<span class="err">${escapeHtml(plan.reason ?? '')}</span>` : !afford ? '<span class="err">Not enough money</span>' : '',
       ].filter(Boolean);
@@ -450,13 +511,22 @@ export class Controller {
         const ep = this.hoverEp;
         if (!ep) break;
         if (!this.trackStart) { this.trackStart = ep; this.hoverDirty = true; break; }
-        const plan = game.net.plan(this.trackStart, ep, this.bridgeType, this.tunnels);
-        const end = game.buildTrack(this.trackStart, ep, plan);
+        const end = game.buildTrack(this.trackStart, ep, this.trackPlan(this.trackStart, ep));
         if (end !== null) {
           const n = game.net.nodes.get(end)!;
           this.trackStart = { kind: 'node', nodeId: end, x: n.x, z: n.z };
         }
         this.hoverDirty = true;
+        break;
+      }
+      case 'survey': {
+        if (!this.hoverEp) this.hover();
+        const ep = this.hoverEp;
+        if (!ep) break;
+        if (!this.surveyStart) { this.surveyStart = ep; this.hoverDirty = true; this.renderPanel(true); break; }
+        if (game.commissionSurvey(this.surveyStart, ep)) this.surveyStart = null;
+        this.hoverDirty = true;
+        this.renderPanel(true);
         break;
       }
       case 'commodities':
@@ -553,7 +623,21 @@ export class Controller {
         if (game.changeConsist(id, this.draftEngine, this.draftList())) { game.renameTrain(id, this.draftName); this.selection = { kind: 'train', id }; }
         break;
       }
-      case 'pick-tunnel': { this.tunnels = id === 1; this.hoverDirty = true; break; }
+      case 'pick-tunnel': { this.tunnels = id === 2 ? 'cut' : id === 1; this.hoverDirty = true; break; }
+      case 'pick-grade': { this.grade = id < 0 ? null : B.GRADE_TARGETS[id] ?? null; this.hoverDirty = true; break; }
+      case 'pick-route': game.pickSurveyRoute(id); break;
+      case 'pick-svbridge': game.setSurveyBridge(id < 0 ? null : B.BRIDGE_TYPES[id]?.id ?? null); break;
+      case 'survey-clear': game.clearSurvey(); break;
+      case 'survey-build': game.hireBuilder(); break;
+      case 'survey-lay': {
+        // Lay Track, starting where the survey does.
+        const sv = game.survey;
+        if (!sv) break;
+        this.setTool('track');
+        this.trackStart = this.surveyFrom();
+        this.hoverDirty = true;
+        break;
+      }
       case 'pick-stop': this.freightStop = id === 1; this.hoverDirty = true; break;
       case 'pick-bridge': { const bt = B.BRIDGE_TYPES[id]; if (bt) this.bridgeType = bt.id; this.hoverDirty = true; break; }
       case 'upgrade-bridge': {
@@ -669,11 +753,11 @@ export class Controller {
       value="${escapeHtml(this.draftName)}" placeholder="${escapeHtml(placeholder)}"></label>`;
   }
 
-  /** Which way what's being placed would stand: as turned with [ and ], but a fishery's wharf faces the water. */
+  /** Which way what's being placed would stand: as turned with [ and ] (a fishery from facing the water). */
   private placeRotAt(x: number, z: number): number {
     if (this.industryKind !== 'fishery') return this.placeRot;
     const w = towardWater(this.game.world, x, z);
-    return Math.atan2(-w.z, w.x);
+    return Math.atan2(-w.z, w.x) + this.fishTurn;
   }
 
   private draftTotal() { return Object.values(this.draftCounts).reduce((a, b) => a + b, 0); }
@@ -714,12 +798,23 @@ export class Controller {
   /** Freight aboard a train, by cargo. */
   private freightRows(t: Train): string {
     const out: string[] = [];
-    for (const cargo of Object.keys(B.CARGO) as B.Cargo[]) {
-      const cap = this.game.freightCap(t, cargo);
+    for (const cargo of B.CARGOS) {
+      // Its cars built for it and the general cars set to it now.
+      const cap = this.game.freightCap(t, cargo, false);
       if (!cap) continue;
       const n = this.game.aboard(t, cargo), c = B.CARGO[cargo], f = Math.min(1, n / cap);
       const where = this.game.routeTakes(t, cargo) ? '' : `<br><small class="err">Nowhere on its route takes ${c.name.toLowerCase()}: ${B.RAW.includes(cargo) ? `add a stop serving a ${B.INDUSTRIES.filter((it) => it.takes === cargo || it.alsoTakes?.[cargo] !== undefined).map((it) => it.name.toLowerCase()).join(' or ')}${['fish', 'timber', 'coal'].includes(cargo) ? ', or a town' : ''}` : 'add a station in another town'}</small>`;
       out.push(`<dt>${c.icon} ${c.name}</dt><dd>${Math.floor(n)} / ${cap} ${c.units}<span class="gauge"><i style="width:${(f * 100).toFixed(0)}%" class="${f >= 1 ? 'full' : ''}"></i></span>${where}</dd>`);
+    }
+    // General cars still empty: what they'll take.
+    for (const g of B.carGroups(t.consist)) {
+      const ct = B.carById(g.id);
+      if (!ct.carries) continue;
+      const empty = t.consist.filter((id, i) => id === g.id && !(t.carLoad?.[i])).length;
+      if (!empty) continue;
+      const kinds = (Object.keys(ct.carries) as B.Cargo[]);
+      const none = kinds.every((k) => !this.game.routeTakes(t, k));
+      out.push(`<dt>${ct.icon ?? ''} ${ct.name}s</dt><dd>${empty} of ${g.n} empty <small class="muted">take ${this.orList(kinds.map((k) => B.CARGO[k].name.toLowerCase()))}</small>${none ? `<br><small class="err">Nowhere on its route takes any of them</small>` : ''}</dd>`);
     }
     return out.join('');
   }
@@ -771,6 +866,7 @@ export class Controller {
         <dt>Waiting for a train</dt><dd>${r(ind.stock)} ${c.units} <small class="muted">(stores ${r(ind.rate * B.FARM_STORE_MONTHS)})</small></dd>
         <dt>Station</dt><dd>${served}</dd>
         <dt>By road</dt><dd>${buyer ? `${Math.round((B.ROAD_SHARE + (B.ROAD_SHARE_FAR - B.ROAD_SHARE) * buyer.dist / B.ROAD_RANGE) * 100)}% to ${escapeHtml(g2town(g, buyer.plant))}, ${buyer.dist.toFixed(0)} mi` : '<span class="muted">no plant in reach</span>'}</dd>
+        ${ind.lift ? `<dt>Funicular</dt><dd>${ind.lift.len.toFixed(1)} mi up from the wharf <small class="muted">${fmtMoney(Math.round(ind.lift.len * B.LIFT_UPKEEP))} a month</small></dd>` : ''}
         ${money}</dl>
         <h4>Where last month's ${c.name.toLowerCase()} went</h4>${split}
         <p class="muted small">${ty.blurb} What a train doesn't collect and wagons can't take is stored, then sold off locally for ${Math.round(B.LOCAL_SALE * 100)}% of its worth.</p>
@@ -847,11 +943,13 @@ export class Controller {
       <p class="tone-${st.tone}"><b>${st.label}</b>${town ? ` &middot; ${escapeHtml(town.name)}` : ''}</p>
       <dl><dt>Seats</dt><dd>${r(ind.rate)} a month${ind.level === 2 ? ' <small class="good">upgraded</small>' : ''} &middot; ${fmtMoney(ve.ticket)} a ticket</dd>
       <dt>Visitors</dt><dd>${last ? `${r(last.made)} last month` : '&ndash;'} <small class="muted">${r(ind.month.made)} so far this month</small></dd>
+      ${last?.arrived !== undefined ? `<dt>Off the trains</dt><dd>${r(last.arrived)} last month <small class="muted">${r(last.shows ?? 0)} came for the show, ${r(Math.max(0, last.made - (last.shows ?? 0)))} more went</small></dd>` : ''}
       <dt>Full</dt><dd>${fill}%<span class="gauge"><i style="width:${fill}%" class="${fill >= 80 ? 'full' : ''}"></i></span></dd>
       <dt>Arrive at</dt><dd>${sts.length ? sts.map(link).join(', ') : `<span class="muted">no station in ${town ? escapeHtml(town.name) : 'town'} yet</span>`}</dd>
       <dt>Brings travellers from</dt><dd>${from.length ? from.map(link).join(', ') : '<span class="muted">nowhere yet: run a train between here and other towns</span>'}</dd>
       <dt>Last month</dt><dd>${ind.lastIncome === undefined ? '<span class="muted">first month</span>' : `${profit >= 0 ? '' : '&minus;'}${fmtMoney(Math.abs(profit))} <small class="muted">${fmtMoney(ind.lastIncome ?? 0)} in tickets &middot; ${fmtMoney(ind.lastCosts ?? 0)} out</small>`}</dd></dl>
-      <p class="muted small">${ty.blurb} Travellers on your trains are ${Math.round(ve.draw * 100)}% more likely to choose ${town ? escapeHtml(town.name) : 'its town'}, and stations with a train running here see ${Math.round(ve.trips * 100)}% more travellers. The fares are the railway's; the tickets are the ${ty.name.toLowerCase()}'s.</p>
+      ${last && ind.use < 0.4 && sts.length ? `<p class="small tone-warn">Its seats fill with travellers off your trains: run more trains here, or lines from bigger towns.</p>` : ''}
+      <p class="muted small">${ty.blurb} About ${Math.round(ve.share * 100)}% of travellers getting off here take in a show. Travellers on your trains are ${Math.round(ve.draw * 100)}% more likely to choose ${town ? escapeHtml(town.name) : 'its town'}, and stations with a train running here see ${Math.round(ve.trips * 100)}% more travellers, bound for the show. The fares are the railway's; the tickets are the ${ty.name.toLowerCase()}'s.</p>
       ${ind.level === 2 ? '' : this.upgradeHtml(ind, `Twice the size: ${r(ind.rate * B.PLANT_UPGRADE_FACTOR)} seats a month, and twice the pull on travellers.`)}
       <div class="row"><button class="btn danger" data-act="demolish-industry" data-id="${ind.id}">Demolish</button></div>`;
   }
@@ -863,6 +961,81 @@ export class Controller {
     return `<h4>Upgrade</h4><p class="small">${gain} Running costs ${fmtMoney(upkeepOf(ind) * B.PLANT_UPGRADE_UPKEEP)}/mo.</p>
       <div class="row"><button class="btn" data-act="upgrade-industry" data-id="${ind.id}" ${why ? `disabled title="${escapeHtml(why)}"` : ''}>Upgrade &middot; ${fmtMoney(ty.cost)}</button></div>
       ${block ? `<p class="muted small">${escapeHtml(block)}</p>` : ''}`;
+  }
+
+  /**
+   * A town's markets: for each good, how well supplied it is against what it wants (past 100% is a
+   * glut), and the price that fetches there now.
+   */
+  private demandHtml(t: Town): string {
+    const g = this.game, r = (n: number) => Math.round(n).toLocaleString('en-US');
+    const rows = MARKETS.map((good) => {
+      const want = g.townWant(t, good), ratio = g.supplyRatio(t, good), f = B.priceFactor(ratio);
+      const had = g.townHas(t, good) + (t.extra?.[good] ?? 0);
+      const c = B.CARGO[good], pct = Math.round(ratio * 100);
+      const tone = ratio > 1.15 ? 'glut' : ratio < 0.5 ? 'short' : 'ok';
+      const change = Math.round((f - 1) * 100);
+      return `<tr class="${tone}" title="${escapeHtml(`${c.name}: ${r(had)} of the ${r(want)} ${c.units} it wants this month so far`)}">
+        <td>${c.icon} ${c.name}</td>
+        <td class="num">${pct}%</td>
+        <td class="gauge2"><span><i style="width:${Math.min(100, pct / 2)}%"></i><b></b></span></td>
+        <td class="num">${fmtMoney(Math.round(Game.basePrice(good) * f))}<small class="${change > 0 ? 'up' : change < 0 ? 'down' : ''}">${change > 0 ? '+' : change < 0 ? '&minus;' : '±'}${Math.abs(change)}%</small></td></tr>`;
+    }).join('');
+    return `<h4>Demand <small class="muted">supplied, and the price now</small></h4>
+      <table class="demand">${rows}</table>
+      <p class="muted small">Supplied against what the town wants a month (the mark is 100%). Short of a good, it pays up to ${Math.round(B.PRICE_SCARCE * 100)}% more; past 100% it's a glut, and the price falls, to as little as ${Math.round(B.PRICE_FLOOR * 100)}%.</p>`;
+  }
+
+  /**
+   * How full a train's cars ran over the past year (car-miles loaded against car-miles run), kind by
+   * kind, and the legs where some run empty, with what could fill them.
+   */
+  private loadFactorHtml(t: Train): string {
+    const g = this.game;
+    const months = [...g.books.months.slice(-11), g.books.open];
+    const cars = new Map<string, { miles: number; full: number }>();
+    for (const m of months) for (const [id, c] of Object.entries(m.trains[t.id]?.cars ?? {})) {
+      const x = cars.get(id) ?? { miles: 0, full: 0 };
+      x.miles += c.miles; x.full += c.full; cars.set(id, x);
+    }
+    const miles = [...cars.values()].reduce((a, c) => a + c.miles, 0);
+    if (miles <= 0) return '';
+    const full = [...cars.values()].reduce((a, c) => a + c.full, 0);
+    const pct = (x: { miles: number; full: number }) => Math.round((x.full / Math.max(1e-9, x.miles)) * 100);
+    const all = pct({ miles, full });
+    const per = cars.size > 1 ? `<br><small class="muted">${[...cars].map(([id, c]) => `${B.carIcon(id)} ${pct(c)}%`).join(' &middot; ')}</small>` : '';
+    const name = (sid: number) => escapeHtml(g.stations.get(sid)?.name ?? '?');
+    const empties = g.emptyLegs(t).map((e) => {
+      const car = B.carById(e.car);
+      const could = e.could.map((c) => `${B.CARGO[c].name.toLowerCase()} (${B.carFor(c).name.toLowerCase()})`);
+      return `<li>${B.carIcon(e.car)} ${car.name}s run empty from ${name(e.from)} to ${name(e.to)}.${could.length ? ` ${name(e.from)} has ${could.join(' or ')} for stops ahead: add a car for it to fill the trip.` : ''}</li>`;
+    });
+    return `<dl><dt>Loaded</dt><dd>${all}% of car-miles <small class="muted">past 12 months</small><span class="gauge"><i style="width:${all}%"></i></span>${per}</dd></dl>
+      ${empties.length ? `<ul class="empties">${empties.join('')}</ul>` : ''}`;
+  }
+
+  /** What each kind of car on a train earned and cost over the past year (when it carries more than one kind). */
+  private byLoadHtml(t: Train): string {
+    const g = this.game;
+    const months = [...g.books.months.slice(-11), g.books.open];
+    const by = new Map<string, { fares: number; upkeep: number }>();
+    for (const m of months) for (const [k, l] of Object.entries(m.trains[t.id]?.by ?? {})) {
+      const b = by.get(k) ?? { fares: 0, upkeep: 0 };
+      b.fares += l.fares; b.upkeep += l.upkeep; by.set(k, b);
+    }
+    if (by.size < 2) return '';
+    const rows = [...by].map(([k, l]) => ({ k, ...l, profit: l.fares - l.upkeep })).sort((a, b) => b.profit - a.profit);
+    const max = Math.max(1, ...rows.map((r) => Math.abs(r.profit)));
+    const label = (k: string) => (k === 'empty' ? '◌ Empty boxcars and gondolas' : k === 'pax' ? `${B.PAX_ICON} Passengers` : `${B.CARGO[k as B.Cargo]?.icon ?? ''} ${B.CARGO[k as B.Cargo]?.name ?? k}`);
+    return `<h4>Profit by load <small class="muted">past 12 months</small></h4>
+      <table class="by-load">${rows.map((r) => `<tr><td>${label(r.k)}<small>${fmtMoney(Math.round(r.fares))} in &middot; ${fmtMoney(Math.round(r.upkeep))} out</small></td>
+        <td class="num ${r.profit < 0 ? 'neg' : 'pos'}">${r.profit < 0 ? '&minus;' : ''}${fmtMoney(Math.abs(Math.round(r.profit)))}<span class="bar"><i class="${r.profit < 0 ? 'neg' : ''}" style="width:${(Math.abs(r.profit) / max) * 100}%"></i></span></td></tr>`).join('')}</table>
+      <p class="muted small">Fares each kind of car brought in, less its upkeep and its share of the engine's.</p>`;
+  }
+
+  /** "a", "a or b", "a, b or c". */
+  private orList(xs: string[]): string {
+    return xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} or ${xs[xs.length - 1]}`;
   }
 
   /** Engine and car picker. `base` = the train's current engine when refitting (no downgrades). */
@@ -879,20 +1052,26 @@ export class Controller {
     const maxCars = B.ENGINES[B.ENGINES.length - 1].maxCars;
     const cars = B.CAR_TYPES.map((ct, i) => {
       const n = this.draftCounts[ct.id] ?? 0;
-      return `<li class="opt static"><div><b>${ct.name}</b><small>${ct.capacity} ${ct.unit} &middot; ${fmtMoney(ct.cost)} each</small></div>
+      const holds = ct.carries
+        ? this.orList((Object.entries(ct.carries) as [B.Cargo, number][]).map(([k, v]) => `${v} ${B.CARGO[k].units} of ${B.CARGO[k].name.toLowerCase()}`)) + ', one at a time'
+        : `${ct.capacity} ${ct.unit}`;
+      return `<li class="opt static"><div><b>${B.carIcon(ct.id)} ${ct.name}</b><small>${holds} &middot; ${fmtMoney(ct.cost)} each</small></div>
         <span class="stepper"><button class="mini" data-act="car-minus" data-id="${i}" ${n === 0 ? 'disabled' : ''}>&minus;</button><b>${n}</b>
         <button class="mini" data-act="car-plus" data-id="${i}" ${total >= maxCars ? 'disabled' : ''}>+</button></span></li>`;
     }).join('');
     const eng = B.engineById(this.draftEngine);
     const list = this.draftList();
-    const cap = list.reduce((a, c) => a + (B.carById(c).cargo ? 0 : B.carById(c).capacity), 0);
+    const cap = list.reduce((a, c) => a + (B.isPaxCar(B.carById(c)) ? B.carById(c).capacity : 0), 0);
     const upkeep = eng.upkeep + list.reduce((a, c) => a + B.carById(c).upkeep, 0);
     return `<h4>Engine</h4><ul class="list picks">${engines}</ul>
       <h4>Cars</h4><ul class="list picks">${cars}</ul>
       ${this.consistNote ? `<p class="note">${this.consistNote}</p>` : ''}
       ${total ? '' : '<p class="note">No cars yet: add passenger or freight cars with +.</p>'}
-      <p class="muted">Carries ${[cap ? `${cap} passengers` : '', ...(Object.keys(B.CARGO) as B.Cargo[]).map((k) => { const car = B.carFor(k); const n = list.filter((c) => c === car.id).length; return n ? `${n * car.capacity} ${B.CARGO[k].units}` : ''; })].filter(Boolean).join(', ') || 'nothing'} &middot; upkeep ${fmtMoney(upkeep)}/mo.</p>
-      <p class="muted small">Freight cars load at stations near your farms and unload at the next stop on the route with a plant that takes it.</p>`;
+      <p class="muted">Carries ${[cap ? `${cap} passengers` : '',
+        ...B.CAR_TYPES.filter((ct) => ct.cargo).map((ct) => { const n = list.filter((c) => c === ct.id).length; return n ? `${n * ct.capacity} ${B.CARGO[ct.cargo!].units} of ${B.CARGO[ct.cargo!].name.toLowerCase()}` : ''; }),
+        ...B.CAR_TYPES.filter((ct) => ct.carries).map((ct) => { const n = list.filter((c) => c === ct.id).length; return n ? `${n} ${ct.name.toLowerCase()}${n > 1 ? 's' : ''} (${this.orList(Object.keys(ct.carries!).map((k) => B.CARGO[k as B.Cargo].name.toLowerCase()))})` : ''; }),
+      ].filter(Boolean).join(', ') || 'nothing'} &middot; upkeep ${fmtMoney(upkeep)}/mo.</p>
+      <p class="muted small">Freight cars load at stations near your farms and unload at the next stop on the route with a plant that takes it. Boxcars and gondolas carry any one of several cargoes, a little less of each than the cars built for it: whatever's waiting, the best-paying first, so they can carry one thing out and another back.</p>`;
   }
 
   /** Show the route being edited, or the selected train's route, on the map. */
@@ -945,6 +1124,78 @@ export class Controller {
     return full
       ? `<button class="pill full" ${attrs} title="Waits here until every seat is taken. Click to leave once boarded instead.">&#9203; Full load</button>`
       : `<button class="pill" ${attrs} title="Leaves once everyone waiting has boarded. Click to wait for a full load instead.">&#10140; Don't wait</button>`;
+  }
+
+  /** Where the survey starts, as the track now stands (its first piece may have split the track there). */
+  private surveyFrom(): Endpoint | null {
+    const sv = this.game.survey;
+    if (!sv) return null;
+    const n = this.game.net.nearestNode(sv.from.x, sv.from.z, 0.3);
+    if (n) return { kind: 'node', nodeId: n.id, x: n.x, z: n.z };
+    const e = this.game.net.nearestEdgePoint(sv.from.x, sv.from.z, 0.3);
+    if (e) { const q = e.edge.pts[e.index]; return { kind: 'edge', edgeId: e.edge.id, index: e.index, x: q.x, z: q.z }; }
+    return { kind: 'free', x: sv.from.x, z: sv.from.z };
+  }
+
+  private surveyPanel(): string {
+    const g = this.game, sv = g.survey;
+    const intro = `<h3>Survey</h3>
+      <p class="muted">Click where a new line should start, then where it should end. A survey party walks the ground and reports back the cheapest route to build, the flattest (quickest to run) and, where hills stand in the way, a route through them.</p>
+      <p class="muted small">${fmtMoney(B.SURVEY_BASE)} plus ${fmtMoney(B.SURVEY_PER_UNIT)} a mile as the crow flies. The party is out for a month, and reports up to ${MAX_ROUTES} routes.</p>`;
+    if (this.surveyStart) return `${intro}<p><b>Now click where the line should end.</b> Right-click or Esc to start again.</p>`;
+    if (!sv) return intro;
+    if (!g.surveyDone()) {
+      const left = Math.max(1, Math.ceil(sv.ready - g.day)), pct = Math.min(100, ((g.day - sv.began) / (sv.ready - sv.began || 1)) * 100);
+      return `<h3>Survey</h3>
+        <p>The survey party is out, flagging the line as it goes. Report due in <b>${left} day${left === 1 ? '' : 's'}</b>.</p>
+        <div class="survey-progress"><i style="width:${pct.toFixed(0)}%"></i></div>
+        <p class="muted small">Click two new points to send the party somewhere else instead.</p>
+        <button class="btn" data-act="survey-clear">Call off the survey</button>`;
+    }
+    // Costs and times with the bridges picked below.
+    const stats = sv.routes.map((_, i) => g.surveyRouteStats(i, sv.bridge));
+    const cheapest = Math.min(...stats.map((r) => r.cost)), quickest = Math.min(...stats.map((r) => r.days));
+    const rows = sv.routes.map((r, i) => {
+      const st = stats[i], extra = st.cost - cheapest, saves = Math.max(...stats.map((o) => o.days)) - st.days;
+      const vs = [extra > 0 ? `<em>+${fmtMoney(extra)}</em>` : '', st.days <= quickest + 1e-6 && saves > 0.05 ? `<em>${saves.toFixed(1)} days quicker</em>` : ''].filter(Boolean).join(' &middot; ');
+      return `<li class="opt ${i === sv.pick ? 'on' : ''}" data-act="pick-route" data-id="${i}"><div>
+        <div class="route-head"><b>${escapeHtml(r.name)}</b><span class="cost">${fmtMoney(st.cost)}</span></div>
+        <small>${r.len.toFixed(0)} mi &middot; steepest ${(r.maxSlope * 20).toFixed(1)}% &middot; ${st.days.toFixed(1)} days each way${r.tunnelLen > 0 ? ` &middot; ${r.tunnelLen.toFixed(1)} mi of tunnel` : ''}${r.bridgeLen > 0 ? ` &middot; ${r.bridgeLen.toFixed(1)} mi of bridges` : ''}</small>
+        ${r.via.length ? `<small>Passes ${r.via.map(escapeHtml).join(', ')}</small>` : ''}
+        ${vs ? `<small>${vs}</small>` : ''}</div></li>`;
+    }).join('');
+    const r = sv.routes[sv.pick], q = g.builderQuote(), total = q.cost + q.fee;
+    // Bridges: the builder's choice, or a sturdier style throughout (what each costs, and saves).
+    const spans = g.surveyRouteStats(sv.pick, null).spans;
+    let bridges = '';
+    if (spans.length) {
+      const base = g.surveyRouteStats(sv.pick, null);
+      const used = B.BRIDGE_TYPES.filter((t) => base.types.includes(t.id));
+      const limit = (bt: B.BridgeType) => (bt.speedCap === Infinity ? 'full speed' : `${Math.round(bt.speedCap * B.DISPLAY_MPH)} mph limit`);
+      const opts = [`<li class="opt ${!sv.bridge ? 'on' : ''}" data-act="pick-svbridge" data-id="-1"><div><div class="route-head"><b>Builder's choice</b><span class="cost">${fmtMoney(base.cost)}</span></div>
+        <small>The cheapest bridge that spans each crossing: ${used.map((t) => `${t.name.toLowerCase()} (${limit(t)})`).join(', ')}</small></div></li>`];
+      B.BRIDGE_TYPES.forEach((bt, k) => {
+        const st = g.surveyRouteStats(sv.pick, bt.id), saves = base.days - st.days;
+        if (k === 0 || st.cost <= base.cost) return; // changes nothing the builder wouldn't do anyway
+        opts.push(`<li class="opt ${sv.bridge === bt.id ? 'on' : ''}" data-act="pick-svbridge" data-id="${k}"><div><div class="route-head"><b>${bt.name}</b><span class="cost">+${fmtMoney(st.cost - base.cost)}</span></div>
+          <small>${limit(bt)}${saves > 0.05 ? ` &middot; ${saves.toFixed(1)} days quicker each way` : ''}</small></div></li>`);
+      });
+      bridges = `<h4>Bridges</h4>
+        <p class="muted small">${spans.length} crossing${spans.length === 1 ? '' : 's'}, ${spans.reduce((a, b) => a + b, 0).toFixed(1)} mi in all (longest ${Math.max(...spans).toFixed(1)} mi). Pick a sturdier style to build them all at least that well: faster engines gain more.</p>
+        <ul class="list picks">${opts.join('')}</ul>`;
+    }
+    const why = q.why ?? (total > g.money ? 'Not enough money' : '');
+    return `<h3>Survey report</h3>
+      <p class="muted small">Days each way: a Light 4-4-0 with three cars. A route that passes a town has room for a station on the way.</p>
+      <ul class="list picks">${rows}</ul>
+      ${bridges}
+      <p class="small">${r.steps.length} piece${r.steps.length === 1 ? '' : 's'} of track, flag to flag: Lay Track snaps to the flags and builds each piece as surveyed.</p>
+      <div class="btn-row">
+        <button class="btn" data-act="survey-lay">Lay it myself</button>
+        <button class="btn primary" data-act="survey-build" ${why ? `disabled title="${escapeHtml(why)}"` : ''}>Hire a builder: ${fmtMoney(total)}</button>
+      </div>
+      <p class="muted small">The builder charges ${fmtMoney(q.fee)} on top of ${fmtMoney(q.cost)} of track, and lays it all at once.${q.why ? ` <span class="err">${escapeHtml(q.why)}</span>` : ''}</p>
+      <button class="btn small" data-act="survey-clear">Clear the survey</button>`;
   }
 
   private panelHtml(): string | null {
@@ -1011,8 +1262,8 @@ export class Controller {
         const what = it.venue
           ? `${it.rate.toLocaleString('en-US')} seats a month &middot; ${fmtMoney(it.venue.ticket)} a ticket`
           : it.makes
-            ? `up to ${it.rate} ${c!.units} a month ${it.id === 'fishery' ? 'by open water' : 'on the best land'}`
-            : `takes ${it.rate} ${c!.units} a month at first, more as it grows`;
+            ? `up to ${Math.round(it.rate)} ${c!.units} a month ${it.id === 'fishery' ? 'by open water' : 'on the best land'}`
+            : `takes ${Math.round(it.rate)} ${c!.units} a month at first, more as it grows`;
         return `<li class="opt ${this.industryKind === it.id ? 'on' : ''} ${locked ? 'locked' : ''}" data-act="pick-industry" data-id="${i}"><div><b>${it.icon} ${it.name}${locked ? ` <em class="soon">from ${it.year}</em>` : ''}</b><small>${fmtMoney(it.cost)} &middot; ${fmtMoney(it.upkeep)}/mo &middot; ${what}</small><small>${it.blurb}</small></div></li>`;
       };
       if (this.tool === 'commodities') return `<h3>Commodities</h3>
@@ -1027,16 +1278,25 @@ export class Controller {
         <p class="muted small">A theatre or arena takes no freight: it brings people into its town by train. More of the travellers on your lines ride there, stations with a train to it see more travellers, and visitors buy tickets.</p>
         <ul class="list picks">${B.INDUSTRIES.filter((it) => it.venue).map(row).join('')}</ul>`;
     }
+    if (this.tool === 'survey') return this.surveyPanel();
     if (this.tool === 'track') {
       const rows = B.BRIDGE_TYPES.map((bt, i) => `<li class="opt ${this.bridgeType === bt.id ? 'on' : ''}" data-act="pick-bridge" data-id="${i}">
         <div><b>${bt.name}</b><small>${fmtMoney(bt.costPerUnit)}/mi &middot; ${bt.speedCap === Infinity ? 'full speed' : 'limit ' + Math.round(bt.speedCap * B.DISPLAY_MPH) + ' mph'} &middot; ${bt.maxLen === Infinity ? 'any length' : 'max ' + bt.maxLen + ' mi'}</small><small>${bt.blurb}</small></div></li>`).join('');
       const hills = [
         { name: 'Climb over hills', sub: 'Track follows the ground, within the grade limit' },
         { name: 'Tunnel through hills', sub: `${fmtMoney(B.TUNNEL_PER_UNIT)}/mi &middot; full speed &middot; ${fmtMoney(B.TUNNEL_UPKEEP)}/mi a month. Used where a hill stands well above a straight grade` },
-      ].map((h, i) => `<li class="opt ${this.tunnels === (i === 1) ? 'on' : ''}" data-act="pick-tunnel" data-id="${i}"><div><b>${h.name}</b><small>${h.sub}</small></div></li>`).join('');
-      return `<h3>Bridge style</h3><p class="muted">Used wherever new track crosses water or a deep gap. You can upgrade bridges later: click one with Inspect.</p>
+        { name: 'Open cut where shallow', sub: `Where the hill is thin, dig it out from the top instead: ${fmtMoney(B.OPEN_CUT_PER_UNIT)}/mi and no upkeep. Deeper hills still get a tunnel` },
+      ].map((h, i) => `<li class="opt ${this.tunnels === [false, true, 'cut'][i] ? 'on' : ''}" data-act="pick-tunnel" data-id="${i}"><div><b>${h.name}</b><small>${h.sub}</small></div></li>`).join('');
+      const sv = g.survey, flags = sv && g.surveyDone() ? sv.routes[sv.pick].steps.length : 0;
+      const follow = flags ? `<p class="survey-note">&#9873; Survey flags are out: ${flags} piece${flags === 1 ? '' : 's'} to lay, flag to flag. Each piece ending at a flag is built as surveyed, whatever is picked below.</p>` : '';
+      const grades = [
+        { id: -1, name: 'Follow the ground', sub: 'Track rides over every rise and dip, as long as none is steeper than 10%' },
+        ...B.GRADE_TARGETS.map((pct, k) => ({ id: k, name: `Ease to ${pct}%`, sub: `Cut through the humps and build up the hollows to keep it under ${pct}% where it can. The more earth to move, the dearer: rock costs most` })),
+      ].map((o) => `<li class="opt ${(o.id < 0 ? this.grade === null : this.grade === B.GRADE_TARGETS[o.id]) ? 'on' : ''}" data-act="pick-grade" data-id="${o.id}"><div><b>${o.name}</b><small>${o.sub}</small></div></li>`).join('');
+      return `${follow}<h3>Bridge style</h3><p class="muted">Used wherever new track crosses water or a deep gap. You can upgrade bridges later: click one with Inspect.</p>
         <ul class="list picks">${rows}</ul>
         <h3>Hills</h3><ul class="list picks">${hills}</ul>
+        <h3>Grade</h3><ul class="list picks">${grades}</ul>
         <p class="muted small">Track costs more to lay through forest (clearing), rock (cuttings) and marsh (fill) than across open farmland.</p>`;
     }
     if (!sel) return null;
@@ -1134,6 +1394,7 @@ export class Controller {
       return `${close}<h3><span class="swatch" style="background:#${t.livery.toString(16).padStart(6, '0')}"></span>${escapeHtml(t.name)}</h3>
         <p><b>${escapeHtml(t.status)}</b></p>
         ${t.deadlock ? `<p class="deadlock-note"><b>Deadlocked</b> with ${t.deadlock.filter((id) => id !== t.id).map((id) => escapeHtml(g.trains.get(id)?.name ?? '')).join(', ')}. These trains are each waiting for track or a platform another one holds, so none can move. Add a platform track at a busy station, sell one of them, or change a route to send one somewhere else.</p>` : ''}
+        ${t.consist.length ? consistViewHtml(g, t) : ''}
         <dl><dt>Speed</dt><dd>${mph} mph</dd>
         ${t.capacity ? `<dt>Passengers</dt><dd>${Math.floor(t.pax)} / ${t.capacity}<span class="gauge"><i style="width:${(fill * 100).toFixed(0)}%" class="${fill >= 1 ? 'full' : ''}"></i></span></dd>` : ''}
         ${this.boundFor(t)}
@@ -1144,6 +1405,8 @@ export class Controller {
         <dt>Engine</dt><dd>${B.engineById(t.engine).name}</dd>
         <dt>Cars</dt><dd>${this.carsLabel(t.consist)}</dd>
         <dt>Upkeep</dt><dd>${fmtMoney(g.trainUpkeep(t))}/mo</dd></dl>
+        ${this.loadFactorHtml(t)}
+        ${this.byLoadHtml(t)}
         ${t.pending ? `<p class="muted">Refit ordered for the next station: ${B.engineById(t.pending.engine).name}, ${this.carsLabel(t.pending.consist)}</p>` : ''}
         <div class="row"><button class="btn" data-act="refit" data-id="${t.id}">Engine &amp; cars</button></div>
         <h4>Route</h4><ol class="stops">${stops}</ol>
@@ -1187,6 +1450,12 @@ export class Controller {
           const dest = g.stations.get(+to), v = dest ? g.venuesAt(dest) : [];
           return `<dt>To the show</dt><dd>${Math.floor(n)} for ${v.map((i) => typeOf(i).name.toLowerCase()).join(' and ') || 'a show'} in ${escapeHtml(dest?.name ?? '?')}</dd>`;
         }).join('')}
+        ${st.towns.length ? `<dt>Prices here</dt><dd class="prices">${MARKETS.map((good) => {
+          const towns = st.towns.map((id) => g.world.towns[id - 1]).filter(Boolean);
+          const best = Math.max(...towns.map((tw) => g.marketPrice(tw, good)));
+          const f = best / Game.basePrice(good);
+          return `<span title="${B.CARGO[good].name}: ${Math.round((f - 1) * 100) >= 0 ? '+' : ''}${Math.round((f - 1) * 100)}% on the usual ${fmtMoney(Game.basePrice(good))}" class="${f > 1.05 ? 'up' : f < 0.95 ? 'down' : ''}">${B.CARGO[good].icon} ${fmtMoney(Math.round(best))}</span>`;
+        }).join(' ')}</dd>` : ''}
         ${g.venuesAt(st).length ? `<dt>Draws visitors</dt><dd>${g.venuesAt(st).map((i) => `<span class="clickable" data-act="select-industry" data-id="${i.id}">${typeOf(i).icon} ${typeOf(i).name}</span>`).join(', ')}</dd>` : ''}
         <dt>Past year</dt><dd>${(() => { const gr = g.stationGrowth(st); return `${gr.rate >= 0 ? '+' : '\u2212'}${Math.abs(gr.rate * 100).toFixed(1)}% &middot; pull &times;${gr.factor.toFixed(2)}`; })()}</dd></dl>
         <p class="muted small">Riders choose where to go by each station's size and growth: a big or growing town draws more of them.</p>
@@ -1212,12 +1481,22 @@ export class Controller {
       const t = g.world.towns[sel.id - 1];
       const by = [...g.stations.values()].filter((s) => s.towns.includes(t.id))
         .map((s) => `<li class="clickable" data-act="select-station" data-id="${s.id}">${escapeHtml(s.name)}</li>`).join('');
+      const o = g.orders.find((x) => x.town === t.id);
+      const order = o ? (() => {
+        const c = B.CARGO[o.good], f = Math.min(1, o.got / o.want);
+        const by = new Date(Date.UTC(B.START_YEAR, 0, 1) + o.due * 86_400_000).toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+        return `<div class="order-box"><b>📋 Order: ${Math.round(o.want)} ${c.units} of ${c.name.toLowerCase()}</b> by ${by}
+          <span class="gauge"><i style="width:${(f * 100).toFixed(0)}%" class="${f >= 1 ? 'full' : ''}"></i></span>
+          <small>${Math.round(o.got)} delivered &middot; bonus <b>${fmtMoney(o.bonus)}</b> when filled. Anything your trains unload in ${escapeHtml(t.name)} counts${o.good === 'food' ? ' (fish too)' : ''}.</small></div>`;
+      })() : '';
       return `${close}<h3>${escapeHtml(t.name)}</h3>
+        ${order}
         <h4>Population</h4>
         ${popChartHtml(t.history ?? [t.pop], t.base ?? t.pop, this.chartHover)}
         <dl><dt>Passengers/month</dt><dd>~${Math.round(t.pop * B.PAX_PER_POP_PER_DAY * 30)} (when served)</dd>
         <dt>Food</dt><dd>${this.fedLabel(t.fed)}</dd>
         <dt>Energy</dt><dd>${this.energyLabel(t)}</dd></dl>
+        ${this.demandHtml(t)}
         ${(() => {
           const inds = [...g.industries.values()].filter((i) => i.town === t.id);
           return inds.length

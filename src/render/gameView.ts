@@ -13,16 +13,18 @@ import { IndustryView } from './industryView';
 import * as B2 from '../game/balance';
 import { isFarm, depositStrength, depositPatch, landFit, spotBonus, scaleOf } from '../game/industry';
 import type { Deposit } from '../world/land';
-import { buildForest, buildTowns, type Scatter } from './scatter';
+import { buildForest, Scatter } from './scatter';
+import { TownHouses } from './townHouses';
 import { TrackView } from './trackView';
 import { StationView } from './stationView';
 import { TrainView } from './trainView';
 import { Effects, Floaters, Walkers } from './fx';
 import { RouteView } from './routeView';
+import { SurveyView } from './surveyView';
+import { BED_HALF } from '../game/grading';
 import { SignalView } from './signalView';
 import { smoothstep } from '../core/util';
 import * as B from '../game/balance';
-import { planOf, tableAngle } from '../game/runaround';
 import { fmtMoney } from '../core/util';
 
 /** Everything 3D for a running game, kept in sync with game events. */
@@ -33,6 +35,7 @@ export class GameView {
   track: TrackView;
   private forest: Scatter;
   private houses: Scatter;
+  private townHouses: TownHouses;
   private stations = new Map<number, StationView>();
   private trains = new Map<number, TrainView>();
   private townLabels = new Map<number, CSS2DObject>();
@@ -52,15 +55,15 @@ export class GameView {
   onLandMarker: ((tx: number, tz: number) => void) | null = null;
   private fx = new Effects();
   route: RouteView;
+  private survey: SurveyView;
   private signals: SignalView;
   private sidingsDirty = true;
-  /** End-of-line turntables, by station: the deck turns with the engine on it. */
-  private tables = new Map<number, { deck: THREE.Group; yaw: number }>();
-  private tableGroup = new THREE.Group();
-  private tableMats = {
-    pit: new THREE.MeshStandardMaterial({ color: 0x6f6a62, roughness: 1 }),
-    deck: new THREE.MeshStandardMaterial({ color: 0x5a4030, roughness: 0.9 }),
-    rail: new THREE.MeshStandardMaterial({ color: 0x77716b, roughness: 0.45, metalness: 0.6 }),
+  /** Buffer stops at the ends of the line. */
+  private stubGroup = new THREE.Group();
+  private stubMats = {
+    beam: new THREE.MeshStandardMaterial({ color: 0xa8342a, roughness: 0.8 }),
+    post: new THREE.MeshStandardMaterial({ color: 0x4a3626, roughness: 0.95 }),
+    face: new THREE.MeshStandardMaterial({ color: 0xf2ead8, roughness: 0.8 }),
   };
   private dying: StationView[] = [];
   private floaters = new Floaters();
@@ -80,7 +83,8 @@ export class GameView {
     this.terrain = new TerrainView(hm, world.land);
     scene.add(this.terrain.group);
     this.forest = buildForest(world);
-    this.houses = buildTowns(world, hm);
+    this.houses = new Scatter();
+    this.townHouses = new TownHouses(world, hm, this.houses);
     this.track = new TrackView(hm);
     this.track.groundColor = (x, z) => landInfo(landAt(world.land, x, z)).color;
     scene.add(this.forest.group, this.houses.group, this.track.group, this.fx.group, this.floaters.group, this.walkers.mesh);
@@ -88,6 +92,8 @@ export class GameView {
     this.signals = new SignalView(game);
     scene.add(this.signals.group);
     scene.add(this.route.group);
+    this.survey = new SurveyView(game);
+    scene.add(this.survey.group);
 
     // Construction crew: dust at the head of new track, clearing trees as it goes.
     let kick = 0;
@@ -120,10 +126,16 @@ export class GameView {
 
     game.on((e) => {
       switch (e.type) {
+        case 'terrain': {
+          this.terrain.reshaped(e.x0, e.z0, e.x1, e.z1);
+          // Trees and houses on the new cuttings and banks go with the earth.
+          if (e.edge) { const open = openPts(e.edge); this.forest.clearNear(open, BED_HALF + 0.6); this.houses.clearNear(open, BED_HALF + 0.4); }
+          break;
+        }
         case 'edgeAdded':
           this.track.addEdge(e.edge, e.built ? 'full' : 'none');
           // Restored, or a piece of split track (its construction may have been cut short): clear it now.
-          if (!e.built) { const open = openPts(e.edge); this.forest.clearNear(open, e.edge.double ? 0.9 : 0.6); this.houses.clearNear(open, 0.55); }
+          if (!e.built) { const open = openPts(e.edge); this.forest.clearNear(open, e.edge.graded ? BED_HALF + 0.6 : e.edge.double ? 0.9 : 0.6); this.houses.clearNear(open, e.edge.graded ? BED_HALF + 0.4 : 0.55); }
           if (e.built) this.fx.dustBurst(e.edge.pts[0], 0.4, 6, 0.7);
           break;
         case 'edgeUpgraded': {
@@ -214,7 +226,7 @@ export class GameView {
           break;
         }
         case 'revenue': this.floaters.add(e.pos, '+' + fmtMoney(e.amount)); break;
-        case 'towns': this.refreshTownLabels(); break;
+        case 'towns': this.townHouses.update(); this.refreshTownLabels(); break;
         case 'deposits': this.refreshDeposits(); break;
         case 'tileAdded': this.tileAdded(e.tx, e.tz, e.towns); break;
         case 'industryAdded': {
@@ -260,7 +272,7 @@ export class GameView {
     this.fitBounds();
     this.forest.absorb(buildForest(world, world.trees.slice(this.treesShown), tileSalt(tx, tz)));
     this.treesShown = world.trees.length;
-    this.houses.absorb(buildTowns(world, world.hm, towns));
+    this.townHouses.add(towns);
     for (const t of towns) this.addTownLabel(t);
     this.refreshTownLabels();
     this.refreshDeposits();
@@ -429,7 +441,9 @@ export class GameView {
   refreshTownLabels(highlight: Set<number> = new Set()) {
     for (const t of this.game.world.towns) {
       const el = this.townLabels.get(t.id)!.element;
-      el.innerHTML = `<b>${t.name}${t.port ? ' <i title="Harbour">⚓</i>' : ''}</b><span>${t.pop.toLocaleString('en-US')}</span>`;
+      const o = this.game.orders.find((x) => x.town === t.id);
+      const order = o ? `<em class="order" title="Wants ${Math.round(o.want)} ${B.CARGO[o.good].units} of ${B.CARGO[o.good].name.toLowerCase()} (${Math.round(o.got)} delivered)">📋 ${B.CARGO[o.good].icon} ${Math.min(100, Math.round((o.got / o.want) * 100))}%</em>` : '';
+      el.innerHTML = `<b>${t.name}${t.port ? ' <i title="Harbour">⚓</i>' : ''}</b><span>${t.pop.toLocaleString('en-US')}</span>${order}`;
       el.classList.toggle('highlight', highlight.has(t.id));
     }
   }
@@ -640,23 +654,19 @@ export class GameView {
       for (const o of [-LANE, LANE]) crossings.push(this.offsetAlong(line, -R, R, (u) => o * (1 - 2 * smoothstep(-R, R, u))));
       clear(line.map((x) => x.p));
     }
-    this.rebuildTables(paths, clear);
+    this.rebuildStubs(paths, clear);
     this.track.setSidings(paths, crossings);
   }
 
-  /**
-   * End of the line: every station track runs on straight past the station point, then they draw
-   * together into a turntable where engines turn for the trip back.
-   */
-  private rebuildTables(paths: THREE.Vector3[][], clear: (pts: THREE.Vector3[]) => void) {
+  /** End of the line: every station track runs on straight past the station point to a buffer stop. */
+  private rebuildStubs(paths: THREE.Vector3[][], clear: (pts: THREE.Vector3[]) => void) {
     const g = this.game;
-    for (const o of [...this.tableGroup.children]) {
-      this.tableGroup.remove(o);
+    for (const o of [...this.stubGroup.children]) {
+      this.stubGroup.remove(o);
       o.traverse((m) => { if (m instanceof THREE.Mesh) m.geometry.dispose(); });
     }
-    this.tables.clear();
-    if (!this.tableGroup.parent) this.view.scene.add(this.tableGroup);
-    const SS = B.STUB_STRAIGHT, CV = B.STUB_CONVERGE, R = B.TURNTABLE_R;
+    if (!this.stubGroup.parent) this.view.scene.add(this.stubGroup);
+    const SL = B.STUB_LEN;
     for (const st of g.stations.values()) {
       const node = g.net.nodes.get(st.nodeId);
       if (!node || !g.terminus(st)) continue;
@@ -664,37 +674,33 @@ export class GameView {
       if (!first) continue;
       const ux = -first.t.x, uz = -first.t.y; // on past the station point
       const vx = st.dir.y, vz = -st.dir.x; // across, away from the depot
-      const c = g.tableLane(st);
-      const rise = g.tableLift(st); // climbing to the table where the ground rises
-      const at = (w: number, lat: number) => new THREE.Vector3(node.x + ux * w + vx * lat, node.y + rise * smoothstep(SS, SS + CV, w), node.z + uz * w + vz * lat);
+      const at = (w: number, lat: number) => new THREE.Vector3(node.x + ux * w + vx * lat, node.y, node.z + uz * w + vz * lat);
+      const yaw = Math.atan2(ux, uz);
       for (const x of g.stationLanes(st)) {
         const pts: THREE.Vector3[] = [];
-        for (let w = 0; w <= SS + CV + 1e-6; w += 0.1) pts.push(at(w, x + (c - x) * smoothstep(SS, SS + CV, w)));
+        for (let w = 0; w <= SL + 1e-6; w += 0.1) pts.push(at(w, x));
         paths.push(pts);
         clear(pts);
+        // The buffer stop: a red beam with a white face on two posts, braced back into the ground.
+        const stop = new THREE.Group();
+        stop.position.copy(at(SL, x));
+        stop.rotation.y = yaw;
+        const beam = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.1, 0.09), this.stubMats.beam);
+        beam.position.set(0, 0.2, 0);
+        const face = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.05, 0.01), this.stubMats.face);
+        face.position.set(0, 0.2, -0.05);
+        stop.add(beam, face);
+        for (const sx of [-0.17, 0.17]) {
+          const post = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.26, 0.06), this.stubMats.post);
+          post.position.set(sx, 0.12, 0);
+          const brace = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, 0.3), this.stubMats.post);
+          brace.position.set(sx, 0.1, 0.12);
+          brace.rotation.x = 0.55;
+          stop.add(post, brace);
+        }
+        stop.traverse((m) => { if (m instanceof THREE.Mesh) { m.castShadow = true; m.receiveShadow = true; } });
+        this.stubGroup.add(stop);
       }
-      const centre = at(SS + CV + R, c);
-      const pit = new THREE.Mesh(new THREE.CylinderGeometry(R + 0.07, R + 0.12, 0.6, 40), this.tableMats.pit);
-      pit.position.copy(centre).setY(centre.y - 0.28); // walls run down into the ground on a slope
-      pit.receiveShadow = true;
-      const deck = new THREE.Group();
-      deck.position.copy(centre);
-      const plank = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.05, R * 2), this.tableMats.deck);
-      plank.position.y = 0.035;
-      deck.add(plank);
-      for (const x of [-0.11, 0.11]) {
-        const rail = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.035, R * 2), this.tableMats.rail);
-        rail.position.set(x, 0.08, 0);
-        deck.add(rail);
-      }
-      deck.traverse((m) => { if (m instanceof THREE.Mesh) { m.castShadow = true; m.receiveShadow = true; } });
-      const yaw = Math.atan2(ux, uz);
-      deck.rotation.y = yaw;
-      this.tableGroup.add(pit, deck);
-      this.tables.set(st.id, { deck, yaw });
-      const ring: THREE.Vector3[] = [];
-      for (let i = 0; i < 16; i++) { const a = (i / 16) * Math.PI * 2; ring.push(centre.clone().add(new THREE.Vector3(Math.cos(a) * R, 0, Math.sin(a) * R))); }
-      clear([centre, ...ring]);
     }
   }
 
@@ -777,6 +783,7 @@ export class GameView {
     this.signals.update();
     const g = this.game;
     this.track.update(dt);
+    this.survey.update(dt);
     for (const sv of this.stations.values()) sv.update(dt);
     this.dying = this.dying.filter((sv) => {
       if (!sv.update(dt)) return true;
@@ -799,15 +806,9 @@ export class GameView {
         this.smokeAcc.set(id, acc - puffs);
       }
     }
-    // Turntables face down the line, except while an engine is turning on one.
-    for (const tb of this.tables.values()) tb.deck.rotation.y = tb.yaw;
-    for (const t of g.trains.values()) {
-      if (t.state === 'running' || t.turn?.mode !== 'table' || t.at.station === null) continue;
-      const tb = this.tables.get(t.at.station);
-      if (tb) tb.deck.rotation.y = tb.yaw + tableAngle(planOf(t), t.turn.clock ?? t.dwell);
-    }
     for (const sv of this.stations.values()) sv.setCrowd(g.stations.get(sv.station.id)?.waiting ?? 0);
     this.fx.update(dt);
+    this.townHouses.frame(dt);
     if (!this.game.paused) for (const iv of this.industries.values()) iv.update(dt);
     this.walkers.update(dt);
     this.floaters.update(dt);

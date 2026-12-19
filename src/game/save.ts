@@ -1,10 +1,12 @@
 import { newBooks, type Books } from './finance';
+import * as B from './balance';
+import { carveEdge } from './grading';
 import * as THREE from 'three';
 import type { MapConfig } from '../world/regions';
 import { townRadius, type Town } from '../world/worldgen';
 import type { TileKind } from '../world/expand';
 import type { Industry } from './industry';
-import type { Game, Station, Train } from './game';
+import { LIVERIES, type Game, type Station, type Train } from './game';
 import type { Leg, TEdge, TNode } from './track';
 
 /**
@@ -30,11 +32,13 @@ export interface SaveMeta {
 
 export interface SaveData {
   v: number;
+  /** How big a unit of raw goods is (B.RAW_SCALE); missing in saves from before they grew. */
+  units?: number;
   meta: SaveMeta;
   config: MapConfig;
   company: string;
-  game: { money: number; debt?: number; start?: string; day: number; speed: number; month: Game['month']; lastMonth: Game['month']; nextId: number; trainNo: number; books?: Books };
-  towns: { pop: number; base: number; drift: number; history: number[]; fed?: number; eaten?: number; got?: Town['got']; energy?: Town['energy'] }[];
+  game: { orders?: Game['orders']; survey?: Game['survey']; money: number; debt?: number; start?: string; day: number; speed: number; month: Game['month']; lastMonth: Game['month']; nextId: number; trainNo: number; books?: Books };
+  towns: { pop: number; base: number; drift: number; history: number[]; fed?: number; eaten?: number; got?: Town['got']; energy?: Town['energy']; extra?: Town['extra']; supply?: Town['supply']; railFood?: number; why?: Town['why'] }[];
   industries?: Industry[];
   /** Land bought, in order (replayed before the towns are restored). */
   bought?: { tx: number; tz: number; kind: string }[];
@@ -64,24 +68,25 @@ export function serialize(game: Game, slot: Slot): SaveData {
   };
   return {
     v: VERSION,
+    units: B.RAW_SCALE,
     meta,
     config: game.world.config,
     company: game.company,
-    game: { money: game.money, debt: game.debt, start: game.start, day: game.day, speed: game.speed, month: { ...game.month }, lastMonth: { ...game.lastMonth }, nextId: game.nextId, trainNo: game.trainNo, books: structuredClone(game.books) },
+    game: { orders: structuredClone(game.orders), survey: structuredClone(game.survey), money: game.money, debt: game.debt, start: game.start, day: game.day, speed: game.speed, month: { ...game.month }, lastMonth: { ...game.lastMonth }, nextId: game.nextId, trainNo: game.trainNo, books: structuredClone(game.books) },
     bought: game.world.bought.map((b) => ({ ...b })),
-    towns: game.world.towns.map((t) => ({ pop: t.pop, base: t.base ?? t.pop, drift: t.drift ?? 0, history: t.history ?? [t.pop], fed: t.fed, eaten: t.eaten, got: t.got ? { ...t.got } : undefined, energy: t.energy })),
+    towns: game.world.towns.map((t) => ({ pop: t.pop, base: t.base ?? t.pop, drift: t.drift ?? 0, history: t.history ?? [t.pop], fed: t.fed, eaten: t.eaten, got: t.got ? { ...t.got } : undefined, energy: t.energy, extra: t.extra ? { ...t.extra } : undefined, supply: t.supply ? { ...t.supply } : undefined, railFood: t.railFood, why: t.why?.map((w) => (w ? { ...w } : null)) })),
     industries: [...game.industries.values()].map((i) => structuredClone(i)),
     net: {
       nextId: game.net.nextId,
       nodes: [...game.net.nodes.values()].map((n) => ({ ...n, edges: n.edges.slice() })),
       edges: [...game.net.edges.values()].map((e) => ({
-        id: e.id, a: e.a, b: e.b, cost: e.cost, double: e.double, bridges: e.bridges.map((b) => ({ ...b })), tunnels: (e.tunnels ?? []).map((t) => ({ ...t })), pts: packPts(e.pts),
+        id: e.id, a: e.a, b: e.b, cost: e.cost, double: e.double, ...(e.graded ? { graded: true } : {}), ...(e.cuts?.length ? { cuts: e.cuts.map((c) => ({ ...c })) } : {}), bridges: e.bridges.map((b) => ({ ...b })), tunnels: (e.tunnels ?? []).map((t) => ({ ...t })), pts: packPts(e.pts),
       })),
       splitFrom: [...game.net.splitFrom.entries()],
     },
     stations: [...game.stations.values()].map((s) => ({ ...s, dir: [s.dir.x, s.dir.y] as [number, number], towns: s.towns.slice() })),
     trains: [...game.trains.values()].map((t) => {
-      const { leg, runs: _runs, held: _held, gates: _gates, ...rest } = t;
+      const { leg, runs: _runs, held: _held, gates: _gates, secs: _secs, secIdx: _secIdx, secHeld: _secHeld, ...rest } = t;
       const reach = _held.length ? Math.max(..._held.map((h) => h.sEnd)) : undefined;
       return { ...structuredClone(rest), reach, leg: leg ? packLeg(leg) : null };
     }),
@@ -91,7 +96,7 @@ export function serialize(game: Game, slot: Slot): SaveData {
 /** Load a save into a freshly made Game (built from the save's config), before the view exists. */
 export function restore(game: Game, d: SaveData) {
   const g = d.game;
-  game.money = g.money; game.debt = g.debt ?? 0; game.start = g.start; game.day = g.day; game.speed = g.speed;
+  game.money = g.money; game.debt = g.debt ?? 0; game.orders = structuredClone(g.orders ?? []); game.survey = structuredClone(g.survey ?? null); game.start = g.start; game.day = g.day; game.speed = g.speed;
   game.month = { ...g.month }; game.lastMonth = { ...g.lastMonth };
   game.nextId = g.nextId; game.trainNo = g.trainNo;
 
@@ -99,7 +104,7 @@ export function restore(game: Game, d: SaveData) {
   d.towns.forEach((s, i) => {
     const t = game.world.towns[i];
     if (!t) return;
-    t.pop = s.pop; t.base = s.base; t.drift = s.drift; t.history = s.history.slice(); t.fed = s.fed; t.eaten = s.eaten; t.got = s.got ? { ...s.got } : undefined; t.energy = s.energy;
+    t.pop = s.pop; t.base = s.base; t.drift = s.drift; t.history = s.history.slice(); t.fed = s.fed; t.eaten = s.eaten; t.got = s.got ? { ...s.got } : undefined; t.energy = s.energy; t.extra = s.extra ? { ...s.extra } : undefined; t.supply = s.supply ? { ...s.supply } : undefined; t.railFood = s.railFood; t.why = s.why?.map((w) => (w ? { ...w } : null));
     t.radius = townRadius(t.pop);
   });
 
@@ -113,11 +118,15 @@ export function restore(game: Game, d: SaveData) {
     net.edges.delete(made.id);
     made.id = e.id;
     made.double = e.double;
+    if (e.graded) made.graded = true;
+    if (e.cuts?.length) made.cuts = e.cuts.map((c) => ({ ...c }));
     net.edges.set(e.id, made);
   }
   // Rebuild node edge lists in the saved order (addEdge filled them with the temporary ids).
   for (const n of d.net.nodes) net.nodes.get(n.id)!.edges = n.edges.slice();
   for (const [k, v] of d.net.splitFrom) net.splitFrom.set(k, v);
+  // The land is made afresh from its seed: cut and fill again where graded track was laid.
+  for (const e of [...net.edges.values()].filter((x) => x.graded).sort((a, b) => a.id - b.id)) carveEdge(game.world.hm, e);
   net.nextId = d.net.nextId;
 
   game.stations.clear();
@@ -136,9 +145,15 @@ export function restore(game: Game, d: SaveData) {
     t.freight ??= [];
     t.pull ??= 0;
     t.turn ??= null;
+    // Saves from before end-of-line turntables went: an engine partway round its train swaps ends instead.
+    if (t.turn && (t.turn as { mode: string }).mode !== 'swap') t.turn = { mode: 'swap', days: t.dwell + B.SWAP_DAYS, dDep: t.turn.dDep, swapAt: t.dwell };
     t.onTime ??= 1;
+    // Saves where a company's first train was given no colour (and its panel could not be drawn).
+    if (typeof t.livery !== 'number') t.livery = LIVERIES[t.id % LIVERIES.length];
     t.readyAt ??= null;
     t.tripStart ??= null;
+    // Saves from before general cars (furniture rode in boxcars built for it): set them to what's aboard.
+    if (!t.carLoad) game.syncCars(t);
     game.trains.set(t.id, t);
   }
   // Saves from before the books were kept start them now, naming what the company already owns.
@@ -148,7 +163,32 @@ export function restore(game: Game, d: SaveData) {
     for (const t of game.trains.values()) game.books.trains[t.id] = { name: t.name };
     for (const st of game.stations.values()) game.books.stations[st.id] = { name: st.name };
   }
+  if ((d.units ?? 1) !== B.RAW_SCALE) bigLots(game, B.RAW_SCALE / (d.units ?? 1));
   // The caller runs game.restored() once the view is listening, to rebuild signals and draw it all.
+}
+
+/**
+ * A save from before raw goods came in bigger lots: k old units make one new one. Farms, mines and
+ * plants keep their size in money and food (their rates and stocks shrink by k); loads aboard
+ * trains, the coal and timber towns have taken, and orders for them, likewise.
+ */
+function bigLots(game: Game, k: number) {
+  const raw = (c: string) => (B.RAW as string[]).includes(c);
+  for (const i of game.industries.values()) {
+    const ty = B.industryById(i.kind);
+    const input = ty.makes ?? ty.takes;
+    if (!input || !raw(input)) continue;
+    i.rate /= k; i.stock /= k;
+    for (const c of Object.keys(i.extra ?? {}) as B.Cargo[]) i.extra![c]! /= k;
+  }
+  for (const t of game.trains.values()) for (const l of t.freight) if (raw(l.cargo)) l.n /= k;
+  for (const t of game.world.towns) {
+    for (const g of ['coal', 'timber'] as const) {
+      if (t.got?.[g] !== undefined) t.got[g]! /= k;
+      if (t.extra?.[g] !== undefined) t.extra[g]! /= k;
+    }
+  }
+  for (const o of game.orders) if (o.good === 'coal' || o.good === 'timber') { o.want = Math.round(o.want / k); o.got /= k; }
 }
 
 // --------------------------------------------------------------- storage

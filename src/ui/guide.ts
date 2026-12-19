@@ -34,7 +34,7 @@ const STEPS: Step[] = [
     text: 'Click your train to follow its trip. Fares are paid when it arrives, more for longer and quicker journeys, and the balance at the top goes up as each train pulls in.',
     done: fares },
   { phase: 'Your first line', title: 'Keep an eye on demand',
-    text: 'Click a station to see how many are waiting and how fast new travellers arrive. A crowded platform wants more cars or a second train; an empty one, fewer. Click the balance (or <kbd>F</kbd>) for the finance report, and borrow from the bank there if you run short.' },
+    text: 'Click a station to see how many are waiting and how fast new travellers arrive. A crowded platform wants more cars or a second train; an empty one, fewer. Click the balance (or <kbd>F</kbd>) for the finance report, and borrow from the bank there if you run short. Click the population beside it (or <kbd>P</kbd>) to see how the towns are growing, and why.' },
   { phase: 'Farms and food', title: 'Feed a town',
     text: 'Towns grow when they\'re well fed. Press <kbd>C</kbd> (<b>Commodities</b>) and build a <b>grain farm</b> or <b>cattle ranch</b> on good land (the tooltip shows how good), or a <b>fishery</b> on a shore.',
     done: (g) => [...g.industries.values()].some(isFarm) },
@@ -43,7 +43,7 @@ const STEPS: Step[] = [
     done: (g) => [...g.industries.values()].some((i) => !isFarm(i) && !isVenue(i)) },
   { phase: 'Farms and food', title: 'Bring it in by rail',
     text: 'A train carries far more. Put a <b>freight stop</b> by the farm (pick it in the <b>Station</b> panel; it can go close to other stations) and a station in the plant\'s town, then run a train with the right cars: grain cars, cattle cars or fish cars.',
-    done: (g) => [...g.trains.values()].some((t) => t.consist.some((c) => B.carById(c).cargo && B.carById(c).cargo !== 'food')) },
+    done: (g) => [...g.trains.values()].some((t) => t.consist.some((c) => !B.isPaxCar(B.carById(c)) && B.carById(c).cargo !== 'food')) },
   { phase: 'Farms and food', title: 'Watch it grow',
     text: 'Click the plant to see how busy it is and where its supplies come from; a busy plant expands. Click its town to see how well fed it is. Food the town can\'t eat can go by <b>food car</b> to feed other towns on your lines.' },
 ];

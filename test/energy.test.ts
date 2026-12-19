@@ -57,7 +57,7 @@ describe('coal, timber and energy', () => {
     };
     const road = run(false), rail = run(true);
     // Coal goes by train, and the town gets gas from it (this mine is on poor ground, so coal is the limit).
-    expect(rail.rail).toBeGreaterThan(300);
+    expect(rail.rail).toBeGreaterThan(300 / B.RAW_SCALE);
     expect(rail.town.energy!.gas).toBeGreaterThan(0.15);
     expect(rail.town.energy!.power).toBe(0);
     // Without the line, local pits and wagons still bring some coal, but the town is lit less.
@@ -99,7 +99,7 @@ describe('coal, timber and energy', () => {
     for (const t of [...g.trains.keys()]) g.sellTrain(t);
     const [s1, s2] = [...g.stations.values()];
     const f = plantNear(g, 'furniture', s1);
-    f.stock = 2000; f.rate = 200;
+    f.stock = 2000 / B.RAW_SCALE; f.rate = 200 / B.RAW_SCALE;
     const before = g.money;
     expect(g.buyTrain([s1.id, s2.id], 'mogul', ['boxcar', 'boxcar', 'boxcar'])).not.toBeNull();
     for (let d = 0; d < 92; d++) g.tick(1);
@@ -120,11 +120,11 @@ describe('coal, timber and energy', () => {
       const f = plantNear(g, 'furniture', s1);
       const town = g.world.towns[f.town! - 1];
       town.pop = town.base = Math.max(town.pop, 9300); // wants ~93 a month: twice what the factory makes
-      f.stock = 5000;
+      f.stock = 5000 / B.RAW_SCALE;
       if (boxcars) expect(g.buyTrain([s1.id, s2.id], 'mogul', ['boxcar', 'boxcar'])).not.toBeNull();
       for (let d = 0; d < 150; d++) g.tick(1);
       const sum = (k: 'shipped' | 'glut' | 'eaten' | 'made') => f.history.reduce((a, m) => a + ((m as unknown as Record<string, number>)[k] ?? 0), 0);
-      return { eaten: sum('eaten'), shipped: sum('shipped'), glut: sum('glut'), made: sum('made') * 0.5, out: f.out ?? 0 };
+      return { eaten: sum('eaten'), shipped: sum('shipped'), glut: sum('glut'), made: sum('made') * B.industryById('furniture').yield!, out: f.out ?? 0 };
     };
     const rail = run(true), none = run(false);
     // With boxcars: about half sold at home, the rest carried away.

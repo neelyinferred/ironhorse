@@ -92,9 +92,23 @@ export class Views {
 
 /**
  * Run a game for `days`, drawing the trains each tick, and count ticks where two trains'
- * vehicles come within `gap` of each other (passing through one another) and ticks where a
- * single-track block (or one direction of double track) has two owners.
+ * vehicles come within `gap` of each other (passing through one another) and ticks where the
+ * signalling rules are broken (see signalConflicts).
  */
+/**
+ * Signalling rules broken right now: two trains coming opposite ways into one single-track block,
+ * or two trains in one section.
+ */
+export function signalConflicts(g: Game): number {
+  let n = 0;
+  for (const [b, own] of g.blocks.owners) {
+    const blk = g.blocks.blocks.get(b)!;
+    if (!blk.double && new Set(own.values()).size > 1) n++;
+  }
+  for (const h of g.blocks.secOwners.values()) if (h.size > 1) n++;
+  return n;
+}
+
 export function runChecked(g: Game, days: number, dt = 0.1, gap = 0.45) {
   const views = new Views();
   let collisions = 0, blockConflicts = 0;
@@ -102,12 +116,7 @@ export function runChecked(g: Game, days: number, dt = 0.1, gap = 0.45) {
   while (g.day < days) {
     g.tick(dt);
     views.update(g);
-    for (const [b, own] of g.blocks.owners) {
-      const blk = g.blocks.blocks.get(b)!;
-      const entries = [...own.values()];
-      if (!blk.double && own.size > 1) blockConflicts++;
-      if (blk.double && new Set(entries).size !== entries.length) blockConflicts++;
-    }
+    blockConflicts += signalConflicts(g);
     const ts = [...g.trains.values()].filter((t) => t.leg);
     for (let i = 0; i < ts.length; i++) for (let j = i + 1; j < ts.length; j++) {
       const A = views.vehicles(ts[i].id).map((o) => o.position), Bv = views.vehicles(ts[j].id).map((o) => o.position);

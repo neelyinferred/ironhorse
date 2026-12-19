@@ -59,6 +59,35 @@ describe('theatres and arenas', () => {
     expect(show.g.books.startCash + tot.profit + tot.borrowed - tot.repaid).toBeCloseTo(show.g.money, 0);
   });
 
+  it('half the travellers getting off go to a show, plus those who came for it', () => {
+    const { g, venue } = line(true);
+    for (let d = 0; d < 200; d++) g.tick(1);
+    const share = B.industryById('theatre').venue!.share;
+    for (const m of venue!.history.slice(1)) {
+      if (!m.arrived || m.made >= venue!.rate - 1e-6) continue; // no trains in, or sold out
+      const shows = m.shows ?? 0;
+      expect(shows).toBeGreaterThanOrEqual(0);
+      expect(m.made).toBeCloseTo(shows + (m.arrived - shows) * share, 3);
+    }
+    expect(venue!.history.some((m) => (m.arrived ?? 0) > 0)).toBe(true);
+  });
+
+  it('its first month is judged on the days it was open', () => {
+    const { g, venue } = line(false);
+    // Opened with three days of the month to go, and full for them: not 'Empty seats'.
+    const d = g.date(), dim = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+    while (g.date().getUTCDate() < dim - 2) g.tick(0.5);
+    g.money += 1e6;
+    const st = [...g.stations.values()].filter((s) => s.towns.length)[1];
+    const at = findTownSite(g, 'theatre', g.world.towns[st.towns[0] - 1])!;
+    const v = g.buildIndustry('theatre', at.x, at.z)!;
+    v.month.made = v.rate * 0.09; // three days' worth of a full house
+    const m0 = g.date().getUTCMonth();
+    while (g.date().getUTCMonth() === m0) g.tick(0.25);
+    expect(v.use).toBeGreaterThan(0.5);
+    void venue;
+  });
+
   it('upgraded: twice the seats and twice the pull', () => {
     const { g, venue } = line(true);
     const other = [...g.stations.values()].find((s) => s.towns.length && !g.venuesAt(s).length)!;

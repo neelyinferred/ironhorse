@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import type { Game } from '../src/game/game';
 import type { Endpoint } from '../src/game/track';
-import { demoGame, doubleAll, seedRandom } from './helpers';
+import { demoGame, doubleAll, seedRandom, signalConflicts } from './helpers';
 
 /** Two trains running opposite ways on the demo line, after `setup`. */
 function headOn(setup: (g: Game) => void) {
@@ -12,11 +12,7 @@ function headOn(setup: (g: Game) => void) {
   let conflicts = 0;
   for (let i = 0; i < 2000; i++) {
     g.tick(0.1);
-    for (const [b, own] of g.blocks.owners) {
-      const blk = g.blocks.blocks.get(b)!;
-      if (!blk.double && own.size > 1) conflicts++;
-      if (blk.double && new Set(own.values()).size !== own.size) conflicts++;
-    }
+    conflicts += signalConflicts(g);
   }
   return { g, conflicts };
 }
@@ -35,7 +31,7 @@ describe('signalling', () => {
       const mid = [...g.net.nodes.values()].find((n) => n.edges.length === 2 && !n.stationId)!;
       g.buildStation({ kind: 'node', nodeId: mid.id, x: mid.x, z: mid.z } as Endpoint);
     }],
-  ] as const)('%s: never two trains in one block, and both earn', (_label, setup) => {
+  ] as const)('%s: never two ways in one block or two trains in one section, and both earn', (_label, setup) => {
     const { g, conflicts } = headOn(setup as (g: Game) => void);
     expect(conflicts).toBe(0);
     for (const t of g.trains.values()) expect(t.earnings).toBeGreaterThan(0);

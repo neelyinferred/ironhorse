@@ -9,6 +9,8 @@ export const SEA = 0;
 export class Heightmap {
   readonly n: number;
   readonly h: Float32Array;
+  /** Grid points dug out by an open cut, where the rock strata show. */
+  strata?: Uint8Array;
 
   constructor(n: number) {
     this.n = n;
@@ -141,6 +143,28 @@ export class TileGrid<T> {
 /** The whole map's ground: one heightmap per tile, read in world coordinates. */
 export class Terrain implements HeightField {
   tiles = new TileGrid<Heightmap>();
+
+  /** Set the ground at grid point (ix, iz): in every tile sharing it, so seams stay closed. */
+  set(ix: number, iz: number, h: number) {
+    const T = this.tiles;
+    for (const tx of ix % TILE === 0 ? [ix / TILE - 1, ix / TILE] : [Math.floor(ix / TILE)]) {
+      for (const tz of iz % TILE === 0 ? [iz / TILE - 1, iz / TILE] : [Math.floor(iz / TILE)]) {
+        const t = T.get(tx, tz);
+        if (t) t.h[(iz - tz * TILE) * t.n + (ix - tx * TILE)] = h;
+      }
+    }
+  }
+
+  /** Mark grid point (ix, iz) as bare rock, cut open: in every tile sharing it. */
+  markStrata(ix: number, iz: number) {
+    const T = this.tiles;
+    for (const tx of ix % TILE === 0 ? [ix / TILE - 1, ix / TILE] : [Math.floor(ix / TILE)]) {
+      for (const tz of iz % TILE === 0 ? [iz / TILE - 1, iz / TILE] : [Math.floor(iz / TILE)]) {
+        const t = T.get(tx, tz);
+        if (t) (t.strata ??= new Uint8Array(t.n * t.n))[(iz - tz * TILE) * t.n + (ix - tx * TILE)] = 1;
+      }
+    }
+  }
 
   at(ix: number, iz: number): number {
     const { item, lx, lz } = this.tiles.locate(ix, iz);

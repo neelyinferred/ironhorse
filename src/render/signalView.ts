@@ -17,7 +17,7 @@ const hoodGeo = new THREE.BoxGeometry(0.1, 0.012, 0.05);
 
 interface Sig { group: THREE.Group; red: THREE.Mesh; green: THREE.Mesh; key: string }
 
-/** Little two-lamp signals guarding single track, each direction of double track, and station crossovers. */
+/** Little two-lamp signals guarding single track, each direction of double track, station crossovers, and each section of a line. */
 export class SignalView {
   group = new THREE.Group();
   private sigs = new Map<string, Sig>();
@@ -34,8 +34,8 @@ export class SignalView {
       const st = node.stationId !== undefined ? this.game.stations.get(node.stationId) : undefined;
       // Beside the track: single track at stations on the depot side (clear of the siding), else
       // on the right. Double track: right of the track it guards, outside the pair.
-      const lane = s.kind !== 'single';
-      const side = st && !lane ? new THREE.Vector2(-st.dir.y, st.dir.x) : new THREE.Vector2(-s.dir.y, s.dir.x);
+      const lane = s.kind === 'auto' ? !!s.double : s.kind !== 'single';
+      const side = st && !lane && s.kind !== 'auto' ? new THREE.Vector2(-st.dir.y, st.dir.x) : new THREE.Vector2(-s.dir.y, s.dir.x);
       const out = lane ? 0.82 : 0.48;
       const g = new THREE.Group();
       g.position.set(s.pos.x + side.x * out, s.pos.y - 0.05, s.pos.z + side.y * out);

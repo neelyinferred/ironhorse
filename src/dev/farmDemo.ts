@@ -23,7 +23,7 @@ export function findFarmSetup(g: Game, farmKind: B.IndustryKind = 'grainfarm', s
   const towns = [...g.world.towns].filter((t) => !skip.has(t.id)).sort((a, b) => b.pop - a.pop);
   for (const town of towns) {
     for (let d = 18; d <= 34; d += 4) for (let a = 0; a < 24; a++) for (const side of [1, -1]) {
-      // The line runs out from town to a0; the farm lies beside its end (not beyond it, where the turntable goes).
+      // The line runs out from town to a0; the farm lies beside its end (not beyond it, past the buffers).
       const ux = Math.cos((a / 24) * Math.PI * 2), uz = Math.sin((a / 24) * Math.PI * 2);
       const a0 = { x: town.x + ux * d, z: town.z + uz * d };
       const off = B.sizeOf(farmKind) + 3.8;
@@ -33,15 +33,15 @@ export function findFarmSetup(g: Game, farmKind: B.IndustryKind = 'grainfarm', s
       const b0 = { x: town.x + ux * 3, z: town.z + uz * 3 };
       const len = Math.hypot(a0.x - b0.x, a0.z - b0.z);
       if (len < B.MIN_STATION_GAP + 1) continue;
-      // The plant: in town, within reach of the town's station, clear of the line, the platform and the turntable past its end.
-      const stubs = [2, B.STUB_STRAIGHT + B.STUB_CONVERGE].map((k) => ({ x: b0.x - ux * k, z: b0.z - uz * k }));
+      // The plant: in town, within reach of the town's station, clear of the line, the platform and the ground past its end (kept as it was when turntables stood there, so the demo is unchanged).
+      const stubs = [2, 3.75].map((k) => ({ x: b0.x - ux * k, z: b0.z - uz * k }));
       let plant: { x: number; z: number } | null = null;
       for (let r = 3.8; r <= B.FREIGHT_REACH - 1 && !plant; r += 0.5) for (let k = 0; k < 16 && !plant; k++) {
         const x = b0.x + Math.cos((k / 16) * Math.PI * 2) * r, z = b0.z + Math.sin((k / 16) * Math.PI * 2) * r;
         const along = (x - b0.x) * ux + (z - b0.z) * uz; // toward a0
         const offLine = Math.abs((x - b0.x) * -uz + (z - b0.z) * ux);
         if (along > -0.5 && along < len + 0.5 && offLine < B.PLANT_SIZE + 1.2) continue;
-        if (stubs.some((p) => Math.hypot(x - p.x, z - p.z) < B.PLANT_SIZE + B.TURNTABLE_R + 1.2)) continue;
+        if (stubs.some((p) => Math.hypot(x - p.x, z - p.z) < B.PLANT_SIZE + 2.35)) continue;
         if (g.industrySite(plantKind, x, z).ok) plant = { x, z };
       }
       if (!plant) continue;
@@ -85,12 +85,12 @@ export function findFisherySetup(g: Game, skip: Set<number> = new Set(), packer 
       if (!ok) continue;
       let plant: { x: number; z: number } | null = null;
       if (packer) {
-        const stubs = [2, B.STUB_STRAIGHT + B.STUB_CONVERGE].map((k) => ({ x: b0.x - ux * k, z: b0.z - uz * k }));
+        const stubs = [2, 3.75].map((k) => ({ x: b0.x - ux * k, z: b0.z - uz * k }));
         for (let r = 3.8; r <= B.FREIGHT_REACH - 1 && !plant; r += 0.5) for (let k = 0; k < 16 && !plant; k++) {
           const x = b0.x + Math.cos((k / 16) * Math.PI * 2) * r, z = b0.z + Math.sin((k / 16) * Math.PI * 2) * r;
           const along = (x - b0.x) * ux + (z - b0.z) * uz, offLine = Math.abs((x - b0.x) * -uz + (z - b0.z) * ux);
           if (along > -0.5 && along < len + 0.5 && offLine < B.PLANT_SIZE + 1.2) continue;
-          if (stubs.some((p) => Math.hypot(x - p.x, z - p.z) < B.PLANT_SIZE + B.TURNTABLE_R + 1.2)) continue;
+          if (stubs.some((p) => Math.hypot(x - p.x, z - p.z) < B.PLANT_SIZE + 2.35)) continue;
           if (g.industrySite('packer', x, z).ok) plant = { x, z };
         }
         if (!plant) continue;
@@ -166,7 +166,7 @@ export function buildEnergyDemo(g: Game) {
       g.buildIndustry(plant, setup.plant.x, setup.plant.z);
       g.buildIndustry(src, setup.farm.x, setup.farm.z);
     });
-    g.buyTrain([a, b], 'mogul', [car, car, car, car]);
+    g.buyTrain([a, b], 'mogul', [car, car, car]);
   }
   g.money = cash;
 }

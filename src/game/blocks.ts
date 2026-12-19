@@ -3,12 +3,24 @@ import type { Leg, TEdge, TrackNet } from './track';
 
 /**
  * Track is divided into blocks: stretches between stations, junctions, crossovers and
- * single/double transitions. Single-track blocks hold one train at a time.
- * A train entering single track reserves every block up to the next passing
- * place (a station or double track) in one go, so two trains can never meet
- * head-on and lock each other up. On double track each direction is its own
- * track, so a block holds one train per direction: trains follow, never overlap.
+ * single/double transitions. A train entering single track reserves the direction of every
+ * block up to the next passing place (a station or double track) in one go, so two trains can
+ * never meet head-on and lock each other up; trains going the same way may follow it in. On
+ * double track each direction is its own track.
+ *
+ * Blocks are cut into sections of about SECTION, each with an automatic signal: a section holds
+ * one train, so trains going the same way follow each other a section or two apart.
  */
+
+/** Length of track an automatic signal guards (sections are cut evenly along each piece of track). */
+export const SECTION = 6;
+
+/** A stretch of a section along a leg. */
+export interface Section {
+  key: string;
+  sStart: number;
+  sEnd: number;
+}
 
 export interface Block {
   id: number;
@@ -41,9 +53,14 @@ export interface Signal {
   pos: THREE.Vector3;
   dir: THREE.Vector2; // pointing into the block (trains approach from the opposite side)
   /** single: guards single track. lane: guards one direction of double track.
-   *  home: guards a double-track station's throat (crossovers and platform tracks). */
-  kind: 'single' | 'lane' | 'home';
+   *  home: guards a double-track station's throat (crossovers and platform tracks).
+   *  auto: between two sections of the same block. */
+  kind: 'single' | 'lane' | 'home' | 'auto';
   throat?: string;
+  /** The section just beyond it. */
+  section?: string;
+  /** On double track (auto signals: stand outside the pair). */
+  double?: boolean;
 }
 
 /** Key of a double-track station's throat: the crossovers where the block meets the station. */
@@ -54,6 +71,10 @@ export class BlockSystem {
   blockOf = new Map<number, number>();
   /** block id -> (train id -> node it entered from) */
   owners = new Map<number, Map<number, number>>();
+  /** section key -> trains holding it (one, unless a rebuild put two on the same piece). */
+  secOwners = new Map<string, Set<number>>();
+  /** Set by the game: has this train still to reach this signal (its nose short of it)? */
+  approaching: (trainId: number, sig: Signal) => boolean = () => false;
   signals: Signal[] = [];
   private nextId = 1;
   /** Set by the game: is a station throat clear for a train approaching it? */
@@ -79,6 +100,7 @@ export class BlockSystem {
     this.blocks.clear();
     this.blockOf.clear();
     this.owners.clear();
+    this.secOwners.clear();
     const net = this.net;
     for (const start of net.edges.values()) {
       if (this.blockOf.has(start.id)) continue;
@@ -98,6 +120,7 @@ export class BlockSystem {
       this.blocks.set(block.id, block);
     }
     this.placeSignals();
+    this.placeAutoSignals();
   }
 
   /**
@@ -123,15 +146,16 @@ export class BlockSystem {
         for (const eid of node.edges) {
           if (this.blockOf.get(eid) !== b.id) continue;
           const e = this.net.edges.get(eid)!;
+          const section = this.secKey(e, e.a === nid ? 0 : this.secCount(e) - 1, e.a === nid, b.double);
           if (!b.double) {
             const { p, dir } = at(e, nid, station ? 1.6 : 0.8);
-            this.signals.push({ key: `${b.id}:${nid}:${eid}`, block: b.id, node: nid, pos: p, dir, kind: 'single' });
+            this.signals.push({ key: `${b.id}:${nid}:${eid}`, block: b.id, node: nid, pos: p, dir, kind: 'single', section });
             continue;
           }
           // Leaving a station on double track: beyond its crossovers. Elsewhere: at the node.
           const throatAt = station ? this.throatAt(this.hasStation(nid)!) : 0;
           const { p, dir } = at(e, nid, station ? throatAt + 0.4 : this.isCrossover(nid) ? 1.3 : 0.35);
-          this.signals.push({ key: `L${b.id}:${nid}:${eid}`, block: b.id, node: nid, pos: p, dir, kind: 'lane' });
+          this.signals.push({ key: `L${b.id}:${nid}:${eid}`, block: b.id, node: nid, pos: p, dir, kind: 'lane', section });
           if (station) {
             const h = at(e, nid, throatAt + 0.7);
             this.signals.push({
@@ -144,19 +168,103 @@ export class BlockSystem {
     }
   }
 
-  /** Green when the block is free, or reserved by a train coming from this side. */
+  /** Automatic signals where one section meets the next, each way (on double track, each track). */
+  private placeAutoSignals() {
+    for (const e of this.net.edges.values()) {
+      const n = this.secCount(e);
+      if (n < 2) continue;
+      const block = this.blockOf.get(e.id)!;
+      const double = !!this.blocks.get(block)?.double;
+      // Distance along the edge's points.
+      const cum = [0];
+      for (let i = 1; i < e.pts.length; i++) cum.push(cum[i - 1] + e.pts[i].distanceTo(e.pts[i - 1]));
+      const total = cum[cum.length - 1] || 1;
+      const pointAt = (s: number) => {
+        let i = 1;
+        while (i < cum.length - 1 && cum[i] < s) i++;
+        const a = e.pts[i - 1], b = e.pts[i], f = cum[i] > cum[i - 1] ? (s - cum[i - 1]) / (cum[i] - cum[i - 1]) : 0;
+        return { p: a.clone().lerp(b, Math.max(0, Math.min(1, f))), d: new THREE.Vector2(b.x - a.x, b.z - a.z).normalize() };
+      };
+      for (let k = 1; k < n; k++) {
+        const { p, d } = pointAt((k / n) * total);
+        // Forward (a to b): guards section k. Back (b to a): guards section k-1.
+        this.signals.push({ key: `A${e.id}:${k}:f`, block, node: e.a, pos: p.clone(), dir: d.clone(), kind: 'auto', section: this.secKey(e, k, true, double), double });
+        this.signals.push({ key: `A${e.id}:${k}:r`, block, node: e.b, pos: p.clone(), dir: d.clone().negate(), kind: 'auto', section: this.secKey(e, k - 1, false, double), double });
+      }
+    }
+  }
+
+  /**
+   * Green when the way ahead is clear: no train coming the other way on single track, and the
+   * section beyond held by nobody, or only by a train still on its way up to this signal.
+   */
   isGreen(sig: Signal): boolean {
     if (sig.kind === 'home') return this.homeGreen(sig);
-    const own = this.owners.get(sig.block);
-    if (!own || own.size === 0) return true;
-    // Double track: red only while a train that entered here is still in this direction's track.
-    if (sig.kind === 'lane') { for (const entry of own.values()) if (entry === sig.node) return false; return true; }
-    for (const entry of own.values()) if (entry !== sig.node) return false;
+    if (sig.kind === 'single') {
+      const own = this.owners.get(sig.block);
+      if (own) for (const entry of own.values()) if (entry !== sig.node) return false;
+    }
+    const held = sig.section ? this.secOwners.get(sig.section) : undefined;
+    if (held) for (const t of held) if (!this.approaching(t, sig)) return false;
     return true;
+  }
+
+  // ---------------------------------------------------------------- sections
+
+  /** How many sections a piece of track is cut into. */
+  secCount(e: TEdge): number { return Math.max(1, Math.round(e.len / SECTION)); }
+  /** A section's key: by piece of track and place along it; on double track, by direction too. */
+  secKey(e: TEdge, k: number, forward: boolean, double: boolean): string { return double ? `${e.id}:${k}:${forward ? 'f' : 'r'}` : `${e.id}:${k}`; }
+
+  /** The sections along a leg, in order. */
+  sections(leg: Leg): Section[] {
+    const out: Section[] = [];
+    for (const f of this.flatten(leg)) {
+      const e = this.net.edges.get(f.id)!;
+      const block = this.blockOf.get(f.id);
+      if (block === undefined) continue;
+      const double = !!this.blocks.get(block)?.double;
+      const n = this.secCount(e), l = e.len / n;
+      for (let j = 0; j < n; j++) {
+        const k = f.fwd ? j : n - 1 - j;
+        out.push({ key: this.secKey(e, k, f.fwd, double), sStart: f.s0 + j * l, sEnd: f.s0 + (j + 1) * l });
+      }
+    }
+    return out;
+  }
+
+  /** Other trains holding a section. */
+  secHolders(trainId: number, key: string): number[] {
+    const h = this.secOwners.get(key);
+    return h ? [...h].filter((t) => t !== trainId) : [];
+  }
+  reserveSec(trainId: number, key: string) {
+    let h = this.secOwners.get(key);
+    if (!h) this.secOwners.set(key, (h = new Set()));
+    h.add(trainId);
+  }
+  releaseSec(trainId: number, key: string) {
+    const h = this.secOwners.get(key);
+    if (h) { h.delete(trainId); if (!h.size) this.secOwners.delete(key); }
   }
 
   /** Resolve a leg's edges (some may have been split since) into block segments. */
   segments(leg: Leg): Segment[] {
+    const segs: Segment[] = [];
+    for (const f of this.flatten(leg)) {
+      const e = this.net.edges.get(f.id)!;
+      const block = this.blockOf.get(f.id);
+      if (block === undefined) continue;
+      const sEnd = f.s0 + e.len;
+      const last = segs[segs.length - 1];
+      if (last && last.block === block) last.sEnd = sEnd;
+      else segs.push({ block, sStart: f.s0, sEnd, entry: f.fwd ? e.a : e.b });
+    }
+    return segs;
+  }
+
+  /** A leg's edges as they are now (some may have been split since it was planned). */
+  private flatten(leg: Leg): { id: number; fwd: boolean; s0: number }[] {
     const flat: { id: number; fwd: boolean; s0: number }[] = [];
     const expand = (id: number, fwd: boolean, s0: number) => {
       const e = this.net.edges.get(id);
@@ -168,18 +276,7 @@ export class BlockSystem {
       else { expand(parts[1], false, s0); expand(parts[0], false, s0 + p2); }
     };
     leg.edges.forEach((id, i) => expand(id, leg.dirs[i], leg.starts[i]));
-
-    const segs: Segment[] = [];
-    for (const f of flat) {
-      const e = this.net.edges.get(f.id)!;
-      const block = this.blockOf.get(f.id);
-      if (block === undefined) continue;
-      const sEnd = f.s0 + e.len;
-      const last = segs[segs.length - 1];
-      if (last && last.block === block) last.sEnd = sEnd;
-      else segs.push({ block, sStart: f.s0, sEnd, entry: f.fwd ? e.a : e.b });
-    }
-    return segs;
+    return flat;
   }
 
   private edgeLen(id: number): number {
@@ -210,24 +307,19 @@ export class BlockSystem {
     return runs;
   }
 
-  canReserve(trainId: number, run: Run): boolean {
-    for (const seg of run.blocks) {
-      const own = this.owners.get(seg.block);
-      if (!own) continue;
-      const lane = this.blocks.get(seg.block)?.double;
-      for (const [t, entry] of own) if (t !== trainId && (!lane || entry === seg.entry)) return false;
-    }
-    return true;
-  }
+  /**
+   * Whether a train may have this run: on single track, no train in it going the other way
+   * (trains going the same way follow by sections). Each direction of double track is its own.
+   */
+  canReserve(trainId: number, run: Run): boolean { return this.blockers(trainId, run).length === 0; }
 
-  /** Trains holding track this run needs. */
+  /** Trains coming the other way on single track this run needs. */
   blockers(trainId: number, run: Run): number[] {
     const out = new Set<number>();
     for (const seg of run.blocks) {
       const own = this.owners.get(seg.block);
-      if (!own) continue;
-      const lane = this.blocks.get(seg.block)?.double;
-      for (const [t, entry] of own) if (t !== trainId && (!lane || entry === seg.entry)) out.add(t);
+      if (!own || this.blocks.get(seg.block)?.double) continue;
+      for (const [t, entry] of own) if (t !== trainId && entry !== seg.entry) out.add(t);
     }
     return [...out];
   }
@@ -244,5 +336,6 @@ export class BlockSystem {
 
   releaseAll(trainId: number) {
     for (const own of this.owners.values()) own.delete(trainId);
+    for (const [k, h] of this.secOwners) { h.delete(trainId); if (!h.size) this.secOwners.delete(k); }
   }
 }

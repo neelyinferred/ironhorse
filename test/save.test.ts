@@ -55,6 +55,18 @@ const busyDouble = (platforms: boolean) => () => {
 };
 
 describe('save and load', () => {
+  it("every train has a colour, the company's first included, and a save that lost one gets one back", () => {
+    const g = demoGame(2);
+    for (const t of g.trains.values()) expect(typeof t.livery).toBe('number');
+    const first = [...g.trains.values()].sort((a, b) => a.id - b.id)[0];
+    const data = JSON.parse(JSON.stringify(serialize(g, '1')));
+    for (const t of data.trains) delete t.livery; // as the bug left them: undefined does not survive JSON
+    const h = new Game(generateWorld(data.config), 'T');
+    restore(h, data);
+    for (const t of h.trains.values()) expect(typeof t.livery).toBe('number');
+    expect(h.trains.get(first.id)).toBeDefined();
+  });
+
   it('single track, two trains, a full-load stop', () => roundTrip(() => demoGame(2)));
   it('double track with a crossover and three trains', () => roundTrip(busyDouble(false)));
   it('double track with extra platform tracks', () => roundTrip(busyDouble(true)));

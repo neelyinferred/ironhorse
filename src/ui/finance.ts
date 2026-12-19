@@ -26,7 +26,7 @@ const PW = W - L - R;
 
 type SortKey = { col: string; desc: boolean };
 
-export function showFinance(root: HTMLElement, game: Game, onClose: () => void, start: { period?: Period; hover?: number } = {}) {
+export function showFinance(root: HTMLElement, game: Game, onClose: () => void, start: { period?: Period; hover?: number; open?: boolean } = {}) {
   const wrap = el('div', 'save-overlay fin-overlay');
   const card = el('div', 'save-card fin-card');
   card.setAttribute('role', 'dialog');
@@ -35,7 +35,8 @@ export function showFinance(root: HTMLElement, game: Game, onClose: () => void, 
   root.appendChild(wrap);
   let period: Period = start.period ?? 'year';
   let hover: number | null = start.hover ?? null;
-  const sort: Record<string, SortKey> = { trains: { col: 'profit', desc: true }, stations: { col: 'fares', desc: true }, routes: { col: 'fares', desc: true } };
+  const openTrains = new Set<number>(start.open ? [...game.trains.keys()] : []); // trains shown split by load
+  const sort: Record<string, SortKey> = { trains: { col: 'profit', desc: true }, stations: { col: 'fares', desc: true }, routes: { col: 'fares', desc: true }, industries: { col: 'profit', desc: true } };
 
   const close = () => { wrap.remove(); window.removeEventListener('keydown', onKey, true); onClose(); };
   // While open, keys stay here (no tools or pausing behind the window); Esc or F closes it.
@@ -62,6 +63,7 @@ export function showFinance(root: HTMLElement, game: Game, onClose: () => void, 
       <div class="fin-grid">
         <section><h4>Income and expenses <small>${plabel}</small></h4>${statement(tot)}</section>
         <section><h4>Trains <small>${plabel}</small></h4>${trainTable(tot)}</section>
+        <section><h4>Farms, plants and venues <small>${plabel}: what each sold, and its running costs and supplies</small></h4>${industryTable(tot)}</section>
         <section><h4>Stations <small>fares, half to where riders boarded and half to where they got off</small></h4>${stationTable(tot)}</section>
         <section><h4>Routes <small>fares between stations, either way</small></h4>${routeTable(tot)}</section>
       </div>`;
@@ -121,7 +123,7 @@ export function showFinance(root: HTMLElement, game: Game, onClose: () => void, 
     if (hi - lo < 1) hi = lo + 1;
     const pad = (hi - lo) * 0.08; hi += pad; if (lo < 0) lo -= pad;
     const Y = (v: number) => T + (1 - (v - lo) / (hi - lo)) * CH;
-    const ins = months.map((m) => m.fares + (m.freight ?? 0) + (m.goods ?? 0) + (m.tickets ?? 0) + m.sales);
+    const ins = months.map((m) => m.fares + (m.freight ?? 0) + (m.goods ?? 0) + (m.tickets ?? 0) + (m.bonuses ?? 0) + m.sales);
     const outs = months.map((m) => Object.values(m.upkeep).reduce((a, b) => a + b, 0) + (m.interest ?? 0) + Object.values(m.build).reduce((a, b) => a + b, 0));
     // Scale to ordinary months: a big build (like the first month's) is cut off and labelled
     // rather than flattening every other bar.
@@ -217,7 +219,7 @@ export function showFinance(root: HTMLElement, game: Game, onClose: () => void, 
     const bu = (Object.keys(BUILD) as BuildKey[]).map((k) => row(BUILD[k], tot.build[k], tot.expenses, 'exp')).join('');
     return `<table class="fin-table stmt">
       <tbody><tr class="head"><td colspan="3">Income</td></tr>
-        ${row('Fares', tot.fares, tot.income, 'inc')}${tot.freight ? row('Freight', tot.freight, tot.income, 'inc') : ''}${tot.goods ? row('Food and produce sold', tot.goods, tot.income, 'inc') : ''}${tot.tickets ? row('Theatre and arena tickets', tot.tickets, tot.income, 'inc') : ''}${row('Sales and salvage', tot.sales, tot.income, 'inc')}${total('Total income', tot.income)}</tbody>
+        ${row('Fares', tot.fares, tot.income, 'inc')}${tot.freight ? row('Freight', tot.freight, tot.income, 'inc') : ''}${tot.own ? row('Sold by your farms and plants', tot.own, tot.income, 'inc') : ''}${tot.goods - tot.own ? row(tot.own ? 'Freight sold off in town' : 'Goods sold', tot.goods - tot.own, tot.income, 'inc') : ''}${tot.tickets ? row('Theatre and arena tickets', tot.tickets, tot.income, 'inc') : ''}${tot.bonuses ? row('Order bonuses', tot.bonuses, tot.income, 'inc') : ''}${row('Sales and salvage', tot.sales, tot.income, 'inc')}${total('Total income', tot.income)}</tbody>
       <tbody><tr class="head"><td colspan="3">Running costs</td></tr>${up}${row('Interest on loans', tot.interest, tot.expenses, 'exp')}${total('Total running costs', tot.running)}</tbody>
       <tbody><tr class="head"><td colspan="3">Building and buying</td></tr>${bu}${total('Total building and buying', tot.construction)}</tbody>
       <tbody><tr class="net ${tot.profit < 0 ? 'neg' : ''}"><td>${tot.profit >= 0 ? 'Net profit' : 'Net loss'}</td><td class="num">${money(Math.abs(tot.profit))}</td><td></td></tr></tbody>
@@ -249,14 +251,38 @@ export function showFinance(root: HTMLElement, game: Game, onClose: () => void, 
     return `<span class="fin-cars" title="${escapeHtml(tip)}">${groups.map((g) => `<span>${B.carIcon(g.id)}<small>(${g.n})</small></span>`).join('')}</span>`;
   };
 
+  /** A train's loads: 'pax' (passengers) or a cargo, with its icon and name. */
+  const loadLabel = (k: string) => (k === 'empty' ? '◌ Empty boxcars and gondolas' : k === 'pax' ? `${B.PAX_ICON} Passengers` : B.CARGO[k as B.Cargo] ? `${B.CARGO[k as B.Cargo].icon} ${B.CARGO[k as B.Cargo].name}` : k);
   const trainTable = (tot: Totals) => {
-    const rows = [...tot.trains].map(([id, v]) => ({ id, name: books.trains[id]?.name ?? 'A train', sold: !!books.trains[id]?.sold || !game.trains.has(id), cars: game.trains.get(id)?.consist ?? books.trains[id]?.consist ?? [], ...v }));
+    const rows = [...tot.trains].map(([id, v]) => ({ id, name: books.trains[id]?.name ?? 'A train', sold: !!books.trains[id]?.sold || !game.trains.has(id), cars: game.trains.get(id)?.consist ?? books.trains[id]?.consist ?? [], loaded: v.miles > 0 ? v.full / v.miles : -1, ...v }));
     if (!rows.length) return empty('train income or running costs');
     const max = Math.max(...rows.map((r) => Math.abs(r.profit)));
     order(rows, 'trains', (r, c) => (c === 'name' ? r.name : c === 'cars' ? B.carGroups(r.cars).map((g) => g.id).join() : (r as never)[c]));
-    return `<div class="fin-scroll"><table class="fin-table">${head('trains', [{ key: 'name', label: 'Train' }, { key: 'cars', label: 'Cars' }, { key: 'fares', label: 'Fares', num: true }, { key: 'upkeep', label: 'Running costs', num: true }, { key: 'profit', label: 'Profit', num: true }])}
-      ${rows.map((r) => `<tr class="${r.sold ? 'gone' : ''}"><td>${escapeHtml(r.name)}${r.sold ? ' <em>sold</em>' : ''}</td><td class="cars">${cars(r.cars)}</td><td class="num">${money(r.fares)}</td><td class="num">${money(r.upkeep)}</td>
-        <td class="num ${r.profit < 0 ? 'neg' : ''}">${r.profit < 0 ? '−' + money(-r.profit).replace('−', '') : money(r.profit)}</td><td class="barcell">${bar(r.profit, max, r.profit < 0 ? 'exp' : 'inc')}${r.profit < 0 ? '<span class="loss">loss</span>' : ''}</td></tr>`).join('')}
+    return `<div class="fin-scroll"><table class="fin-table">${head('trains', [{ key: 'name', label: 'Train' }, { key: 'cars', label: 'Cars' }, { key: 'loaded', label: 'Loaded', num: true }, { key: 'fares', label: 'Fares', num: true }, { key: 'upkeep', label: 'Running costs', num: true }, { key: 'profit', label: 'Profit', num: true }])}
+      ${rows.map((r) => {
+        // More than one kind of load: click to see what each earned and cost.
+        const loads = [...r.by].sort((a, b) => b[1].profit - a[1].profit);
+        const split = loads.length > 1, isOpen = split && openTrains.has(r.id);
+        const pm = (v: number) => (v < 0 ? '−' + money(-v).replace('−', '') : money(v));
+        const main = `<tr class="${r.sold ? 'gone' : ''} ${split ? 'split' : ''} ${isOpen ? 'open' : ''}" ${split ? `data-train="${r.id}" title="${isOpen ? 'Hide' : 'Show'} what each kind of car earned"` : ''}><td>${split ? `<span class="caret">${isOpen ? '▾' : '▸'}</span>` : ''}${escapeHtml(r.name)}${r.sold ? ' <em>sold</em>' : ''}</td><td class="cars">${cars(r.cars)}</td><td class="num ${r.loaded >= 0 && r.loaded < 0.35 ? 'neg' : ''}" title="Car-miles run loaded">${r.loaded >= 0 ? Math.round(r.loaded * 100) + '%' : '–'}</td><td class="num">${money(r.fares)}</td><td class="num">${money(r.upkeep)}</td>
+        <td class="num ${r.profit < 0 ? 'neg' : ''}">${pm(r.profit)}</td><td class="barcell">${bar(r.profit, max, r.profit < 0 ? 'exp' : 'inc')}${r.profit < 0 ? '<span class="loss">loss</span>' : ''}</td></tr>`;
+        if (!isOpen) return main;
+        return main + loads.map(([k, l]) => `<tr class="sub"><td>${loadLabel(k)}</td><td></td><td></td><td class="num">${money(l.fares)}</td><td class="num">${money(l.upkeep)}</td>
+          <td class="num ${l.profit < 0 ? 'neg' : ''}">${pm(l.profit)}</td><td class="barcell">${bar(l.profit, max, l.profit < 0 ? 'exp' : 'inc')}</td></tr>`).join('');
+      }).join('')}
+    </table></div>`;
+  };
+
+  const industryTable = (tot: Totals) => {
+    if (!game.industries.size && !tot.industries.size) return '<p class="muted small">You don\'t own any farms, plants or venues yet. Build one with the <b>Industry</b> tool: it sells what it makes, and gives your trains freight to carry.</p>';
+    const rows = [...tot.industries].map(([id, v]) => ({ id, name: books.industries?.[id]?.name ?? 'An industry', gone: !!books.industries?.[id]?.gone || !game.industries.has(id), ...v }));
+    if (!rows.length) return empty('income or costs from farms, plants or venues');
+    const max = Math.max(...rows.map((r) => Math.abs(r.profit)));
+    const pm = (v: number) => (v < 0 ? '−' + money(-v).replace('−', '') : money(v));
+    order(rows, 'industries', (r, c) => (c === 'name' ? r.name : (r as never)[c]));
+    return `<div class="fin-scroll"><table class="fin-table">${head('industries', [{ key: 'name', label: 'Industry' }, { key: 'income', label: 'Income', num: true }, { key: 'costs', label: 'Costs', num: true }, { key: 'profit', label: 'Profit', num: true }])}
+      ${rows.map((r) => `<tr class="${r.gone ? 'gone' : ''}"><td>${escapeHtml(r.name)}${r.gone ? ' <em>demolished</em>' : ''}</td><td class="num">${money(r.income)}</td><td class="num">${money(r.costs)}</td>
+        <td class="num ${r.profit < 0 ? 'neg' : ''}">${pm(r.profit)}</td><td class="barcell">${bar(r.profit, max, r.profit < 0 ? 'exp' : 'inc')}${r.profit < 0 ? '<span class="loss">loss</span>' : ''}</td></tr>`).join('')}
     </table></div>`;
   };
 
@@ -288,6 +314,8 @@ export function showFinance(root: HTMLElement, game: Game, onClose: () => void, 
   // ---------------------------------------------------------------- interaction
   card.addEventListener('click', (e) => {
     const t = e.target as HTMLElement;
+    const tr = t.closest<HTMLElement>('[data-train]');
+    if (tr) { const id = Number(tr.dataset.train); if (!openTrains.delete(id)) openTrains.add(id); render(); return; }
     const p = t.closest<HTMLElement>('[data-period]');
     if (p) { period = p.dataset.period as Period; render(); return; }
     const s = t.closest<HTMLElement>('[data-sort]');

@@ -276,38 +276,44 @@ function fishery(hm: HeightField, ind: Industry, g: THREE.Group, rand: () => num
     return hi + 0.04;
   };
   // Fish house: long clapboard shed with a dark roof and a wide door toward the wharf.
-  const hy = base(-0.75, -0.35, 1.1, 0.7);
-  box(g, 1.0, 0.42, 0.6, CLAP, -0.75, hy, -0.35);
-  gable(g, 1.0, 0.6, 0.42, 0.24, CLAP_DARK, -0.75, hy, -0.35);
-  box(g, 0.02, 0.3, 0.3, 0x3b2f26, -0.24, hy, -0.35); // door
-  for (const dv of [-0.18, 0.12]) box(g, 0.2, 0.1, 0.01, 0x2d3236, -0.95 + dv, hy + 0.22, -0.045); // windows
+  // Laid out close together, to fit a narrow shore.
+  const hy = base(-0.6, -0.35, 1.1, 0.7);
+  box(g, 1.0, 0.42, 0.6, CLAP, -0.6, hy, -0.35);
+  gable(g, 1.0, 0.6, 0.42, 0.24, CLAP_DARK, -0.6, hy, -0.35);
+  box(g, 0.02, 0.3, 0.3, 0x3b2f26, -0.09, hy, -0.35); // door
+  for (const dv of [-0.18, 0.12]) box(g, 0.2, 0.1, 0.01, 0x2d3236, -0.8 + dv, hy + 0.22, -0.045); // windows
   // Smokehouse: small and tall, with a vent on the ridge.
-  const sy = base(-0.95, 0.6, 0.5, 0.45);
-  box(g, 0.42, 0.5, 0.38, SMOKE, -0.95, sy, 0.6);
-  gable(g, 0.38, 0.42, 0.5, 0.2, CLAP_DARK, -0.95, sy, 0.6);
+  const sy = base(-0.8, 0.5, 0.5, 0.45);
+  box(g, 0.42, 0.5, 0.38, SMOKE, -0.8, sy, 0.5);
+  gable(g, 0.38, 0.42, 0.5, 0.2, CLAP_DARK, -0.8, sy, 0.5);
   g.children[g.children.length - 1].rotation.y = Math.PI / 2;
-  box(g, 0.12, 0.12, 0.12, CLAP_DARK, -0.95, sy + 0.66, 0.6);
+  box(g, 0.12, 0.12, 0.12, CLAP_DARK, -0.8, sy + 0.66, 0.5);
   // Net racks: posts with nets hung between them.
   for (let i = 0; i < 3; i++) {
-    const u = -0.25 + i * 0.32, v = 1.05, gy = at(u, v);
+    const u = -0.25 + i * 0.32, v = 0.85, gy = at(u, v);
     box(g, 0.03, 0.34, 0.03, PILE, u, gy, v);
     if (i < 2) box(g, 0.29, 0.22, 0.01, NET, u + 0.16, gy + 0.08, v);
   }
   // The wharf: a plank deck on piles from the shore out over the water.
   // It reaches past the beach to water deep enough for the boats.
-  let wet = 4.5;
-  for (let u = 0.3; u <= 6; u += 0.1) if (at(u, -0.5) < -0.05 && at(u, 0.5) < -0.05 && at(u, 0) < -0.05) { wet = u; break; }
-  const root = -0.05, tip = Math.max(2.2, wet + 1.1), deck = Math.max(at(root, 0), 0) + 0.12;
+  // Up the hill, it starts at the shore below, at the foot of the funicular.
+  const lift = ind.lift;
+  let shore = 0;
+  if (lift) { shore = lift.len; for (let u = 0.5; u <= lift.len; u += 0.05) if (at(u, 0) < 0.35) { shore = u; break; } }
+  let wet = shore + 4.5;
+  for (let u = shore + 0.3; u <= shore + 6; u += 0.1) if (at(u, -0.5) < -0.05 && at(u, 0.5) < -0.05 && at(u, 0) < -0.05) { wet = u; break; }
+  const root = lift ? shore - 0.45 : -0.05, tip = Math.max(root + 2.25, wet + 1.1), deck = Math.max(at(root, 0), 0) + 0.12;
   box(g, tip - root, 0.04, 0.46, PLANK, (root + tip) / 2, deck, 0);
   for (let u = root + 0.15; u <= tip; u += 0.38) for (const v of [-0.2, 0.2]) {
     const bottom = Math.min(at(u, v), 0) - 0.3;
     box(g, 0.05, deck - bottom, 0.05, PILE, u, bottom, v);
   }
   box(g, 0.05, 0.12, 0.46, PILE, tip, deck, 0); // end beam
+  if (lift) funicular(g, at, root, deck, anims, ind.id);
   // Barrels and crates at the shore end.
   for (let i = 0; i < 5; i++) {
     const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.14, 10), mat(i % 2 ? 0x7a5a3c : 0x6a4c32));
-    bar.position.set(0.1 + (i % 3) * 0.14, deck + 0.11 + (i >= 3 ? 0.14 : 0), (i % 3) * 0.1 - 0.12 + (i >= 3 ? 0.05 : 0)); bar.castShadow = true;
+    bar.position.set(root + 0.15 + (i % 3) * 0.14, deck + 0.11 + (i >= 3 ? 0.14 : 0), (i % 3) * 0.1 - 0.12 + (i >= 3 ? 0.05 : 0)); bar.castShadow = true;
     g.add(bar);
   }
   // Two fishing boats moored either side of the wharf.
@@ -369,6 +375,77 @@ function fishery(hm: HeightField, ind: Industry, g: THREE.Group, rand: () => num
   }
 }
 
+/** A beam from a to b (in the group's frame): w wide, h deep. */
+function beam(g: THREE.Object3D, a: THREE.Vector3, b: THREE.Vector3, w: number, h: number, c: number) {
+  const len = a.distanceTo(b);
+  const m = new THREE.Mesh(new THREE.BoxGeometry(len, h, w), mat(c));
+  m.position.copy(a).add(b).multiplyScalar(0.5);
+  m.rotation.order = 'YZX';
+  m.rotation.y = Math.atan2(-(b.z - a.z), b.x - a.x);
+  m.rotation.z = Math.atan2(b.y - a.y, Math.hypot(b.x - a.x, b.z - a.z));
+  m.castShadow = true;
+  g.add(m);
+  return m;
+}
+
+/**
+ * A fishery's funicular, along local +X: from a winding house beside the buildings up top, down the
+ * hill to the wharf at `foot` (deck height `deckY`). Its rails ride the slope, on trestles over any
+ * dip; a wagon of fish boxes is wound up, emptied and let down again.
+ */
+function funicular(g: THREE.Object3D, at: (u: number, v: number) => number, foot: number, deckY: number, anims: Anim[], seed: number) {
+  const RAIL = 0x3a3634, SLEEPER = 0x5a4632, PILE = 0x4f3f30;
+  const top = 0.3, topY = Math.max(at(top, 0), 0) + 0.06;
+  // The line: straight from top to foot, held just clear of any rise in the ground between.
+  const n = Math.max(4, Math.ceil((foot - top) / 0.2));
+  const line: THREE.Vector3[] = [];
+  for (let i = 0; i <= n; i++) {
+    const f = i / n, u = top + (foot - top) * f;
+    const y = Math.max(topY + (deckY - topY) * f, Math.max(at(u, -0.15), at(u, 0.15), 0) + 0.06);
+    line.push(new THREE.Vector3(u, y, 0));
+  }
+  for (let i = 0; i < n; i++) {
+    const a = line[i], b = line[i + 1];
+    for (const v of [-0.11, 0.11]) beam(g, a.clone().setZ(v), b.clone().setZ(v), 0.025, 0.025, RAIL);
+    box(g, 0.05, 0.02, 0.34, SLEEPER, a.x, a.y - 0.03, 0);
+    // Trestle legs where the line stands clear of the ground.
+    const gy = Math.max(at(a.x, 0), 0);
+    if (a.y - gy > 0.15 && i % 2 === 0) for (const v of [-0.13, 0.13]) box(g, 0.035, a.y - gy, 0.035, PILE, a.x, gy, v);
+  }
+  // The winding house at the top: a little shed over the drum, its cable running down the middle.
+  box(g, 0.36, 0.32, 0.4, 0x8c9ba3, top - 0.12, topY - 0.06, 0);
+  gable(g, 0.36, 0.4, 0.32, 0.14, 0x5f6d75, top - 0.12, topY - 0.06, 0);
+  for (let i = 0; i < n; i++) beam(g, line[i].clone().setY(line[i].y + 0.012), line[i + 1].clone().setY(line[i + 1].y + 0.012), 0.008, 0.008, 0x1d1d1d);
+  // The wagon: a stepped car of fish boxes, level on its slope.
+  const car = new THREE.Group();
+  box(car, 0.34, 0.1, 0.24, 0x6b4a30, 0, 0.02, 0);
+  box(car, 0.3, 0.07, 0.2, 0xb9c6cc, 0, 0.12, 0);
+  for (const du of [-0.11, 0.11]) for (const dv of [-0.1, 0.1]) {
+    const w = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.02, 8).rotateX(Math.PI / 2), mat(0x1d1d1d));
+    w.position.set(du, 0.0, dv); car.add(w);
+  }
+  g.add(car);
+  const lens: number[] = [0];
+  for (let i = 0; i < n; i++) lens.push(lens[i] + line[i].distanceTo(line[i + 1]));
+  const total = lens[n];
+  const place = (d: number) => {
+    let i = 0;
+    while (i < n - 1 && lens[i + 1] < d) i++;
+    const a = line[i], b = line[i + 1], f = (d - lens[i]) / Math.max(1e-6, lens[i + 1] - lens[i]);
+    car.position.lerpVectors(a, b, Math.min(1, Math.max(0, f))).y += 0.03;
+    car.rotation.z = Math.atan2(b.y - a.y, b.x - a.x);
+  };
+  // Loading at the wharf, wound up, unloading at the top, let down again.
+  const LOAD = 5, UP = 7, UNLOAD = 4, DOWN = 6, CYCLE = LOAD + UP + UNLOAD + DOWN;
+  place(total);
+  anims.push((t) => {
+    const c = (t + seed * 3) % CYCLE;
+    if (c < LOAD) place(total);
+    else if (c < LOAD + UP) place(total * (1 - smooth((c - LOAD) / UP)));
+    else if (c < LOAD + UP + UNLOAD) place(0);
+    else place(total * smooth((c - LOAD - UP - UNLOAD) / DOWN));
+  });
+}
 
 const SOOT = 0x2b2826, COALC = 0x17171a, TIMBER = 0x6b5038, TIMBER_DARK = 0x4a3726, LOG_END = 0xc9a678, LOG_BARK = 0x5e4632;
 

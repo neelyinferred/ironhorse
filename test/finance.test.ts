@@ -4,6 +4,7 @@ import { serialize, restore } from '../src/game/save';
 import { Game } from '../src/game/game';
 import { generateWorld } from '../src/world/worldgen';
 import { demoGame, seedRandom } from './helpers';
+import { buildFarmDemo, buildEnergyDemo } from '../src/dev/farmDemo';
 import * as B from '../src/game/balance';
 
 describe('the books', () => {
@@ -64,5 +65,75 @@ describe('the books', () => {
     const g2 = new Game(generateWorld(d.config), 'Test Co.');
     restore(g2, d);
     expect(JSON.stringify(g2.books)).toBe(JSON.stringify(g.books));
+  });
+});
+
+describe('a train split by what it carries', () => {
+  it('each kind of car its fares and its share of the costs, adding up to the train', () => {
+    seedRandom(5);
+    const g = new Game(generateWorld({ kind: 'region', regionId: 'valley', seed: 42 }), 'T', 'fortune');
+    buildFarmDemo(g);
+    // A mixed train on the grain line: people and grain.
+    const grain = [...g.trains.values()].find((t) => t.consist.includes('grain'))!;
+    g.money += 1e6;
+    const t = g.buyTrain(grain.stops.slice(), 'mogul', ['pax', 'pax', 'grain', 'grain'])!;
+    for (let d = 0; d < 150; d++) g.tick(1);
+    const all = addUp(monthsIn(g.books, 'all'));
+    const row = all.trains.get(t.id)!;
+    expect([...row.by.keys()].sort()).toEqual(['grain', 'pax']);
+    // (The passenger cars show up even having earned nothing: their costs are booked.)
+    const sum = (k: 'fares' | 'upkeep') => [...row.by.values()].reduce((a, b) => a + b[k], 0);
+    expect(sum('fares')).toBeCloseTo(row.fares, -1);
+    expect(sum('upkeep')).toBeCloseTo(row.upkeep, 0);
+    expect(row.by.get('grain')!.fares).toBeGreaterThan(0);
+    // The line runs from a freight stop to one town: no one to carry, so the passenger cars only cost.
+    expect(row.by.get('pax')!.fares).toBe(0);
+    expect(row.by.get('pax')!.profit).toBeLessThan(0);
+    // Engine shared by car: two cars each.
+    const eng = B.engineById('mogul').upkeep, months = monthsIn(g.books, 'all').filter((m) => m.trains[t.id]?.upkeep).length;
+    expect(row.by.get('pax')!.upkeep).toBeCloseTo(months * (2 * B.carById('pax').upkeep + eng / 2), 0);
+  });
+});
+
+describe('empty miles', () => {
+  it('a coal train runs loaded one way and empty back, and says so', () => {
+    seedRandom(5);
+    const g = new Game(generateWorld({ kind: 'region', regionId: 'valley', seed: 42 }), 'T', 'fortune');
+    buildEnergyDemo(g);
+    const t = [...g.trains.values()].find((x) => x.consist.includes('coal'))!;
+    for (let d = 0; d < 200; d++) g.tick(1);
+    const row = addUp(monthsIn(g.books, 'all')).trains.get(t.id)!;
+    expect(row.miles).toBeGreaterThan(0);
+    const loaded = row.full / row.miles;
+    expect(loaded).toBeGreaterThan(0.05); // a mine on poor ground fills little of three hoppers
+    expect(loaded).toBeLessThan(0.6);
+    // The leg back from town to the mine: hoppers empty.
+    const empty = g.emptyLegs(t);
+    expect(empty.some((e) => e.car === 'coal' && e.fill < 0.05)).toBe(true);
+  });
+});
+
+describe('farms, plants and venues in the books', () => {
+  it('each is listed by name with what it sold and cost, adding up to the statement', () => {
+    seedRandom(5);
+    const g = new Game(generateWorld({ kind: 'region', regionId: 'valley', seed: 42 }), 'T');
+    g.money = 1e8;
+    buildEnergyDemo(g);
+    buildFarmDemo(g);
+    while (g.day < 150) g.tick(0.25);
+    const all = addUp(monthsIn(g.books, 'all'));
+    expect(g.industries.size).toBeGreaterThan(0);
+    expect(all.industries.size).toBe(g.industries.size);
+    for (const id of all.industries.keys()) expect(g.books.industries?.[id]?.name).toMatch(/, /);
+    let income = 0, costs = 0;
+    for (const v of all.industries.values()) { income += v.income; costs += v.costs; }
+    expect(all.own).toBeGreaterThan(0);
+    expect(all.own).toBeLessThanOrEqual(all.goods + 1e-6);
+    expect(income).toBeCloseTo(all.own + all.tickets, 4);
+    expect(costs).toBeCloseTo(all.upkeep.industries + all.upkeep.supplies, 4);
+    // Demolished: still in the books, marked gone.
+    const id = [...g.industries.keys()][0];
+    g.removeIndustry(id);
+    expect(g.books.industries?.[id]?.gone).toBe(true);
   });
 });

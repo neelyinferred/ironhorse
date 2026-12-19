@@ -518,3 +518,50 @@ export function buildBoxcar(len: number, wheels: Spinner[]): { obj: THREE.Group;
   carTrucks(g, w, len, wheels);
   return { obj: g, setLoad: () => {} };
 }
+
+const GONDOLA = 0x4a4f55, GONDOLA_RIB = 0x383c41;
+
+/**
+ * A gondola: a long open car with low steel sides, for coal or logs. What it holds shows over the
+ * sides: a heap of coal, or logs stacked lengthwise.
+ */
+export function buildGondola(len: number, wheels: Spinner[]): { obj: THREE.Group; setLoad: (f: number, what?: string | null) => void } {
+  const g = new THREE.Group();
+  const w = 0.32, h = 0.13, y0 = 0.2, L = len - 0.04;
+  const side = mat(GONDOLA, 0.1, 0.8), rib = mat(GONDOLA_RIB, 0.1, 0.8);
+  box(g, w + 0.02, 0.04, L, mat(BLACK), 0, y0 - 0.02, 0);
+  box(g, w - 0.02, 0.016, L - 0.02, mat(0x8a8478, 0.05, 0.9), 0, y0 + 0.01, 0); // floor
+  for (const s of [-1, 1]) {
+    box(g, 0.014, h, L, side, s * (w / 2), y0 + h / 2, 0);
+    for (let k = -3; k <= 3; k++) box(g, 0.02, h, 0.016, rib, s * (w / 2 + 0.008), y0 + h / 2, k * (L / 7));
+  }
+  for (const z of [L / 2, -L / 2]) box(g, w, h, 0.014, side, 0, y0 + h / 2, z);
+  // Coal: a heap rising over the sides.
+  const coal = shadow(new THREE.Mesh(new THREE.BoxGeometry(w - 0.03, 1, L - 0.03), mat(COAL_LOAD, 0, 1)));
+  const mound = shadow(new THREE.Mesh(new THREE.SphereGeometry(1, 10, 5, 0, Math.PI * 2, 0, Math.PI / 2), mat(COAL_LOAD, 0, 1)));
+  mound.scale.set((w - 0.04) / 2, 0.06, (L - 0.06) / 2);
+  g.add(coal, mound);
+  // Logs: two layers of three.
+  const logs: THREE.Object3D[] = [];
+  const geo = new THREE.CylinderGeometry(0.045, 0.045, L - 0.06, 8).rotateX(Math.PI / 2);
+  const bark = mat(0x5e4632, 0, 1), end = mat(0xc9a678, 0, 0.9);
+  for (let layer = 0; layer < 2; layer++) for (let i = 0; i < 3; i++) {
+    const m = shadow(new THREE.Mesh(geo, [bark, end, end]));
+    m.position.set((i - 1) * 0.095 + (layer % 2 ? 0.02 : 0), y0 + 0.065 + layer * 0.08, 0);
+    g.add(m); logs.push(m);
+  }
+  carTrucks(g, w, len, wheels);
+  const setLoad = (f: number, what?: string | null) => {
+    const fill = Math.max(0, Math.min(1, f));
+    const isCoal = what === 'coal' && fill > 0.02, isWood = what === 'timber';
+    coal.visible = mound.visible = isCoal;
+    if (isCoal) {
+      const top = (h + 0.04) * fill;
+      coal.scale.y = Math.max(0.001, top); coal.position.y = y0 + 0.02 + top / 2; mound.position.y = y0 + 0.02 + top;
+    }
+    const n = isWood ? Math.round(fill * logs.length) : 0;
+    logs.forEach((l, i) => (l.visible = i < n));
+  };
+  setLoad(0);
+  return { obj: g, setLoad };
+}

@@ -4,13 +4,13 @@ import type { Train } from '../game/game';
 import { legPos, legLane } from '../game/track';
 import { smoothstep } from '../core/util';
 import * as B from '../game/balance';
-import { buildEngine, buildCoach, buildCattleCar, buildGrainCar, buildFoodCar, buildFishCar, type Spinner, type Rod, buildCoalCar, buildLogCar, buildBoxcar } from './rollingStock';
+import { buildEngine, buildCoach, buildCattleCar, buildGrainCar, buildFoodCar, buildFishCar, type Spinner, type Rod, buildCoalCar, buildLogCar, buildBoxcar, buildGondola } from './rollingStock';
+import { carLoads } from '../game/cars';
 
 /** Freight cars by id (anything else is a passenger coach). */
-const CAR_BUILDERS: Record<string, (len: number, wheels: Spinner[]) => { obj: THREE.Group; setLoad: (f: number) => void }> = {
-  cattle: buildCattleCar, grain: buildGrainCar, food: buildFoodCar, fish: buildFishCar, coal: buildCoalCar, logs: buildLogCar, boxcar: buildBoxcar,
+const CAR_BUILDERS: Record<string, (len: number, wheels: Spinner[]) => { obj: THREE.Group; setLoad: (f: number, what?: string | null) => void }> = {
+  cattle: buildCattleCar, grain: buildGrainCar, food: buildFoodCar, fish: buildFishCar, coal: buildCoalCar, logs: buildLogCar, boxcar: buildBoxcar, gondola: buildGondola,
 };
-import { runAroundPose, swapFade, tableCentre, planOf } from '../game/runaround';
 
 // Load gauges floating over each car while a train stands at a station.
 const BAR_BG = new THREE.MeshBasicMaterial({ color: 0xf6edd6, transparent: true, opacity: 0.55, depthWrite: false });
@@ -21,8 +21,14 @@ const barBgGeo = new THREE.BoxGeometry(0.13, 0.05, BAR_LEN + 0.05);
 const postGeo = new THREE.BoxGeometry(0.012, 0.4, 0.012);
 const barGeo = new THREE.BoxGeometry(0.1, 0.07, BAR_LEN).translate(0, 0, -BAR_LEN / 2); // grows from the front
 
+/** Opacity of the engine at each end of the train, `days` into changing ends: out at the start, then in at the end. */
+function swapFade(days: number): { start: number; end: number } {
+  const s = 1 - Math.min(1, Math.max(0, (days - 0.2) / 0.5));
+  const e = Math.min(1, Math.max(0, (days - 0.9) / 0.5));
+  return { start: s, end: e };
+}
+
 const p = new THREE.Vector3(), ahead = new THREE.Vector3(), ta = new THREE.Vector3(), tb = new THREE.Vector3();
-const UP = new THREE.Vector3(0, 1, 0);
 type Leg = NonNullable<Train['leg']>;
 
 export class TrainView {
@@ -34,7 +40,7 @@ export class TrainView {
   private lastD: number | null = null;
   private lastLeg: Train['leg'] = null;
   private angle = 0;
-  private bars: { root: THREE.Group; fill: THREE.Mesh; cap: number; cargo?: B.Cargo; setLoad?: (f: number) => void }[] = [];
+  private bars: { root: THREE.Group; fill: THREE.Mesh; pax: number; setLoad?: (f: number, what?: string | null) => void }[] = [];
   private barK = 0;
 
   constructor(train: Train) {
@@ -60,7 +66,7 @@ export class TrainView {
       root.add(bg, fill);
       root.visible = false;
       car.add(root);
-      this.bars.push({ root, fill, cap: ct.capacity, cargo: ct.cargo, setLoad: built?.setLoad });
+      this.bars.push({ root, fill, pax: B.isPaxCar(ct) ? ct.capacity : 0, setLoad: built?.setLoad });
       parts.push([car, B.CAR_LEN]);
     }
     let off = 0;
@@ -90,20 +96,18 @@ export class TrainView {
     // Gauges pop up while standing at a station and fill car by car, front to back.
     const show = train.state === 'loading';
     this.barK = dt > 0 ? THREE.MathUtils.clamp(this.barK + (show ? dt : -dt) * 5, 0, 1) : show ? 1 : 0;
-    // Passengers fill the coaches in turn, and each cargo its own cars.
-    const left = new Map<string, number>([['pax', train.pax]]);
-    for (const l of train.freight ?? []) left.set(l.cargo, (left.get(l.cargo) ?? 0) + l.n);
-    for (const b of this.bars) {
-      const k = b.cargo ?? 'pax', have = left.get(k) ?? 0;
-      const f = THREE.MathUtils.clamp(have / b.cap, 0, 1);
-      left.set(k, have - b.cap);
-      b.setLoad?.(f);
+    // Passengers fill the coaches in turn, each cargo its own cars, then the general cars set to it.
+    const loads = carLoads(train);
+    this.bars.forEach((b, i) => {
+      const c = loads[i] ?? { load: null, n: 0, cap: 1 };
+      const f = THREE.MathUtils.clamp(c.n / Math.max(1e-9, c.cap), 0, 1);
+      b.setLoad?.(f, c.load);
       b.root.visible = this.barK > 0;
       b.root.scale.setScalar(this.barK);
       b.fill.scale.z = Math.max(0.001, f);
       b.fill.visible = f > 0.002;
       b.fill.material = f >= 0.999 ? BAR_FULL : BAR_PART;
-    }
+    });
     for (const v of this.vehicles) {
       const s = train.d - v.offset;
       // Orient each vehicle along the chord between its two trucks.
@@ -113,7 +117,7 @@ export class TrainView {
       v.obj.position.y += 0.08;
       if (ahead.distanceToSquared(p) > 1e-6) v.obj.lookAt(ahead.x, ahead.y + 0.08, ahead.z);
     }
-    // Turning back: the engine runs round its train (or is changed end for end) while it stands.
+    // Turning back: the engine is changed end for end while it stands.
     if (train.state !== 'running' && train.turn && train.at.station !== null) this.turnEngine(train);
     else this.fade(1);
   }
@@ -138,66 +142,21 @@ export class TrainView {
     this.vehicles.splice(2, cars.length, ...cars);
   }
 
-  /** Engine and tender on their way round the train, `days` into the stop. */
+  /** Engine and tender changing ends: they fade away at the buffer end and back in at the other. */
   private turnEngine(t: Train) {
     const leg = t.leg!, e = leg.len, turn = t.turn!;
-    if (turn.mode === 'swap') {
-      // No room to run round: the engine fades away at one end and back in at the other.
-      const f = swapFade(t.dwell - (turn.swapAt ?? 0));
-      this.lift = () => 0;
-      if (f.start > 0) {
-        if (turn.fromTable) this.tableEngine(t, Math.PI); // it had already turned on the table
-        this.fade(f.start);
-        return;
-      }
-      this.lineEngine(leg, e - turn.dDep, -1, (s) => this.lateral(t, s));
-      this.fade(f.end);
-      return;
-    }
-    const plan = planOf(t), G = plan.group, Lp = plan.platform;
-    const nE = this.normal(leg, e);
-    const proj = (o: { x: number; z: number } | null) => (o ? o.x * nE.x + o.z * nE.y : 0);
-    const sA = this.sE, sB = proj(turn.offB), c = proj(turn.table);
-    const SS = B.STUB_STRAIGHT, CV = B.STUB_CONVERGE;
-    // Past the station point the tracks run straight, then draw together into the turntable.
-    const conv = (s: number, x: number) => x + (c - x) * smoothstep(e + SS, e + SS + CV, s);
-    const rise = turn.lift ?? 0; // the tracks climb to the turntable as they draw together
-    this.lift = (s: number) => rise * smoothstep(e + SS, e + SS + CV, s);
-    const trackA = (s: number) => (s <= e + SS ? this.lateral(t, s) : conv(s, sA));
-    const trackB = (s: number) => {
-      if (s > e) return conv(s, sB);
-      const ln = legLane(leg, s); // beyond the platform it joins the line, as the train's own track does
-      return ln + (sB - ln) * smoothstep(e - Lp - B.XO_END, e - Lp - B.XO_START, s);
-    };
-    const pose = runAroundPose(plan, turn.clock ?? t.dwell);
-    if (pose.kind === 'line') this.lineEngine(leg, e + pose.front, pose.facing, pose.track === 'A' ? trackA : trackB);
-    else this.tableEngine(t, pose.angle);
-    this.fade(1);
+    const f = swapFade(t.dwell - (turn.swapAt ?? 0));
+    if (f.start > 0) { this.fade(f.start); return; }
+    this.lineEngine(leg, e - turn.dDep, -1, (s) => this.lateral(t, s));
+    this.fade(f.end);
   }
-
-  /** Engine and tender centred on the turntable, turned `angle` from facing on down the line. */
-  private tableEngine(t: Train, angle: number) {
-    const leg = t.leg!, e = leg.len, turn = t.turn!, G = B.engineGroupLen(t.engine);
-    const nE = this.normal(leg, e);
-    const c = turn.table ? turn.table.x * nE.x + turn.table.z * nE.y : 0;
-    const C = this.at(leg, e + tableCentre(), c, new THREE.Vector3());
-    C.y += turn.lift ?? 0;
-    const f = new THREE.Vector3(nE.y, 0, -nE.x).applyAxisAngle(UP, angle);
-    for (const v of this.vehicles.slice(0, 2)) {
-      v.obj.position.copy(C).addScaledVector(f, G / 2 - v.offset);
-      v.obj.position.y += 0.08;
-      v.obj.lookAt(v.obj.position.x + f.x, v.obj.position.y, v.obj.position.z + f.z);
-    }
-  }
-
-  private lift = (_s: number) => 0;
 
   /** Engine and tender with the engine's front at s, facing on (1) or back (-1), on the given track. */
   private lineEngine(leg: Leg, front: number, facing: 1 | -1, track: (s: number) => number) {
     for (const v of this.vehicles.slice(0, 2)) {
       const c = front - facing * v.offset, h = facing * v.half * 0.7;
-      this.at(leg, c + h, track(c + h), ahead).y += this.lift(c + h);
-      this.at(leg, c - h, track(c - h), p).y += this.lift(c - h);
+      this.at(leg, c + h, track(c + h), ahead);
+      this.at(leg, c - h, track(c - h), p);
       v.obj.position.copy(p).lerp(ahead, 0.5);
       v.obj.position.y += 0.08;
       if (ahead.distanceToSquared(p) > 1e-6) v.obj.lookAt(ahead.x, ahead.y + 0.08, ahead.z);
@@ -361,8 +320,8 @@ export class TrainView {
   activeCar(pax: number, boarding: boolean): number {
     let acc = 0, last = 0;
     for (let i = 0; i < this.bars.length; i++) {
-      if (this.bars[i].cargo) continue; // freight cars carry no passengers
-      acc += this.bars[i].cap; last = i;
+      if (!this.bars[i].pax) continue; // freight cars carry no passengers
+      acc += this.bars[i].pax; last = i;
       if (boarding ? pax < acc : pax <= acc) return i;
     }
     return last;

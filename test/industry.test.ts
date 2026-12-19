@@ -95,7 +95,7 @@ describe('farms and food', () => {
     expect(g.industriesAt(stop).map((i) => i.id)).toEqual([farm.id]);
     expect(g.stopKind(stop)).toBe('grain');
     // Grain goes by train; nobody waits for a passenger train at the stop.
-    expect(mill.history.reduce((a, m) => a + m.rail, 0)).toBeGreaterThan(300);
+    expect(mill.history.reduce((a, m) => a + m.rail, 0)).toBeGreaterThan(300 / B.RAW_SCALE);
     expect(stop.waiting).toBe(0);
     // Out on the line 6 mi from the town station: a station is refused, a freight stop is not.
     let spot: { kind: 'edge'; edgeId: number; index: number; x: number; z: number } | null = null;
@@ -133,7 +133,7 @@ describe('farms and food', () => {
   });
 
   it('ships a plant\'s surplus food by food car to feed a town that has none', () => {
-    const run = (train: boolean, rate = 450, full = false) => {
+    const run = (train: boolean, rate = 450 / B.RAW_SCALE, full = false) => {
       seedRandom(5);
       const g = new Game(generateWorld(VALLEY), 'T', 'fortune');
       g.money += 1e6;
@@ -149,7 +149,7 @@ describe('farms and food', () => {
         if (g.industrySite('mill', x, z).ok) mill = g.buildIndustry('mill', x, z);
       }
       expect(mill).not.toBeNull();
-      mill!.rate = rate; mill!.stock = 2000;
+      mill!.rate = rate; mill!.stock = 2000 / B.RAW_SCALE;
       const big = g.world.towns[away.towns[0] - 1];
       if (train) expect(g.buyTrain([home.id, away.id], 'mogul', ['food', 'food', 'food', 'pax'], [full, false])).not.toBeNull();
       for (let d = 0; d < 92; d++) g.tick(1);
@@ -172,7 +172,7 @@ describe('farms and food', () => {
     expect(rail.g.books.months.reduce((a, m) => a + (m.freight ?? 0), 0)).toBeGreaterThan(0);
     // A plant making little more than its town keeps: a food car waiting for a full load buys some
     // of the town's share too, so it fills; the town is still fed, and grows, just more slowly.
-    const lean = run(false, 60), waits = run(true, 60, true);
+    const lean = run(false, 60 / B.RAW_SCALE), waits = run(true, 60 / B.RAW_SCALE, true);
     expect(waits.shipped).toBeGreaterThan(lean.glut + 60);
     expect(waits.own.fed!).toBeLessThan(lean.own.fed!);
     expect(waits.own.fed!).toBeGreaterThan(B.FOOD_FLOOR - 0.15);

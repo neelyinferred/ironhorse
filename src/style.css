@@ -164,6 +164,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #1d1a16; fon
 .town-label i { font-style: normal; font-size: 11px; }
 .deposit-label { pointer-events: auto; cursor: pointer; font-size: 13px; line-height: 1; width: 20px; height: 20px; display: grid; place-items: center; border-radius: 50%; background: rgba(243, 234, 214, 0.78); border: 1px solid rgba(120, 100, 60, 0.45); box-shadow: 0 1px 2px rgba(0,0,0,0.25); }
 .town-label span { display: block; font: 10px var(--sans); color: #6b5a40; }
+.town-label em.order { display: block; margin-top: 2px; font: 600 10px var(--sans); font-style: normal; color: #7a4a10; background: #ffe7a8; border-radius: 3px; padding: 0 3px; }
 .town-label.highlight { background: #fff3c4; border-color: var(--brass); box-shadow: 0 0 0 2px rgba(201, 163, 71, 0.6); }
 .station-label {
   font: 600 10.5px var(--sans); color: #f3e7c6; background: rgba(47, 74, 53, 0.9); padding: 1px 6px; border-radius: 3px; white-space: nowrap;
@@ -310,6 +311,11 @@ svg.finchart { display: block; width: 100%; height: auto; }
 .fin-table .barcell { width: 32%; white-space: nowrap; }
 .fin-table tr.gone td { color: #9a8a70; }
 .fin-table tr.gone em { font-size: 11px; font-style: normal; background: #ece2c8; color: #6b5a40; padding: 0 4px; border-radius: 3px; }
+.fin-table tr.split { cursor: pointer; }
+.fin-table tr.split:hover td { background: #f3ead2; }
+.fin-table .caret { display: inline-block; width: 12px; color: #8a7a5a; font-size: 10px; }
+.fin-table tr.sub td { font-size: 11.5px; color: #5b4c34; border-bottom-color: #f3ecd8; background: #faf5e8; }
+.fin-table tr.sub td:first-child { padding-left: 22px; }
 .fin-table .loss { font-size: 11px; color: var(--red); margin-left: 4px; }
 .fin-bar { display: inline-block; height: 8px; border-radius: 0 3px 3px 0; vertical-align: middle; min-width: 1px; max-width: 80%; }
 .fin-bar.inc { background: #2d6fa3; }
@@ -434,3 +440,90 @@ button.sort:focus-visible { outline: 2px solid var(--brass); outline-offset: 1px
 .deposit-label:hover, .deposit-label.on { background: #fff3c4; border-color: var(--brass); box-shadow: 0 0 0 2px rgba(201, 163, 71, 0.6); }
 .placing .deposit-label { pointer-events: none; }
 .tooltip .muted { opacity: 0.7; font-size: 11px; }
+
+/* A train's profit by load, in its panel. */
+.by-load { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; margin: 2px 0 4px; }
+.by-load td { padding: 3px 3px; vertical-align: top; }
+.by-load td small { display: block; font-size: 10.5px; color: #8a7a5a; }
+.by-load .num { text-align: right; white-space: nowrap; }
+.by-load .pos { color: #2f6b3a; font-weight: 600; }
+.by-load .neg { color: var(--red); font-weight: 600; }
+.by-load .bar { display: block; width: 70px; margin: 3px 0 0 auto; }
+.by-load .bar i { display: block; height: 6px; border-radius: 2px; background: #6c9a5a; margin-left: auto; }
+.by-load .bar i.neg { background: #c0573f; }
+
+/* A town's open order. */
+.order-box { background: #fff3d0; border: 1px solid #e3c477; border-radius: 6px; padding: 6px 8px; margin: 4px 0 8px; font-size: 12.5px; }
+.order-box .gauge { display: block; margin: 4px 0 2px; width: 100%; }
+.order-box small { display: block; color: #6b5a40; }
+
+/* A town's markets: supply against want (the gauge's mark is 100%), and the price now. */
+.demand { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; margin: 2px 0 4px; }
+.demand td { padding: 2px 3px; white-space: nowrap; }
+.demand .num { text-align: right; }
+.demand small { margin-left: 4px; font-size: 10.5px; color: #8a7a5a; }
+.demand small.up { color: #2f6b3a; }
+.demand small.down { color: var(--red); }
+.demand .gauge2 { width: 34%; }
+.demand .gauge2 span { position: relative; display: block; height: 8px; background: #ece2c8; border-radius: 3px; overflow: hidden; }
+.demand .gauge2 i { display: block; height: 100%; background: #6c9a5a; }
+.demand tr.short .gauge2 i { background: #d9a520; }
+.demand tr.glut .gauge2 i { background: #c0573f; }
+.demand .gauge2 b { position: absolute; left: 50%; top: -1px; bottom: -1px; width: 2px; background: #5b4c34; }
+
+.prices span { white-space: nowrap; margin-right: 6px; }
+.prices span.up { color: #2f6b3a; font-weight: 600; }
+.prices span.down { color: var(--red); }
+
+.empties { margin: 0 0 6px; padding-left: 16px; font-size: 11.5px; color: #7a4a2a; }
+.empties li { margin: 2px 0; }
+
+/* ---------- surveys ---------- */
+.survey-flag {
+  font: 700 11px var(--sans); color: #fff; background: #c8362a; padding: 1px 6px; border-radius: 9px;
+  border: 1.5px solid #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45); white-space: nowrap; pointer-events: none;
+}
+.survey-flag.dig { background: #5b4a8c; }
+.survey-progress { height: 8px; border-radius: 4px; background: #e6dcc2; overflow: hidden; margin: 6px 0 8px; }
+.survey-progress i { display: block; height: 100%; background: var(--brass); }
+.panel .picks li.opt .route-head { display: flex; flex-direction: row; justify-content: space-between; gap: 8px; }
+.panel .picks li.opt .cost { font-weight: 700; }
+.panel .picks li.opt em { font-style: normal; color: #6b5a40; }
+.btn-row { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0 4px; }
+.survey-note { background: #fff3d6; border: 1px solid #e3c98a; border-radius: 4px; padding: 6px 8px; font-size: 12.5px; }
+
+/* Population: top-bar figure and report */
+.stat.pop { cursor: pointer; border-radius: 4px; padding: 0 4px; min-width: 0; white-space: nowrap; display: flex; align-items: baseline; gap: 5px; }
+.stat.pop:hover, .stat.pop:focus-visible { background: rgba(246, 237, 214, 0.12); outline: none; }
+.stat.pop .pop-ico { font-size: 14px; opacity: 0.85; }
+.stat.pop i { font: 600 11.5px var(--sans); font-style: normal; opacity: 0.85; }
+.stat.pop i.up { color: #a8d8a0; }
+.stat.pop i.down { color: #ff9a8a; }
+.popchart .served { fill: none; stroke: #2d6fa3; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.popchart .dot.served { fill: #2d6fa3; }
+.pop-card .pop-wide { margin-top: 14px; }
+.pop-card .pop-wide h4 { margin: 0 0 6px; font: 700 15px var(--serif); }
+.pop-card .pop-wide h4 small { font: 400 11.5px var(--sans); color: #7a6a50; margin-left: 4px; }
+.pop-div { display: flex; width: 100%; min-width: 120px; }
+.pop-div .fin-bar { max-width: 100%; }
+.pop-div .half { flex: 1; display: flex; }
+.pop-div .half.neg { justify-content: flex-end; border-right: 1px solid #b9a77e; }
+.pop-why { margin: 0; padding-left: 18px; font-size: 12.5px; line-height: 1.45; color: #4a3c28; }
+.pop-why li { margin-bottom: 4px; }
+.pop-table td.pop-st { font-size: 12px; color: #5a4a32; max-width: 220px; }
+.pop-causes { font-size: 12px; }
+.pop-cause { display: inline-block; margin-right: 8px; white-space: nowrap; color: #2d5f8a; }
+.pop-cause.neg { color: var(--red); }
+.pop-div .fin-bar.exp { border-radius: 3px 0 0 3px; }
+
+/* A train side on in its panel: each car with how full it is. */
+.consist-view { display: flex; align-items: flex-end; padding: 6px 4px 4px; margin: 6px 0 2px; background: #f7f0de; border: 1px solid #ddd0b0; border-radius: 6px; }
+.cv-car { display: flex; flex-direction: column; align-items: center; flex: none; }
+.cv-car svg { display: block; width: 100%; height: auto; }
+.consist-view.wrap { flex-wrap: wrap; row-gap: 6px; }
+.cv-bar { display: block; width: 76%; height: 4px; margin-top: 3px; background: #e2d6b8; border-radius: 2px; overflow: hidden; }
+.cv-bar i { display: block; height: 100%; background: #2d6fa3; }
+.cv-bar i.full { background: #3f7d3a; }
+.cv-pct { font: 600 10.5px var(--sans); color: var(--ink); margin-top: 1px; line-height: 1.2; }
+.cv-pct.empty { color: #9a8a6a; font-weight: 400; }
+.cv-engine .cv-pct { font-weight: 400; color: #7a6a50; margin-top: 8px; }

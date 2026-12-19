@@ -8,7 +8,7 @@ export const DECK = SEA + 0.55; // bridge deck height over water
 export const MIN_RADIUS = 2.5;
 export const GRADE_DISPLAY = 20; // slope -> displayed percent
 export const MAX_SLOPE = 0.5; // 10% displayed
-const MAX_LEN = 45;
+export const MAX_LEN = 45;
 
 export interface TNode {
   id: number;
@@ -33,6 +33,10 @@ export interface TEdge {
   bridges: Bridge[];
   /** Tunnels through hills, over point indices [from, to]. */
   tunnels: Tunnel[];
+  /** Built on cuttings and embankments: the ground was reshaped to its bed. */
+  graded?: boolean;
+  /** Open cuts: shallow hills dug out from the top, over point indices [from, to]. */
+  cuts?: Tunnel[];
 }
 
 /** A bridge over point indices [from, to] of an edge. */
@@ -53,6 +57,8 @@ export const tunnelLength = (t: Tunnel) => (t.to - t.from) * STEP;
 /** Is point `i` of the edge underground (well inside a tunnel, away from its portals)? */
 export const underground = (e: { tunnels?: Tunnel[] }, i: number) => (e.tunnels ?? []).some((t) => i > t.from + 2 && i < t.to - 2);
 /** The edge's points out in the open (not underground). */
+/** How to get through a hill: climb it, tunnel it, or tunnel only where it is deep and dig an open cut where it is shallow. */
+export type Bore = boolean | 'cut';
 export const openPts = (e: { pts: THREE.Vector3[]; tunnels?: Tunnel[] }) => e.pts.filter((_, i) => !underground(e, i));
 
 export type Endpoint =
@@ -78,12 +84,51 @@ export interface Plan {
   sections?: { from: number; to: number; cost: number; what: string }[];
   /** Stretches steep enough to slow a train: point ranges, their steepest slope and where it is. */
   steep?: { from: number; to: number; slope: number; at: number }[];
+  /** Eased to a grade: the cuttings and embankments, what they cost, and how deep and tall they go. */
+  earth?: { cost: number; cut: number; fill: number; deepest: number; tallest: number };
+  /** Open cuts: shallow hills dug out from the top instead of tunnelled, over point indices. */
+  cuts?: Tunnel[];
+  cutLen?: number;
+  cutCost?: number;
 }
 
 /** A slope from which trains noticeably slow (2% as shown). */
 export const STEEP_SLOPE = 0.1;
 /** Stretches shorter than this are folded into their neighbour for the cost notes. */
 const MIN_SECTION = 1.2;
+
+/**
+ * Track heights eased to at most `m` per point, as near the ground (`floor`) as that allows:
+ * halfway between the lowest such line that stays on or above the ground everywhere (all
+ * embankment) and the highest that stays on or below it (all cutting), so cut and fill roughly
+ * balance. Joins with existing track keep their heights, and decks over water stay clear of it.
+ */
+function gradeProfile(floor: number[], m: number, eA: number | null, eB: number | null, wet: boolean[]): number[] {
+  const N = floor.length;
+  const lo = floor.slice(), hi = floor.slice();
+  for (let i = 1; i < N; i++) { lo[i] = Math.max(lo[i], lo[i - 1] - m); hi[i] = Math.min(hi[i], hi[i - 1] + m); }
+  for (let i = N - 2; i >= 0; i--) { lo[i] = Math.max(lo[i], lo[i + 1] - m); hi[i] = Math.min(hi[i], hi[i + 1] + m); }
+  let y = lo.map((v, i) => (v + hi[i]) / 2);
+  // A light moving average (it can't steepen the line), for gentle vertical curves.
+  for (let pass = 0; pass < 2; pass++) {
+    const t = y.slice();
+    for (let i = 0; i < N; i++) {
+      let sum = 0, c = 0;
+      for (let j = Math.max(0, i - 4); j <= Math.min(N - 1, i + 4); j++) { sum += y[j]; c++; }
+      t[i] = sum / c;
+    }
+    y = t;
+  }
+  // Within reach of each fixed end at the grade (clamping between such lines can't steepen it either).
+  for (let i = 0; i < N; i++) {
+    if (eA !== null) y[i] = Math.min(eA + m * i, Math.max(eA - m * i, y[i]));
+    if (eB !== null) y[i] = Math.min(eB + m * (N - 1 - i), Math.max(eB - m * (N - 1 - i), y[i]));
+    if (wet[i]) y[i] = Math.max(y[i], floor[i]);
+  }
+  if (eA !== null) y[0] = eA;
+  if (eB !== null) y[N - 1] = eB;
+  return y;
+}
 
 /** Runs of a plan's points steep enough to slow a train (gaps of a few points are bridged over). */
 function steepRuns(pts: THREE.Vector3[]): { from: number; to: number; slope: number; at: number }[] {
@@ -149,6 +194,8 @@ export class TrackNet {
   }
 
   addEdge(a: number, b: number, pts: THREE.Vector3[], cost: number, bridges: Bridge[] = [], tunnels: Tunnel[] = []): TEdge {
+    // Held to the precision a save keeps, so a loaded game runs exactly as this one does.
+    for (const p of pts) p.set(Math.round(p.x * 1e4) / 1e4, Math.round(p.y * 1e4) / 1e4, Math.round(p.z * 1e4) / 1e4);
     const e: TEdge = { id: this.nextId++, a, b, pts, len: pathLength(pts), maxSlope: maxSlopeOf(pts), cost, double: false, bridges, tunnels };
     this.edges.set(e.id, e);
     this.nodes.get(a)!.edges.push(e.id);
@@ -182,6 +229,8 @@ export class TrackNet {
     const e1 = this.addEdge(e.a, node.id, e.pts.slice(0, index + 1), e.cost * f, clip(e.bridges, 0, index, 0), clip(e.tunnels ?? [], 0, index, 0));
     const e2 = this.addEdge(node.id, e.b, e.pts.slice(index), e.cost * (1 - f), clip(e.bridges, index, last, index), clip(e.tunnels ?? [], index, last, index));
     e1.double = e2.double = e.double;
+    if (e.graded) e1.graded = e2.graded = true;
+    if (e.cuts?.length) { e1.cuts = clip(e.cuts, 0, index, 0); e2.cuts = clip(e.cuts, index, last, index); }
     this.splitFrom.set(e.id, [e1.id, e2.id]);
     return { node, e1, e2, removed: e };
   }
@@ -240,7 +289,7 @@ export class TrackNet {
    * direction at this endpoint, null if it is free, or 'sharp' if no
    * smooth join is possible from this direction.
    */
-  private joinTangent(ep: Endpoint, dir: THREE.Vector2, isStart: boolean): THREE.Vector2 | null | 'sharp' {
+  joinTangent(ep: Endpoint, dir: THREE.Vector2, isStart: boolean): THREE.Vector2 | null | 'sharp' {
     let cands: THREE.Vector2[] = [];
     if (ep.kind === 'node') {
       const node = this.nodes.get(ep.nodeId)!;
@@ -259,7 +308,40 @@ export class TrackNet {
     return best ?? 'sharp';
   }
 
-  plan(start: Endpoint, end: Endpoint, bridgeType = 'trestle', tunnelsOk = false): Plan {
+  /**
+   * The grade of existing track at a join, along `t` (the new track's direction of travel there):
+   * the track behind a start, or ahead of an end. Null if nothing is joined there.
+   */
+  private joinGrade(ep: Endpoint, t: THREE.Vector2, isStart: boolean): number | null {
+    const y0 = this.endpointY(ep);
+    if (y0 === null) return null;
+    const P = (q: THREE.Vector3) => v2(q.x, q.z);
+    const at = this.endpointXZ(ep);
+    let cands: THREE.Vector3[] = [];
+    if (ep.kind === 'node') {
+      cands = this.nodes.get(ep.nodeId)!.edges.map((id) => {
+        const e = this.edges.get(id)!, k = Math.min(4, e.pts.length - 1);
+        return e.a === ep.nodeId ? e.pts[k] : e.pts[e.pts.length - 1 - k];
+      });
+    } else if (ep.kind === 'edge') {
+      const p = this.edges.get(ep.edgeId)!.pts;
+      cands = [p[Math.max(0, ep.index - 4)], p[Math.min(p.length - 1, ep.index + 4)]];
+    }
+    for (const q of cands) {
+      const u = P(q).sub(at), d = u.length();
+      if (d < 1e-6) continue;
+      const c = u.dot(t) / d;
+      if (isStart && c < -0.95) return (y0 - q.y) / d;
+      if (!isStart && c > 0.95) return (q.y - y0) / d;
+    }
+    return null;
+  }
+
+  /**
+   * `from`: plan as if `start` (a free point) were the end of track just laid, arriving there
+   * heading `dir` at height `y`. Lets a survey check the next piece before the last is built.
+   */
+  plan(start: Endpoint, end: Endpoint, bridgeType = 'trestle', tunnelsOk: Bore = false, from?: { dir: THREE.Vector2; y: number; grade?: number }, grade: number | null = null): Plan {
     const hm = this.hm;
     const A = this.endpointXZ(start), Bp = this.endpointXZ(end);
     const D = Bp.clone().sub(A), L = D.length();
@@ -268,7 +350,7 @@ export class TrackNet {
     if (L < 0.5) return fail('Too short');
     const dir = D.clone().normalize();
 
-    const tA = this.joinTangent(start, dir, true);
+    const tA = from ? (from.dir.dot(dir) > 0.05 ? from.dir.clone() : 'sharp' as const) : this.joinTangent(start, dir, true);
     const tB = this.joinTangent(end, dir, false);
 
     // Cubic Bezier between endpoints, honoring join directions.
@@ -307,16 +389,19 @@ export class TrackNet {
     const wet = ground.map((g) => g < SEA + 0.25);
     const floor = ground.map((g, i) => (wet[i] ? DECK : g + 0.04));
     // Joining existing track fixes the height there; it acts as a bank.
-    const eA = this.endpointY(start), eB = this.endpointY(end);
+    const eA = from ? from.y : this.endpointY(start), eB = this.endpointY(end);
     if (eA !== null) { floor[0] = eA; wet[0] = false; }
     if (eB !== null) { floor[N - 1] = eB; wet[N - 1] = false; }
     const smooth = (fl: number[]) => {
       let s = fl.slice();
+      // The window narrows evenly towards the ends (held at the ground or the track joined), so
+      // the track ramps into them instead of stepping at the last point.
       for (let pass = 0; pass < 6; pass++) {
         const t = s.slice();
         for (let i = 1; i < N - 1; i++) {
+          const r = Math.min(6, i, N - 1 - i);
           let sum = 0, c = 0;
-          for (let j = Math.max(0, i - 6); j <= Math.min(N - 1, i + 6); j++) { sum += s[j]; c++; }
+          for (let j = i - r; j <= i + r; j++) { sum += s[j]; c++; }
           t[i] = sum / c;
           if (pass >= 3) t[i] = Math.max(t[i], fl[i]);
         }
@@ -360,20 +445,69 @@ export class TrackNet {
         i = j;
       }
     }
-    const s = smooth(floor);
+    // Eased to a grade: cut through the humps and fill the hollows, else follow the ground.
+    const graded = grade !== null && grade > 0;
+    const s = graded ? gradeProfile(floor, grade! * STEP, eA, eB, wet) : smooth(floor);
+    // Carry on at the grade of the track joined, easing into this piece's own profile: no peak or
+    // dip at the join.
+    // A loose end leaves at the lie of the land across it, so whatever is laid on from it later
+    // can carry on smoothly too.
+    const lie = (i: number, j: number) => {
+      const u = flat[i].clone().sub(flat[j]).normalize(), p = flat[i];
+      const a = hm.get(p.x - u.x, p.y - u.y), b = hm.get(p.x + u.x, p.y + u.y);
+      return Math.min(0.3, Math.max(-0.3, (Math.max(b, SEA) - Math.max(a, SEA)) / 2));
+    };
+    const gA = from ? from.grade ?? null : tA instanceof THREE.Vector2 ? this.joinGrade(start, tA, true) : eA === null && N > 4 ? -lie(0, 4) : null;
+    const gB = tB instanceof THREE.Vector2 ? this.joinGrade(end, tB, false) : eB === null && N > 4 ? lie(N - 1, N - 5) : null;
+    const M = Math.min(10, Math.floor((N - 1) / 3));
+    const easeJoins = (overWater: boolean) => {
+      if (M < 2) return;
+      const blend = (i0: number, sign: number, g: number) => {
+        const y0 = s[i0];
+        for (let k = 1; k <= M; k++) {
+          const i = i0 + sign * k, w = ((k / M) * (k / M)) * (3 - 2 * (k / M));
+          if (wet[i] && !overWater) break;
+          const along = flat[i].distanceTo(flat[i0]);
+          s[i] = (y0 + sign * g * along) * (1 - w) + s[i] * w;
+          s[i] = Math.max(s[i], floor[i]); // never into the ground, and a deck stays clear of the water
+        }
+      };
+      if (gA !== null) blend(0, 1, gA);
+      if (gB !== null) blend(N - 1, -1, gB);
+    };
+    // A loose end carries on its approach grade, and meets the ground just beyond it, rather than
+    // following a bank down (or stopping short of one) at its last step: on a low embankment, at
+    // most this far up. Track laid on from it later can then run on smoothly.
+    const LOOSE_UP = 0.45;
+    if (N > 6) {
+      const beyond = (i: number, j: number) => {
+        const u = flat[i].clone().sub(flat[j]).normalize();
+        return hm.get(flat[i].x + u.x * 0.5, flat[i].y + u.y * 0.5) + 0.04;
+      };
+      if (eA === null && !wet[0]) s[0] = Math.max(s[0], Math.min(floor[0] + LOOSE_UP, Math.max(2 * s[1] - s[2], beyond(0, 4))));
+      if (eB === null && !wet[N - 1]) s[N - 1] = Math.max(s[N - 1], Math.min(floor[N - 1] + LOOSE_UP, Math.max(2 * s[N - 2] - s[N - 3], beyond(N - 1, N - 5))));
+    }
+    easeJoins(false);
     const pts = flat.map((p, i) => new THREE.Vector3(p.x, s[i], p.y));
     // Under cover: tunnel, portal to portal.
-    const tunnels: Tunnel[] = [];
+    const tunnels: Tunnel[] = [], cuts: Tunnel[] = [];
     if (tunnelsOk) {
       for (let i = 0; i < N; i++) {
-        if (ground[i] - s[i] < 0.3) continue;
+        const under = graded ? B.CUT_TUNNEL : 0.3; // graded: shallower than this is a cutting
+        if (ground[i] - s[i] < under) continue;
         let j = i, peak = 0;
-        while (j + 1 < N && ground[j + 1] - s[j + 1] >= 0.3) j++;
+        while (j + 1 < N && ground[j + 1] - s[j + 1] >= under) j++;
         for (let k = i; k <= j; k++) peak = Math.max(peak, ground[k] - s[k]);
         // Portals where the track meets the hillside.
         let from = Math.max(0, i - 1), to = Math.min(N - 1, j + 1);
         while (from > 0 && ground[from] - s[from] > 0.05) from--;
         while (to < N - 1 && ground[to] - s[to] > 0.05) to++;
+        if (tunnelsOk === 'cut' && peak <= B.OPEN_CUT_MAX) {
+          const lc = cuts[cuts.length - 1];
+          if (lc && from - lc.to <= 3) lc.to = to; else cuts.push({ from, to });
+          i = j;
+          continue;
+        }
         const last = tunnels[tunnels.length - 1];
         if (peak >= B.TUNNEL_MIN_COVER * 0.6) { if (last && from - last.to <= 3) last.to = to; else tunnels.push({ from, to }); }
         i = j;
@@ -381,7 +515,7 @@ export class TrackNet {
     }
 
     // Bridges wherever we cross water or run high above the ground.
-    const over = ground.map((g, i) => g < SEA || s[i] - g > 0.45);
+    const over = ground.map((g, i) => g < SEA || s[i] - g > (graded ? B.FILL_MAX : 0.45));
     const bridges: Bridge[] = [];
     for (let i = 0; i < N; i++) {
       if (!over[i]) continue;
@@ -402,10 +536,12 @@ export class TrackNet {
         pts[k].y = s[k];
       }
     }
+    // A bridge starting right at a join still carries on at the joined track's grade.
+    if (bridges.some((br) => br.from < M || br.to > N - 1 - M)) { easeJoins(true); for (let k = 0; k < N; k++) pts[k].y = s[k]; }
     // Plain track and earthworks cost what the ground makes them: more through forest, rock and marsh.
     const spanned = new Uint8Array(N);
     for (const sp of [...bridges, ...tunnels]) for (let k = sp.from + 1; k <= sp.to; k++) spanned[k] = 1;
-    let ground$ = 0, landExtra = 0;
+    let ground$ = 0, landExtra = 0, cut$ = 0, cutLen = 0;
     const extraBy = new Map<string, number>();
     const bt = B.bridgeById(bridgeType);
     // The cost notes: one stretch per run of the same ground (or a bridge or tunnel).
@@ -415,6 +551,10 @@ export class TrackNet {
       if (last && last.what === what) { last.to = i; last.cost += cost; last.len += step; }
       else raw.push({ from: i - 1, to: i, cost, what, len: step, span });
     };
+    // Eased to a grade: cuttings and embankments, the earth moved for the bed and its sloping sides.
+    const earth: Plan['earth'] = graded ? { cost: 0, cut: 0, fill: 0, deepest: 0, tallest: 0 } : undefined;
+    const inCut = new Uint8Array(N);
+    for (const c of cuts) for (let k = c.from + 1; k <= c.to; k++) if (!spanned[k]) inCut[k] = 1;
     for (let i = 1; i < N; i++) {
       if (spanned[i]) continue;
       const base = pts[i].distanceTo(pts[i - 1]) * B.TRACK_PER_UNIT + Math.abs(s[i] - s[i - 1]) * B.EARTHWORK_PER_UNIT_RISE;
@@ -422,8 +562,23 @@ export class TrackNet {
       const m = li?.trackCost ?? 1;
       ground$ += base * m;
       if (li && m > 1) { landExtra += base * (m - 1); extraBy.set(li.name, (extraBy.get(li.name) ?? 0) + base * (m - 1)); }
-      addTo(i, li?.name ?? 'Track', base * m);
+      let what = li?.name ?? 'Track', dug = 0;
+      const d = s[i] - 0.04 - ground[i], depth = Math.abs(d);
+      if (inCut[i]) {
+        const step = Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
+        dug = step * B.OPEN_CUT_PER_UNIT;
+        cut$ += dug; cutLen += step;
+        what = 'Open cut';
+      } else if (earth && !wet[i] && depth >= 0.05) {
+        const step = Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
+        dug = step * depth * (0.9 + depth) * B.EARTH_PER_UNIT * m;
+        earth.cost += dug;
+        if (d < 0) { earth.cut += step; earth.deepest = Math.max(earth.deepest, depth); } else { earth.fill += step; earth.tallest = Math.max(earth.tallest, depth); }
+        if (depth >= 0.25) what = d < 0 ? 'Cutting' : 'Embankment';
+      }
+      addTo(i, what, base * m + dug);
     }
+    if (earth) earth.cost = Math.round(earth.cost / 100) * 100;
     for (const br of bridges) raw.push({ from: br.from, to: br.to, cost: bridgeLength(br) * bt.costPerUnit, what: bt.name, len: bridgeLength(br), span: true });
     for (const tu of tunnels) raw.push({ from: tu.from, to: tu.to, cost: tunnelLength(tu) * B.TUNNEL_PER_UNIT, what: 'Tunnel', len: tunnelLength(tu), span: true });
     raw.sort((a, b) => a.from - b.from);
@@ -441,10 +596,11 @@ export class TrackNet {
     const tunnelLen = tunnels.reduce((a, t) => a + tunnelLength(t), 0);
     const len = pathLength(pts);
     const maxSlope = maxSlopeOf(pts);
-    const cost = Math.round((ground$ + bridgeLen * bt.costPerUnit + tunnelLen * B.TUNNEL_PER_UNIT) / 100) * 100;
+    const cost = Math.round((ground$ + bridgeLen * bt.costPerUnit + tunnelLen * B.TUNNEL_PER_UNIT + cut$ + (earth?.cost ?? 0)) / 100) * 100;
     const landWhy = [...extraBy].sort((a, b) => b[1] - a[1])[0]?.[0];
     const plan: Plan = { pts, len, maxSlope, bridgeLen, cost, valid: true, bridges, tunnels, tunnelLen, landExtra: Math.round(landExtra / 100) * 100, landWhy,
-      sections: sections.map(({ from, to, cost, what }) => ({ from, to, cost, what })), steep: steepRuns(pts) };
+      sections: sections.map(({ from, to, cost, what }) => ({ from, to, cost, what })), steep: steepRuns(pts), earth,
+      cuts, cutLen, cutCost: Math.round(cut$ / 100) * 100 };
     const bad = (reason: string) => ({ ...plan, valid: false, reason });
 
     if (start.kind === 'node' && end.kind === 'node' && start.nodeId === end.nodeId) return bad('Pick a different end point');
@@ -460,6 +616,7 @@ export class TrackNet {
       if (ang > 1 / MIN_RADIUS) return bad('Curve too sharp');
     }
     if (maxSlope > MAX_SLOPE) return bad(`Too steep (${(maxSlope * GRADE_DISPLAY).toFixed(1)}% grade)`);
+    if (earth && earth.deepest > B.CUT_MAX) return bad(`A cutting ${earth.deepest.toFixed(1)} deep is too much: ${tunnelsOk ? 'ease to a steeper grade' : 'tunnel through, or ease to a steeper grade'}`);
     if (this.crossesTrack(pts, start, end)) return bad('Crosses existing track: join it instead');
     const longest = Math.max(0, ...bridges.map(bridgeLength));
     if (longest > bt.maxLen) return bad(`${longest.toFixed(1)} mi is too long for a ${bt.name.toLowerCase()} (max ${bt.maxLen} mi). Pick a sturdier bridge.`);

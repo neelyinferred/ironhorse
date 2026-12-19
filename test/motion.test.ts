@@ -9,14 +9,14 @@ import { demoGame, doubleAll, largestSteps, longLine, newGame, seedRandom } from
 const CAR = 0.17, ENGINE = 0.5;
 
 const scenarios: [string, () => Game][] = [
-  ['single track, end-of-line turntables', () => demoGame(1, { minDist: 35 })],
+  ['single track, end-of-line buffer stops', () => demoGame(1, { minDist: 35 })],
   ['double track, a heavy train too', () => {
     const g = demoGame(1, { minDist: 35, money: 1e8 }); doubleAll(g);
     const s = [...g.stations.keys()];
     g.buyTrain([s[1], s[0]], 'consolidation', Array(5).fill('pax'));
     return g;
   }],
-  ['double track, more trains than run-round room', () => {
+  ['double track, more trains than platforms', () => {
     const g = demoGame(1, { minDist: 35, money: 1e8 }); doubleAll(g);
     const s = [...g.stations.keys()];
     g.buyTrain([s[1], s[0]]); g.buyTrain([s[0], s[1]]);

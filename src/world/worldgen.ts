@@ -26,11 +26,40 @@ export interface Town {
   eaten?: number;
   /** Other goods taken in so far this month: gas and power used, coal, timber and furniture bought. */
   got?: Partial<Record<TownGood, number>>;
+  /** Goods supplied so far this month beyond what it wanted (sold off cheaper: it's a glut). */
+  extra?: Partial<Record<Market, number>>;
+  /** Last month: what it was supplied of each good, against what it wanted (1 = just enough). */
+  supply?: Partial<Record<Market, number>>;
   /** Last month: the share of its energy needs met by gas and by power. */
   energy?: { gas: number; power: number };
+  /** Food brought in by train so far this month. */
+  railFood?: number;
+  /** Why it grew, each month alongside history[1..] (null where no record was kept: old saves). */
+  why?: (Growth | null)[];
+}
+
+/** One month's change in a town's population, split by cause (people), with what drove it. */
+export interface Growth {
+  /** From being fed (its own plants and food brought in). */
+  food: number;
+  /** From food to spare. */
+  spare: number;
+  /** From gas and power. */
+  energy: number;
+  /** People moving in and out: the town's wander about its settled size. */
+  moved: number;
+  /** How well fed it was (1 = fully). */
+  fed: number;
+  /** The share of its food that came by train. */
+  rail: number;
+  /** The share of its energy needs met by gas and power. */
+  lit: number;
 }
 
 export type TownGood = 'gas' | 'power' | 'coal' | 'timber' | 'furniture';
+/** Goods a town buys at a price that slides with how well supplied it is. */
+export type Market = 'food' | 'coal' | 'timber' | 'furniture';
+export const MARKETS: Market[] = ['food', 'coal', 'timber', 'furniture'];
 
 export interface Tree {
   x: number;

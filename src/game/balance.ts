@@ -98,8 +98,12 @@ export interface CarType {
   capacity: number;
   unit: string;
   upkeep: number;
-  /** Freight cars: what they carry (passenger cars carry people). */
+  /** Freight cars built for one cargo: what they carry (passenger cars carry people). */
   cargo?: Cargo;
+  /** General cars: each cargo they can take, and how much of it (one cargo at a time). */
+  carries?: Partial<Record<Cargo, number>>;
+  /** Its own icon (general cars); otherwise its cargo's. */
+  icon?: string;
 }
 
 export const CAR_TYPES: CarType[] = [
@@ -110,14 +114,21 @@ export const CAR_TYPES: CarType[] = [
   { id: 'food', name: 'Food car', cost: 6_500, capacity: 40, unit: 'crates of food', upkeep: 120, cargo: 'food' },
   { id: 'coal', name: 'Coal hopper', cost: 4_500, capacity: 35, unit: 'tons of coal', upkeep: 90, cargo: 'coal' },
   { id: 'logs', name: 'Log car', cost: 4_500, capacity: 30, unit: 'tons of timber', upkeep: 90, cargo: 'timber' },
-  { id: 'boxcar', name: 'Boxcar', cost: 6_000, capacity: 30, unit: 'pieces of furniture', upkeep: 110, cargo: 'furniture' },
+  { id: 'boxcar', name: 'Boxcar', cost: 6_000, capacity: 25, unit: 'loads', upkeep: 110, icon: '📦', carries: { furniture: 25, grain: 22, food: 30 } },
+  { id: 'gondola', name: 'Gondola', cost: 5_000, capacity: 26, unit: 'tons', upkeep: 100, icon: '🪨', carries: { coal: 28, timber: 22 } },
 ];
+/** A passenger car (it carries neither one cargo nor several). */
+export const isPaxCar = (c: CarType) => !c.cargo && !c.carries;
+/** How much of a cargo one car takes (0 if it can't). */
+export const carCap = (c: CarType, cargo: Cargo) => (c.cargo === cargo ? c.capacity : c.carries?.[cargo] ?? 0);
+/** Cars that can carry a cargo: the one built for it first, then general cars. */
+export const carsFor = (cargo: Cargo) => CAR_TYPES.filter((c) => carCap(c, cargo) > 0).sort((a, b) => (a.cargo ? 0 : 1) - (b.cargo ? 0 : 1));
 /** Longest name a train can have. */
 export const TRAIN_NAME_MAX = 32;
 /** Icon for passengers, beside the cargo icons. */
 export const PAX_ICON = '👥';
 /** A car's icon: what it carries. */
-export const carIcon = (id: string) => { const c = carById(id).cargo; return c ? CARGO[c].icon : PAX_ICON; };
+export const carIcon = (id: string) => { const c = carById(id); return c.icon ?? (c.cargo ? CARGO[c.cargo].icon : PAX_ICON); };
 /** The cars of a train by kind, in the order they first appear. */
 export function carGroups(consist: string[]): { id: string; n: number }[] {
   const out: { id: string; n: number }[] = [];
@@ -125,7 +136,7 @@ export function carGroups(consist: string[]): { id: string; n: number }[] {
   return out;
 }
 /** The car that carries a cargo. */
-export const carFor = (cargo: Cargo) => CAR_TYPES.find((c) => c.cargo === cargo)!;
+export const carFor = (cargo: Cargo) => carsFor(cargo)[0];
 export const carById = (id: string) => CAR_TYPES.find((c) => c.id === id) ?? CAR_TYPES[0];
 
 export const LOCO_LEN = 1.0;
@@ -141,14 +152,11 @@ export function engineGroupLen(engineId = 'light') {
   const k = engineById(engineId).scale;
   return LOCO_LEN * k + GAP + TENDER_LEN * k;
 }
-// End-of-line stations: the tracks run on past the station point, then draw together into a
-// turntable where engines turn for the trip back.
+// End-of-line stations: each track runs on a short way past the station point to a buffer stop.
+// A train turning back has its engine changed end for end.
 export const STUB_STRAIGHT = 2.35; // room for a train to pull up an engine's length past the station point
-export const STUB_CONVERGE = 1.4; // where the tracks draw together into the turntable
-export const TURNTABLE_R = 1.15; // fits the longest engine and tender
-export const RUNAROUND_SPEED = 6; // a light engine on its own, units per day
-export const TURN_DAYS = 0.6; // half a turn of the table
-export const SWAP_DAYS = 1.5; // no room to run round: the engine is uncoupled and a fresh one couples on the far end
+export const STUB_LEN = STUB_STRAIGHT + 0.3; // where the buffer stops stand
+export const SWAP_DAYS = 1.5; // the engine uncouples and couples on again at the far end
 
 /** Station sidings are sized for a train of this many cars behind a mid-size engine. */
 export const SIDING_CARS = 5;
@@ -166,6 +174,15 @@ export const MIN_STATION_GAP = 2 * CATCHMENT;
 export const TUNNEL_PER_UNIT = 14_000;
 export const TUNNEL_UPKEEP = 40; // per unit per month
 
+// Surveys: a party walks the ground between two points and flags the best routes for new track.
+export const SURVEY_BASE = 1_500;
+export const SURVEY_PER_UNIT = 120; // per unit of straight-line distance
+export const SURVEY_DAYS = 30; // the party is out for a month, however far it goes
+export const SURVEY_MIN_DIST = 6; // shorter than this, just lay it
+/** A contract builder lays a surveyed route for its cost, plus this share of it and a flat fee. */
+export const BUILDER_SHARE = 0.2;
+export const BUILDER_BASE = 2_000;
+
 // ---- Land: the map grows a tile at a time, each dearer than the last.
 export const LAND_PRICE = 250_000;
 export const LAND_GROWTH = 1.6;
@@ -174,6 +191,18 @@ export function landPrice(bought: number): number {
   return Math.round((LAND_PRICE * Math.pow(LAND_GROWTH, bought)) / 10_000) * 10_000;
 }
 export const TUNNEL_MIN_COVER = 1;
+/** Open cuts: where the hill over a tunnel is no deeper than this, dig it out from the top instead, open to the sky. */
+export const OPEN_CUT_MAX = 2.4;
+export const OPEN_CUT_PER_UNIT = TUNNEL_PER_UNIT / 2;
+
+// Grading: cuttings through humps and embankments across hollows, to hold track to a smoother grade.
+/** Grades Lay Track can ease to, in displayed percent. */
+export const GRADE_TARGETS = [5, 3];
+/** Per unit of track, per unit of cross-section moved (depth times the bed's width plus its sloped sides). */
+export const EARTH_PER_UNIT = 3_000;
+export const FILL_MAX = 1.6; // taller than this, an embankment gives way to a bridge
+export const CUT_MAX = 2.6; // deeper than this, a cutting is too much: tunnel instead
+export const CUT_TUNNEL = 1.6; // with tunnelling on, deeper than this goes underground
 
 // Bridges: any water crossing or tall gap needs one.
 export interface BridgeType {
@@ -195,17 +224,25 @@ export const bridgeById = (id: string) => BRIDGE_TYPES.find((b) => b.id === id) 
 
 // ---- Farms, mines, forests and the plants in town
 export type Cargo = 'grain' | 'livestock' | 'fish' | 'coal' | 'timber' | 'food' | 'furniture';
+/** Every cargo, in the order they're listed. */
+export const CARGOS: Cargo[] = ['grain', 'livestock', 'fish', 'coal', 'timber', 'food', 'furniture'];
 /** What farms, fisheries, mines and logging camps produce (and plants take in). */
 export const RAW: Cargo[] = ['grain', 'livestock', 'fish', 'coal', 'timber'];
+/**
+ * Raw goods (grain, cattle, fish, coal, timber) come in big lots: a farm, ranch, fishery, mine or
+ * camp makes a three-car load in a couple of months, so one short train can clear it. Each unit is
+ * worth this many of the old small ones: in price, freight, what plants make of it and what towns use.
+ */
+export const RAW_SCALE = 4;
 export const CARGO: Record<Cargo, { name: string; unit: string; units: string; icon: string; price: number; freight: number }> = {
   // price: what a processor pays for one unit; freight: the railway's rate per unit per mile
-  grain: { name: 'Grain', unit: 'ton', units: 'tons', icon: '🌾', price: 45, freight: 1.0 },
-  livestock: { name: 'Cattle', unit: 'head', units: 'head', icon: '🐄', price: 80, freight: 1.6 },
-  fish: { name: 'Fish', unit: 'ton', units: 'tons', icon: '🐟', price: 50, freight: 1.5 },
+  grain: { name: 'Grain', unit: 'ton', units: 'tons', icon: '🌾', price: 45 * RAW_SCALE, freight: 1.0 * RAW_SCALE },
+  livestock: { name: 'Cattle', unit: 'head', units: 'head', icon: '🐄', price: 80 * RAW_SCALE, freight: 1.6 * RAW_SCALE },
+  fish: { name: 'Fish', unit: 'ton', units: 'tons', icon: '🐟', price: 50 * RAW_SCALE, freight: 1.5 * RAW_SCALE },
   // Bread, flour and meat from the plants, for towns that don't make enough of their own.
   food: { name: 'Food', unit: 'crate', units: 'crates', icon: '🧺', price: 100, freight: 1.4 },
-  coal: { name: 'Coal', unit: 'ton', units: 'tons', icon: '⚫', price: 30, freight: 0.8 },
-  timber: { name: 'Timber', unit: 'ton', units: 'tons', icon: '🪵', price: 35, freight: 1.0 },
+  coal: { name: 'Coal', unit: 'ton', units: 'tons', icon: '⚫', price: 30 * RAW_SCALE, freight: 0.8 * RAW_SCALE },
+  timber: { name: 'Timber', unit: 'ton', units: 'tons', icon: '🪵', price: 35 * RAW_SCALE, freight: 1.0 * RAW_SCALE },
   furniture: { name: 'Furniture', unit: 'piece', units: 'pieces', icon: '🪑', price: 220, freight: 2.0 },
 };
 
@@ -225,10 +262,13 @@ export type IndustryKind = 'grainfarm' | 'ranch' | 'fishery' | 'coalmine' | 'log
 /**
  * A venue draws people into its town by train. `draw`: its town's stations pull this much more of
  * the travellers boarding elsewhere; `trips`: a station with a train running to it sees this many
- * more travellers (as a share of its usual) turn up bound for the show; `ticket`: what each visitor
+ * more travellers (as a share of its usual) turn up bound for the show; `share`: of the other
+ * travellers getting off in its town, the share who take in a show; `ticket`: what each visitor
  * pays at the door (up to its `rate` of seats a month).
  */
-export interface Venue { draw: number; trips: number; ticket: number }
+export interface Venue { draw: number; trips: number; share: number; ticket: number }
+/** At most this share of the travellers getting off in a town go to its shows, however many venues it has. */
+export const VENUE_SHARE_MAX = 0.8;
 export interface IndustryType {
   id: IndustryKind;
   name: string;
@@ -258,29 +298,29 @@ export interface IndustryType {
   blurb: string;
 }
 export const INDUSTRIES: IndustryType[] = [
-  { id: 'grainfarm', name: 'Grain farm', icon: '🌾', cost: 40_000, upkeep: 700, makes: 'grain', rate: 175,
+  { id: 'grainfarm', name: 'Grain farm', icon: '🌾', cost: 40_000, upkeep: 700, makes: 'grain', rate: 175 / RAW_SCALE,
     land: { plains: 1, bottomland: 1.15, pasture: 0.45, scrub: 0.2 }, blurb: 'Fields of wheat and corn. Best on open plains and river bottomland.' },
-  { id: 'ranch', name: 'Cattle ranch', icon: '🐄', cost: 45_000, upkeep: 800, makes: 'livestock', rate: 95,
+  { id: 'ranch', name: 'Cattle ranch', icon: '🐄', cost: 45_000, upkeep: 800, makes: 'livestock', rate: 95 / RAW_SCALE,
     land: { pasture: 1, plains: 0.55, bottomland: 0.6, scrub: 0.45, marsh: 0.2 }, blurb: 'Fenced grazing and a barn. Best on green pasture.' },
-  { id: 'fishery', name: 'Fishery', icon: '🐟', cost: 35_000, upkeep: 650, makes: 'fish', rate: 120, size: 1.6,
+  { id: 'fishery', name: 'Fishery', icon: '🐟', cost: 35_000, upkeep: 650, makes: 'fish', rate: 120 / RAW_SCALE, size: 1.25,
     blurb: 'Boats, a wharf and a smokehouse on the shore. Best by open water, near fishing grounds. Fish go to a packing plant, or straight to the stores in town.' },
-  { id: 'coalmine', name: 'Coal mine', icon: '⛏️', cost: 50_000, upkeep: 900, makes: 'coal', rate: 160, size: 2,
+  { id: 'coalmine', name: 'Coal mine', icon: '⛏️', cost: 50_000, upkeep: 900, makes: 'coal', rate: 160 / RAW_SCALE, size: 2,
     land: { coal: 1, rock: 0.3 }, blurb: 'A pithead with its winding tower, an engine house and the spoil heap. Sunk in dark coal country, best by a known seam.' },
-  { id: 'logging', name: 'Logging camp', icon: '🪓', cost: 30_000, upkeep: 600, makes: 'timber', rate: 150,
+  { id: 'logging', name: 'Logging camp', icon: '🪓', cost: 30_000, upkeep: 600, makes: 'timber', rate: 150 / RAW_SCALE,
     land: { forest: 1, bottomland: 0.2, pasture: 0.1 }, blurb: 'A bunkhouse, a saw shed and log decks in a clearing. Built in thick forest. Towns burn a little timber, and a furniture factory takes far more.' },
-  { id: 'mill', name: 'Flour mill & bakery', icon: '🍞', cost: 70_000, upkeep: 1_200, takes: 'grain', rate: 150, product: 'food', yield: 1, products: { grain: 'Bread and flour' },
+  { id: 'mill', name: 'Flour mill & bakery', icon: '🍞', cost: 70_000, upkeep: 1_200, takes: 'grain', rate: 150 / RAW_SCALE, product: 'food', yield: 1 * RAW_SCALE, products: { grain: 'Bread and flour' },
     blurb: 'Grinds grain and bakes bread for the town. Built in a town.' },
-  { id: 'packer', name: 'Meat packing plant', icon: '🥩', cost: 80_000, upkeep: 1_400, takes: 'livestock', alsoTakes: { fish: 0.5 }, rate: 85, product: 'food', yield: 2, products: { livestock: 'Meat', fish: 'Tinned fish' },
+  { id: 'packer', name: 'Meat packing plant', icon: '🥩', cost: 80_000, upkeep: 1_400, takes: 'livestock', alsoTakes: { fish: 0.5 }, rate: 85 / RAW_SCALE, product: 'food', yield: 2 * RAW_SCALE, products: { livestock: 'Meat', fish: 'Tinned fish' },
     blurb: 'Turns cattle (and fish) into meat and tinned fish for the town. Built in a town.' },
-  { id: 'gasworks', name: 'Gasworks', icon: '🔥', cost: 55_000, upkeep: 700, takes: 'coal', rate: 120, product: 'gas', yield: 0.5,
+  { id: 'gasworks', name: 'Gasworks', icon: '🔥', cost: 55_000, upkeep: 700, takes: 'coal', rate: 120 / RAW_SCALE, product: 'gas', yield: 0.5 * RAW_SCALE,
     blurb: 'Bakes coal into gas for street lamps and parlour lights, stored in a round gasholder. Gas can meet up to half a town\'s need for energy; a lit town grows a little faster. Built in a town.' },
-  { id: 'power', name: 'Power station', icon: '⚡', cost: 120_000, upkeep: 1_600, takes: 'coal', rate: 150, product: 'power', yield: 1, year: 1882,
+  { id: 'power', name: 'Power station', icon: '⚡', cost: 120_000, upkeep: 1_600, takes: 'coal', rate: 150 / RAW_SCALE, product: 'power', yield: 1 * RAW_SCALE, year: 1882,
     blurb: 'Burns coal to make electricity for the whole town: lights, trams and workshops. A powered town grows much faster. Built in a town.' },
-  { id: 'furniture', name: 'Furniture factory', icon: '🪑', cost: 65_000, upkeep: 1_000, takes: 'timber', rate: 90, product: 'furniture', yield: 0.5,
+  { id: 'furniture', name: 'Furniture factory', icon: '🪑', cost: 65_000, upkeep: 1_000, takes: 'timber', rate: 90 / RAW_SCALE, product: 'furniture', yield: 0.5 * RAW_SCALE,
     blurb: 'Saws, planes and joins timber into chairs, tables and wardrobes. Its town buys what it needs; boxcars carry the rest to other towns. Built in a town.' },
-  { id: 'theatre', name: 'Theatre', icon: '🎭', cost: 60_000, upkeep: 500, rate: 150, year: 1845, venue: { draw: 0.3, trips: 0.5, ticket: 15 },
+  { id: 'theatre', name: 'Theatre', icon: '🎭', cost: 60_000, upkeep: 500, rate: 150, year: 1845, venue: { draw: 0.3, trips: 0.5, share: 0.5, ticket: 15 },
     blurb: 'Plays, concerts and music hall under a gaslit dome. People come by train from the other towns on your lines to see the shows, and buy a ticket at the door. Built in a town; your trains bring the audience.' },
-  { id: 'arena', name: 'Sports arena', icon: '🏟️', cost: 140_000, upkeep: 1_100, rate: 400, year: 1888, size: 1.7, venue: { draw: 0.6, trips: 1, ticket: 10 },
+  { id: 'arena', name: 'Sports arena', icon: '🏟️', cost: 140_000, upkeep: 1_100, rate: 400, year: 1888, size: 1.7, venue: { draw: 0.6, trips: 1, share: 0.5, ticket: 10 },
     blurb: 'Grandstands round a field for ball games, races and exhibitions. Crowds pour in by train from all along your lines on match days. Built in a town; your trains bring the crowds.' },
 ];
 export const industryById = (id: string) => INDUSTRIES.find((i) => i.id === id) ?? INDUSTRIES[0];
@@ -294,9 +334,20 @@ export const FARM_MIN_SUIT = 0.25; // poorer land than this will not do
 export const sizeOf = (kind: IndustryKind) => { const t = industryById(kind); return t.size ?? (t.makes ? FARM_SIZE : PLANT_SIZE); };
 /** A fishery needs at least this share of water around it, and does best with about FISH_GOOD_WATER. */
 export const FISH_MIN_WATER = 0.12;
+/** A fishery's wharf must reach water within this far of its buildings; farther, up to LIFT_MAX, a funicular hauls the fish up. */
+export const FISH_SHORE = 2.5;
+export const LIFT_MAX = 7;
+/** A funicular: a flat fee, per unit of incline, and per unit it climbs; and a month's upkeep per unit of incline. */
+export const LIFT_BASE = 8_000;
+export const LIFT_PER_UNIT = 2_500;
+export const LIFT_PER_RISE = 4_000;
+export const LIFT_UPKEEP = 40;
+/** What a funicular this long, climbing this high, costs to build. */
+export const liftCost = (len: number, rise: number) => Math.round((LIFT_BASE + LIFT_PER_UNIT * len + LIFT_PER_RISE * Math.max(0, rise)) / 500) * 500;
 export const FISH_GOOD_WATER = 0.45;
-/** Fish sold straight to a town's stores: a unit of food per ton, at this price. */
+/** Fish sold straight to a town's stores: FISH_FOOD units of food a ton, at this price a unit of food. */
 export const FISH_STORE_PRICE = 70;
+export const FISH_FOOD = RAW_SCALE;
 /** A raw-material site of the right kind nearby: up to this much more (times its richness). */
 export const DEPOSIT_BONUS = 0.5;
 /**
@@ -308,8 +359,8 @@ export const DEPOSIT_PATCH_MAX = 250;
 export const FISH_PATCH_MAX = 80;
 /** Off the patch, its help fades to nothing over this far (miles). */
 export const DEPOSIT_FALLOFF = 2.5;
-/** A farm stores up to this many months of output for the railway. */
-export const FARM_STORE_MONTHS = 3;
+/** A farm stores up to this many months of output for the railway (it opens with that much ready). */
+export const FARM_STORE_MONTHS = 2.5;
 /** Without a train, wagons take this share of a farm's output to the nearest plant that wants
  *  it (falling to ROAD_SHARE_FAR at ROAD_RANGE, nothing beyond)... */
 export const ROAD_SHARE = 0.25;
@@ -324,6 +375,28 @@ export const PLANT_STORE_MONTHS = 2;
 export const FOOD_PRICE = 100; // what a unit of food sells for in town
 /** Food nobody needs (a plant's surplus with no train to take it, or more than a town can eat) sells at this share. */
 export const FOOD_GLUT = 0.5;
+/**
+ * Town orders: towns your trains serve now and then ask for a good you produce, so much by a date,
+ * for a bonus. At most ORDERS_MAX open at once, a new one with ORDER_CHANCE each month; the amount
+ * is ORDER_SHARE of what your sources of it make over the months given; the bonus pays
+ * ORDER_BONUS times its usual price (on top of what it sells for), plus ORDER_BASE.
+ */
+export const ORDERS_MAX = 3;
+export const ORDER_CHANCE = 0.4;
+export const ORDER_MONTHS = [4, 6] as const;
+export const ORDER_SHARE = 0.35;
+export const ORDER_BONUS = 0.5;
+export const ORDER_BASE = 5_000;
+/** A kind of car running fuller than this on a leg, on average, isn't counted as running empty. */
+export const EMPTY_LEG = 0.1;
+/**
+ * Prices in town slide with supply (what it's had against what it wants): up to PRICE_SCARCE more
+ * when it has none, falling PRICE_GLUT_SLOPE for each 100% over, to no less than PRICE_FLOOR.
+ */
+export const PRICE_SCARCE = 0.25;
+export const PRICE_GLUT_SLOPE = 0.7;
+export const PRICE_FLOOR = 0.3;
+export const priceFactor = (supply: number) => (supply <= 1 ? 1 + PRICE_SCARCE * (1 - Math.max(0, supply)) : Math.max(PRICE_FLOOR, 1 - PRICE_GLUT_SLOPE * (supply - 1)));
 /**
  * Goods (furniture): a plant's own town gets at most this share of what it makes; the rest is
  * kept for boxcars to other towns. Unless no train comes and the store fills: then the town buys
@@ -363,12 +436,12 @@ export const GAS_SHARE = 0.5;
 export const ENERGY_PRICE = 140;
 export const ENERGY_GROWTH = 0.008;
 /** Towns burn a little timber (firewood, building), and buy some furniture, per person a month. */
-export const WOOD_PER_POP = 0.004;
-export const WOOD_STORE_PRICE = 45;
+export const WOOD_PER_POP = 0.004 / RAW_SCALE;
+export const WOOD_STORE_PRICE = 45 * RAW_SCALE;
 export const FURNITURE_PER_POP = 0.01;
 /** Towns buy a little coal for their stoves and grates, per person a month. */
-export const COAL_PER_POP = 0.005;
-export const COAL_STORE_PRICE = 40;
+export const COAL_PER_POP = 0.005 / RAW_SCALE;
+export const COAL_STORE_PRICE = 40 * RAW_SCALE;
 /** Freight loaded or unloaded per car per day. */
 export const LOAD_PER_CAR_DAY = 25;
 /** Industries count this far from a station (farms reach out to it from their fields). */
