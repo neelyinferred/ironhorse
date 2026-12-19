@@ -277,6 +277,27 @@ export function buildCoach(livery: number, len: number, wheels: Spinner[]): THRE
   return g;
 }
 
+/**
+ * A dining car: a coach with warm-lit windows (lamps on the tables), a raised clerestory along the
+ * roof and a kitchen chimney at one end.
+ */
+export function buildDiner(livery: number, len: number, wheels: Spinner[]): THREE.Group {
+  const g = buildCoach(livery, len, wheels);
+  const w = 0.32, h = 0.27, y0 = 0.17;
+  const warm = mat(0xf3cf7a, 0, 0.6, 0.55), lamp = mat(0xc0612c, 0, 0.6, 0.4);
+  for (const s of [-1, 1]) {
+    // Four wide windows over the coach's band, a lamp in each.
+    for (let k = 0; k < 4; k++) {
+      const z = (k - 1.5) * (len - 0.16) / 4;
+      box(g, 0.006, 0.06, (len - 0.16) / 4 - 0.04, warm, s * (w / 2 + 0.004), y0 + h * 0.68, z);
+      box(g, 0.004, 0.018, 0.018, lamp, s * (w / 2 + 0.008), y0 + h * 0.64, z);
+    }
+  }
+  box(g, w * 0.45, 0.045, len * 0.62, mat(SILVER_DARK, 0.35, 0.4), 0, y0 + h + 0.085, 0); // clerestory
+  cyl(g, 0.022, 0.022, 0.09, mat(IRON, 0.4), 0, y0 + h + 0.105, len * 0.4, 'y'); // kitchen chimney
+  return g;
+}
+
 const CATTLE_RED = 0x9b2f22, CATTLE_DARK = 0x6e1f17, ROOF_GREY = 0x56504a, GRAIN_GREEN = 0x3f6e3a, GRAIN_DARK = 0x2c5129, GRAIN = 0xd9b55a;
 
 /** Two trucks of two axles under a car. */

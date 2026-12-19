@@ -1,4 +1,4 @@
-import { consistViewHtml } from './consistView';
+import { consistViewHtml, consistStripHtml } from './consistView';
 import { popChartHtml, chartIndexAt } from './popChart';
 import * as THREE from 'three';
 import { Game, type Station, type Train } from '../game/game';
@@ -9,7 +9,7 @@ import { GRADE_DISPLAY, bridgeLength, type Endpoint, type Plan } from '../game/t
 import * as B from '../game/balance';
 import { landAt, landInfo, LAND, RESOURCES } from '../world/land';
 import { canBuy, surveyTile, TILE_KINDS } from '../world/expand';
-import { typeOf, isFarm, cargoOf, status, towardWater, baseRate, upkeepOf, isVenue, venueOf, type Industry } from '../game/industry';
+import { typeOf, isFarm, cargoOf, status, towardWater, baseRate, upkeepOf, isVenue, venueOf, sumMonths, type Industry, type MonthRecord } from '../game/industry';
 import { fmtMoney } from '../core/util';
 import { MAX_ROUTES, type SurveyStep } from '../game/survey';
 
@@ -50,6 +50,8 @@ export class Controller {
   /** The Station tool builds freight stops instead of stations. */
   private freightStop = false;
   private consistNote = '';
+  /** The span the farm and plant panels' "where it went" figures cover. */
+  private flowSpan: 'month' | 'year' | 'all' = 'month';
   /** Bridge style used when new track needs a bridge. */
   private bridgeType = 'trestle';
   /** Lay Track: go through big hills instead of over them. */
@@ -712,6 +714,7 @@ export class Controller {
       case 'close': this.selection = null; this.follow = null; break;
       case 'pick-industry': if (B.INDUSTRIES[id].makes) this.rawKind = B.INDUSTRIES[id].id; else this.townKind = B.INDUSTRIES[id].id; break;
       case 'select-industry': this.selection = { kind: 'industry', id }; break;
+      case 'flow-span': this.flowSpan = btn.dataset.span as 'month' | 'year' | 'all'; break;
       case 'demolish-industry': {
         const ind = game.industries.get(id);
         if (ind && confirm(`Demolish the ${typeOf(ind).name.toLowerCase()}? Half its cost (${fmtMoney(typeOf(ind).cost * (ind.level === 2 ? 2 : 1) * B.REFUND)}) comes back.`)) { game.removeIndustry(id); this.selection = null; }
@@ -840,6 +843,22 @@ export class Controller {
       <div class="row"><button class="btn danger" data-act="demolish-station" data-id="${st.id}">Demolish</button></div>`;
   }
 
+  /**
+   * The months the "where it went" figures cover, added up, with the switch between them: last
+   * month, the past twelve, or since it opened.
+   */
+  private flowHtml(ind: Industry): { rec: MonthRecord | undefined; whose: string; tabs: string; none: string } {
+    const h = ind.history, n = h.length, all = ind.months ?? n;
+    const span = this.flowSpan;
+    const rec = !n ? undefined : span === 'month' ? h[n - 1] : span === 'year' ? sumMonths(h.slice(-12)) : (ind.total ?? sumMonths(h));
+    const months = span === 'month' ? 1 : span === 'year' ? Math.min(12, n) : all;
+    const whose = span === 'month' ? "last month's" : span === 'year' ? "the past year's" : 'all its';
+    const tab = (k: typeof span, label: string) => `<button class="fin-tab${span === k ? ' on' : ''}" data-act="flow-span" data-span="${k}">${label}</button>`;
+    const note = span === 'month' ? '' : span === 'all' || months < 12 ? `${months} month${months === 1 ? '' : 's'}${span === 'all' ? '' : ' so far'}` : '';
+    const tabs = n ? `<div class="flow-tabs"><span class="fin-tabs" role="group" aria-label="Period">${tab('month', 'Last month')}${tab('year', '12 months')}${tab('all', 'All time')}</span>${note ? `<small class="muted">${note}</small>` : ''}</div>` : '';
+    return { rec, whose, tabs, none: '<p class="muted small">Its first month is under way.</p>' };
+  }
+
   /** A farm or plant: what it does, how it is doing, where its goods go. */
   private industryHtml(ind: Industry): string {
     if (isVenue(ind)) return this.venueHtml(ind);
@@ -855,11 +874,12 @@ export class Controller {
     if (isFarm(ind)) {
       const buyer = g.roadBuyer(ind);
       const verb = ({ coalmine: 'Digs', logging: 'Cuts', fishery: 'Lands', ranch: 'Raises' } as Record<string, string>)[ind.kind] ?? 'Grows';
-      const split = last ? (() => {
-        const tot = Math.max(1, last.rail + last.road + last.local);
-        return `<div class="split"><i class="rail" style="width:${(last.rail / tot) * 100}%"></i><i class="road" style="width:${(last.road / tot) * 100}%"></i><i class="local" style="width:${(last.local / tot) * 100}%"></i></div>
-          <p class="small"><span class="key rail"></span>by train ${r(last.rail)} &middot; <span class="key road"></span>by wagon ${r(last.road)} &middot; <span class="key local"></span>sold off cheap ${r(last.local)}</p>`;
-      })() : '<p class="muted small">Its first month is under way.</p>';
+      const fl = this.flowHtml(ind), f = fl.rec;
+      const split = f ? (() => {
+        const tot = Math.max(1, f.rail + f.road + f.local);
+        return `<div class="split"><i class="rail" style="width:${(f.rail / tot) * 100}%"></i><i class="road" style="width:${(f.road / tot) * 100}%"></i><i class="local" style="width:${(f.local / tot) * 100}%"></i></div>
+          <p class="small"><span class="key rail"></span>by train ${r(f.rail)} &middot; <span class="key road"></span>by wagon ${r(f.road)} &middot; <span class="key local"></span>sold off cheap ${r(f.local)}</p>`;
+      })() : fl.none;
       return `<h3>${ty.icon} ${ty.name}</h3>
         <p class="tone-${st.tone}"><b>${st.label}</b></p>
         <dl><dt>${verb}</dt><dd>${r(ind.rate)} ${c.units} a month${ind.level === 2 ? ' <small class="good">upgraded</small>' : ''}</dd>
@@ -868,7 +888,7 @@ export class Controller {
         <dt>By road</dt><dd>${buyer ? `${Math.round((B.ROAD_SHARE + (B.ROAD_SHARE_FAR - B.ROAD_SHARE) * buyer.dist / B.ROAD_RANGE) * 100)}% to ${escapeHtml(g2town(g, buyer.plant))}, ${buyer.dist.toFixed(0)} mi` : '<span class="muted">no plant in reach</span>'}</dd>
         ${ind.lift ? `<dt>Funicular</dt><dd>${ind.lift.len.toFixed(1)} mi up from the wharf <small class="muted">${fmtMoney(Math.round(ind.lift.len * B.LIFT_UPKEEP))} a month</small></dd>` : ''}
         ${money}</dl>
-        <h4>Where last month's ${c.name.toLowerCase()} went</h4>${split}
+        ${fl.tabs}<h4>Where ${fl.whose} ${c.name.toLowerCase()} went</h4>${split}
         <p class="muted small">${ty.blurb} What a train doesn't collect and wagons can't take is stored, then sold off locally for ${Math.round(B.LOCAL_SALE * 100)}% of its worth.</p>
         ${ind.level === 2 ? '' : this.upgradeHtml(ind, `Twice the size: it ${verb.toLowerCase()} ${r(ind.rate * B.PLANT_UPGRADE_FACTOR)} ${c.units} a month, and stores twice as much.`)}
         <div class="row"><button class="btn danger" data-act="demolish-industry" data-id="${ind.id}">Demolish</button></div>`;
@@ -878,11 +898,12 @@ export class Controller {
     const prod = ty.product ?? 'food', P = B.PRODUCTS[prod], per = ty.yield ?? 1;
     const energy = B.isEnergy(prod), lname = P.name.toLowerCase();
     const suppliers = c.name === 'Coal' ? 'local pits' : c.name === 'Timber' ? 'local woodcutters' : 'local farmers';
-    const split = last ? (() => {
-      const tot = Math.max(1, last.rail + last.road + last.local);
-      return `<div class="split"><i class="rail" style="width:${(last.rail / tot) * 100}%"></i><i class="road" style="width:${(last.road / tot) * 100}%"></i><i class="local" style="width:${(last.local / tot) * 100}%"></i></div>
-        <p class="small"><span class="key rail"></span>by train ${r(last.rail)} &middot; <span class="key road"></span>by wagon ${r(last.road)} &middot; <span class="key local"></span>${suppliers} ${r(last.local)}</p>`;
-    })() : '<p class="muted small">Its first month is under way.</p>';
+    const fl = this.flowHtml(ind), f = fl.rec;
+    const split = f ? (() => {
+      const tot = Math.max(1, f.rail + f.road + f.local);
+      return `<div class="split"><i class="rail" style="width:${(f.rail / tot) * 100}%"></i><i class="road" style="width:${(f.road / tot) * 100}%"></i><i class="local" style="width:${(f.local / tot) * 100}%"></i></div>
+        <p class="small"><span class="key rail"></span>by train ${r(f.rail)} &middot; <span class="key road"></span>by wagon ${r(f.road)} &middot; <span class="key local"></span>${suppliers} ${r(f.local)}</p>`;
+    })() : fl.none;
     // Other inputs (fish at a packing plant), and what each input made.
     const sides = Object.keys(ty.alsoTakes ?? {}) as B.Cargo[];
     const products = last && ty.products ? (() => {
@@ -892,11 +913,12 @@ export class Controller {
       return rows.length > 1 ? `<br><small class="muted">${rows.join(' &middot; ')}</small>` : '';
     })() : '';
     const where = town ? escapeHtml(town.name) : 'the town';
-    const outSplit = energy ? '' : last ? (() => {
-      const e = last.eaten ?? 0, sh = last.shipped ?? 0, gl = last.glut ?? 0, tot = Math.max(1, e + sh + gl);
+    const outSplit = energy ? '' : f ? (() => {
+      const e = f.eaten ?? 0, sh = f.shipped ?? 0, gl = f.glut ?? 0, tot = Math.max(1, e + sh + gl);
       return `<div class="split"><i class="eaten" style="width:${(e / tot) * 100}%"></i><i class="rail" style="width:${(sh / tot) * 100}%"></i><i class="local" style="width:${(gl / tot) * 100}%"></i></div>
-        <p class="small"><span class="key eaten"></span>${prod === 'food' ? 'eaten' : 'sold'} in town ${r(e)} &middot; <span class="key rail"></span>by train ${r(sh)} &middot; <span class="key local"></span>sold off cheap ${r(gl)}</p>`;
-    })() : '<p class="muted small">Its first month is under way.</p>';
+        <p class="small"><span class="key eaten"></span>${prod === 'food' ? 'eaten' : 'sold'} in town ${r(e)} &middot; <span class="key rail"></span>by train ${r(sh)} &middot; <span class="key local"></span>sold off cheap ${r(gl)}</p>
+        <p class="muted small">So far this month: ${prod === 'food' ? 'eaten' : 'sold'} in town ${r(Math.max(0, ind.month.eaten ?? 0))} &middot; by train ${r(ind.month.shipped ?? 0)} &middot; sold off cheap ${r(ind.month.glut ?? 0)}</p>`;
+    })() : fl.none;
     const car = B.shipped(prod) ? B.carFor(prod).name.toLowerCase() : '';
     const about = prod === 'food'
       ? `Its food feeds ${where} first, with up to ${Math.round((B.FOOD_KEEP - 1) * 100)}% more kept to spare: a well-fed town grows, a little faster with food to spare. What the town doesn't keep waits for a ${car} to carry it to another town on the line (full price, and it feeds that town too), or sells for ${Math.round(B.FOOD_GLUT * 100)}% once the store is full. A food car waiting here can also buy some of the town's own share (down to ${Math.round(B.FOOD_FLOOR * 100)}% of what it eats), so it fills; the town then grows more slowly.`
@@ -913,15 +935,15 @@ export class Controller {
       <dt>Station</dt><dd>${served}</dd>
       ${town ? `<dt>${escapeHtml(town.name)}</dt><dd>${energy ? this.energyLabel(town) : prod === 'food' ? this.fedLabel(town.fed) : `wants ${r(g.townWant(town, prod))} ${P.units} a month${B.shipped(prod) ? ` <small class="muted">(gets up to ${Math.round(B.LOCAL_GOODS_SHARE * 100)}% of what's made)</small>` : ''}`}</dd>` : ''}
       ${money}</dl>
-      <h4>Where its ${c.name.toLowerCase()} came from</h4>${split}
+      ${fl.tabs}<h4>Where ${fl.whose} ${c.name.toLowerCase()} came from</h4>${split}
       ${sides.map((sc) => {
-        const sd = last?.side?.[sc], tot = Math.max(1, (sd?.rail ?? 0) + (sd?.road ?? 0));
-        return `<h4>Where its ${B.CARGO[sc].name.toLowerCase()} came from</h4>${sd && sd.rail + sd.road > 0
+        const sd = f?.side?.[sc], tot = Math.max(1, (sd?.rail ?? 0) + (sd?.road ?? 0));
+        return `<h4>Where ${fl.whose} ${B.CARGO[sc].name.toLowerCase()} came from</h4>${sd && sd.rail + sd.road > 0
           ? `<div class="split"><i class="rail" style="width:${(sd.rail / tot) * 100}%"></i><i class="road" style="width:${(sd.road / tot) * 100}%"></i></div>
             <p class="small"><span class="key rail"></span>by train ${r(sd.rail)} &middot; <span class="key road"></span>by wagon ${r(sd.road)} ${B.CARGO[sc].units}</p>`
-          : `<p class="muted small">None last month. A fishery with a train (or wagons) brings ${B.CARGO[sc].name.toLowerCase()} here.</p>`}`;
+          : `<p class="muted small">None ${this.flowSpan === 'month' ? 'last month' : this.flowSpan === 'year' ? 'in the past year' : 'yet'}. A fishery with a train (or wagons) brings ${B.CARGO[sc].name.toLowerCase()} here.</p>`}`;
       }).join('')}
-      ${energy ? '' : `<h4>Where its ${lname} went</h4>${outSplit}`}
+      ${energy ? '' : `<h4>Where ${fl.whose} ${lname} went</h4>${outSplit}`}
       <p class="muted small">Running above ${Math.round(B.PLANT_BUSY * 100)}% busy, it expands a little each month (up to ${B.PLANT_MAX_GROWTH}&times; its first size). ${about}</p>
       ${ind.level === 2 ? '' : this.upgradeHtml(ind, `Twice the size: it takes up to ${r(ind.rate * B.PLANT_UPGRADE_FACTOR)} ${c.units} a month (and makes twice as much), and can grow to ${r(baseRate(ind) * B.PLANT_UPGRADE_FACTOR * B.PLANT_MAX_GROWTH)}.`)}
       <div class="row"><button class="btn danger" data-act="demolish-industry" data-id="${ind.id}">Demolish</button></div>`;
@@ -981,9 +1003,13 @@ export class Controller {
         <td class="gauge2"><span><i style="width:${Math.min(100, pct / 2)}%"></i><b></b></span></td>
         <td class="num">${fmtMoney(Math.round(Game.basePrice(good) * f))}<small class="${change > 0 ? 'up' : change < 0 ? 'down' : ''}">${change > 0 ? '+' : change < 0 ? '&minus;' : '±'}${Math.abs(change)}%</small></td></tr>`;
     }).join('');
+    const relief = g.foodRelief(t), home = Math.round(g.homeFed(t) * 100);
+    const reliefNote = relief >= 0.01
+      ? `<p class="small relief">🧺 Food brought by train earns <b>+${Math.round(relief * 100)}%</b> here: the town's own plants made ${home ? `only ${home}%` : 'none'} of the food it ate last month.</p>`
+      : `<p class="muted small">🧺 This town feeds itself, so food brought by train earns no premium here.</p>`;
     return `<h4>Demand <small class="muted">supplied, and the price now</small></h4>
-      <table class="demand">${rows}</table>
-      <p class="muted small">Supplied against what the town wants a month (the mark is 100%). Short of a good, it pays up to ${Math.round(B.PRICE_SCARCE * 100)}% more; past 100% it's a glut, and the price falls, to as little as ${Math.round(B.PRICE_FLOOR * 100)}%.</p>`;
+      <table class="demand">${rows}</table>${reliefNote}
+      <p class="muted small">Supplied against what the town wants a month (the mark is 100%). Short of a good, it pays up to ${Math.round(B.PRICE_SCARCE * 100)}% more; past 100% it's a glut, and the price falls, to as little as ${Math.round(B.PRICE_FLOOR * 100)}%. A town that can't feed itself pays up to ${Math.round(B.FOOD_RELIEF * 100)}% more again for food that comes by train.</p>`;
   }
 
   /**
@@ -1052,12 +1078,14 @@ export class Controller {
     const maxCars = B.ENGINES[B.ENGINES.length - 1].maxCars;
     const cars = B.CAR_TYPES.map((ct, i) => {
       const n = this.draftCounts[ct.id] ?? 0;
-      const holds = ct.carries
+      const holds = ct.service
+        ? `no seats, but riders pay ${Math.round(B.DINER_FARE * 100)}% more; worth it from 4 full coaches &middot; ${fmtMoney(ct.upkeep)}/mo`
+        : ct.carries
         ? this.orList((Object.entries(ct.carries) as [B.Cargo, number][]).map(([k, v]) => `${v} ${B.CARGO[k].units} of ${B.CARGO[k].name.toLowerCase()}`)) + ', one at a time'
         : `${ct.capacity} ${ct.unit}`;
       return `<li class="opt static"><div><b>${B.carIcon(ct.id)} ${ct.name}</b><small>${holds} &middot; ${fmtMoney(ct.cost)} each</small></div>
         <span class="stepper"><button class="mini" data-act="car-minus" data-id="${i}" ${n === 0 ? 'disabled' : ''}>&minus;</button><b>${n}</b>
-        <button class="mini" data-act="car-plus" data-id="${i}" ${total >= maxCars ? 'disabled' : ''}>+</button></span></li>`;
+        <button class="mini" data-act="car-plus" data-id="${i}" ${total >= maxCars || (ct.service && n >= 1) ? 'disabled' : ''} ${ct.service && n >= 1 ? 'title="One is enough"' : ''}>+</button></span></li>`;
     }).join('');
     const eng = B.engineById(this.draftEngine);
     const list = this.draftList();
@@ -1067,7 +1095,7 @@ export class Controller {
       <h4>Cars</h4><ul class="list picks">${cars}</ul>
       ${this.consistNote ? `<p class="note">${this.consistNote}</p>` : ''}
       ${total ? '' : '<p class="note">No cars yet: add passenger or freight cars with +.</p>'}
-      <p class="muted">Carries ${[cap ? `${cap} passengers` : '',
+      <p class="muted">Carries ${[cap ? `${cap} passengers${list.includes('diner') ? ` (and a dining car: fares +${Math.round(B.DINER_FARE * 100)}%)` : ''}` : '',
         ...B.CAR_TYPES.filter((ct) => ct.cargo).map((ct) => { const n = list.filter((c) => c === ct.id).length; return n ? `${n * ct.capacity} ${B.CARGO[ct.cargo!].units} of ${B.CARGO[ct.cargo!].name.toLowerCase()}` : ''; }),
         ...B.CAR_TYPES.filter((ct) => ct.carries).map((ct) => { const n = list.filter((c) => c === ct.id).length; return n ? `${n} ${ct.name.toLowerCase()}${n > 1 ? 's' : ''} (${this.orList(Object.keys(ct.carries!).map((k) => B.CARGO[k as B.Cargo].name.toLowerCase()))})` : ''; }),
       ].filter(Boolean).join(', ') || 'nothing'} &middot; upkeep ${fmtMoney(upkeep)}/mo.</p>
@@ -1103,11 +1131,11 @@ export class Controller {
   /** Who is aboard, by where they are going (in the order the train gets there). */
   /** What the train charges per mile, against the standard fare: its engine's speed and how punctual it has been. */
   private fareRow(t: Train): string {
-    const speed = B.speedFare(t.engine), onTime = Math.max(B.ON_TIME_MIN, t.onTime);
+    const speed = B.speedFare(t.engine), onTime = Math.max(B.ON_TIME_MIN, t.onTime), diner = B.dinerFare(t.consist);
     const pct = (x: number) => `${x >= 1 ? '+' : '\u2212'}${Math.abs(Math.round((x - 1) * 100))}%`;
     const late = t.onTime < 0.95;
-    return `<dt>Fares</dt><dd title="Fares follow distance, the engine's top speed and how punctual the train has been lately (time held at signals or waiting for the line counts as late). Riders pay ${Math.round(B.STOP_DISCOUNT * 100)}% less for each stop they sit through, up to ${Math.round((1 - B.STOP_FARE_MIN) * 100)}%.">${Math.round(speed * onTime * 100)}% of standard
-      <small class="${late ? 'warn' : 'muted'}">speed ${pct(speed)} &middot; on time ${Math.round(t.onTime * 100)}%</small></dd>`;
+    return `<dt>Fares</dt><dd title="Fares follow distance, the engine's top speed and how punctual the train has been lately (time held at signals or waiting for the line counts as late). Riders pay ${Math.round(B.STOP_DISCOUNT * 100)}% less for each stop they sit through, up to ${Math.round((1 - B.STOP_FARE_MIN) * 100)}%. A dining car puts fares up ${Math.round(B.DINER_FARE * 100)}%.">${Math.round(speed * onTime * diner * 100)}% of standard
+      <small class="${late ? 'warn' : 'muted'}">speed ${pct(speed)} &middot; on time ${Math.round(t.onTime * 100)}%${diner > 1 ? ` &middot; dining car ${pct(diner)}` : ''}</small></dd>`;
   }
 
   private boundFor(t: Train): string {
@@ -1376,7 +1404,7 @@ export class Controller {
     if (sel.kind === 'trains') {
       const rows = [...g.trains.values()].map((t) =>
         `<li class="clickable" data-act="select-train" data-id="${t.id}"><span class="swatch" style="background:#${t.livery.toString(16).padStart(6, '0')}"></span>
-         <div><b>${escapeHtml(t.name)}</b><small>${escapeHtml(t.status)}</small></div><em>${fmtMoney(t.earnings)}</em></li>`).join('');
+         <div><b>${escapeHtml(t.name)}</b><small>${escapeHtml(t.status)}</small></div><em>${fmtMoney(t.earnings)}</em>${t.consist.length ? consistStripHtml(g, t) : ''}</li>`).join('');
       return `${close}<h3>Trains</h3>
         <ul class="list">${rows || '<li class="muted">You have no trains yet.</li>'}</ul>
         <div class="row"><button class="btn primary" data-act="new-train" ${g.stations.size < 2 ? 'disabled title="Build at least two stations first"' : ''}>New train</button></div>
@@ -1452,7 +1480,7 @@ export class Controller {
         }).join('')}
         ${st.towns.length ? `<dt>Prices here</dt><dd class="prices">${MARKETS.map((good) => {
           const towns = st.towns.map((id) => g.world.towns[id - 1]).filter(Boolean);
-          const best = Math.max(...towns.map((tw) => g.marketPrice(tw, good)));
+          const best = Math.max(...towns.map((tw) => g.railPrice(tw, good)));
           const f = best / Game.basePrice(good);
           return `<span title="${B.CARGO[good].name}: ${Math.round((f - 1) * 100) >= 0 ? '+' : ''}${Math.round((f - 1) * 100)}% on the usual ${fmtMoney(Game.basePrice(good))}" class="${f > 1.05 ? 'up' : f < 0.95 ? 'down' : ''}">${B.CARGO[good].icon} ${fmtMoney(Math.round(best))}</span>`;
         }).join(' ')}</dd>` : ''}

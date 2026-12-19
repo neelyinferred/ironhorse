@@ -275,15 +275,18 @@ export function showFinance(root: HTMLElement, game: Game, onClose: () => void, 
 
   const industryTable = (tot: Totals) => {
     if (!game.industries.size && !tot.industries.size) return '<p class="muted small">You don\'t own any farms, plants or venues yet. Build one with the <b>Industry</b> tool: it sells what it makes, and gives your trains freight to carry.</p>';
-    const rows = [...tot.industries].map(([id, v]) => ({ id, name: books.industries?.[id]?.name ?? 'An industry', gone: !!books.industries?.[id]?.gone || !game.industries.has(id), ...v }));
+    // Income and costs count raw goods your farms sent your plants: a sale for one, a cost for the other.
+    const rows = [...tot.industries].map(([id, v]) => ({ id, name: books.industries?.[id]?.name ?? 'An industry', gone: !!books.industries?.[id]?.gone || !game.industries.has(id),
+      ...v, income: v.income + v.sold, costs: v.costs + v.bought, cash: { income: v.income, costs: v.costs } }));
+    const traded = rows.reduce((a, r) => a + r.sold, 0);
     if (!rows.length) return empty('income or costs from farms, plants or venues');
     const max = Math.max(...rows.map((r) => Math.abs(r.profit)));
     const pm = (v: number) => (v < 0 ? '−' + money(-v).replace('−', '') : money(v));
     order(rows, 'industries', (r, c) => (c === 'name' ? r.name : (r as never)[c]));
     return `<div class="fin-scroll"><table class="fin-table">${head('industries', [{ key: 'name', label: 'Industry' }, { key: 'income', label: 'Income', num: true }, { key: 'costs', label: 'Costs', num: true }, { key: 'profit', label: 'Profit', num: true }])}
-      ${rows.map((r) => `<tr class="${r.gone ? 'gone' : ''}"><td>${escapeHtml(r.name)}${r.gone ? ' <em>demolished</em>' : ''}</td><td class="num">${money(r.income)}</td><td class="num">${money(r.costs)}</td>
+      ${rows.map((r) => `<tr class="${r.gone ? 'gone' : ''}"><td>${escapeHtml(r.name)}${r.gone ? ' <em>demolished</em>' : ''}</td><td class="num"${r.sold > 0.5 ? ` title="${escapeHtml(`${money(r.cash.income)} sold · ${money(r.sold)} sent to your plants`)}"` : ''}>${money(r.income)}</td><td class="num"${r.bought > 0.5 ? ` title="${escapeHtml(`${money(r.cash.costs)} running costs and supplies bought · ${money(r.bought)} from your farms`)}"` : ''}>${money(r.costs)}</td>
         <td class="num ${r.profit < 0 ? 'neg' : ''}">${pm(r.profit)}</td><td class="barcell">${bar(r.profit, max, r.profit < 0 ? 'exp' : 'inc')}${r.profit < 0 ? '<span class="loss">loss</span>' : ''}</td></tr>`).join('')}
-    </table></div>`;
+    </table></div>${traded > 0.5 ? `<p class="muted small">Includes ${money(traded)} of grain, cattle, fish, coal and timber your farms sent your own plants, at the usual price: income for the farm, a supply cost for the plant. No money changes hands, so it cancels out in the totals; it shows what each one earns of the whole.</p>` : ''}`;
   };
 
   const stationTable = (tot: Totals) => {

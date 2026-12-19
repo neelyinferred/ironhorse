@@ -42,7 +42,12 @@ export const TRAIN_MAINT = 1_200;
 // Passengers
 export const CATCHMENT = 7; // station radius, world units
 export const PAX_PER_POP_PER_DAY = 0.0011; // new travellers turning up at the station
-export const FARE_PER_UNIT = 4; // $ per passenger per unit of distance (on time, no stops on the way, reference speed)
+export const FARE_PER_UNIT = 2.8; // $ per passenger per unit of distance (on time, no stops on the way, reference speed)
+/**
+ * A dining car seats no one, but riders on a train with one pay DINER_FARE more. Against a coach's
+ * fares it pays once the train has four full coaches (it costs more to run). One is enough.
+ */
+export const DINER_FARE = 0.3;
 /** Faster engines charge more: fare × (top speed ÷ REF_VMAX)^SPEED_EXP (fastest ~30% over slowest). */
 export const REF_VMAX = 2.6;
 export const SPEED_EXP = 1.5;
@@ -104,10 +109,13 @@ export interface CarType {
   carries?: Partial<Record<Cargo, number>>;
   /** Its own icon (general cars); otherwise its cargo's. */
   icon?: string;
+  /** Carries nothing: serves the passengers (the dining car). */
+  service?: boolean;
 }
 
 export const CAR_TYPES: CarType[] = [
   { id: 'pax', name: 'Passenger car', cost: 6_000, capacity: 40, unit: 'passengers', upkeep: 150 },
+  { id: 'diner', name: 'Dining car', cost: 9_000, capacity: 0, unit: 'tables', upkeep: 250, icon: '🍽️', service: true },
   { id: 'cattle', name: 'Cattle car', cost: 5_500, capacity: 20, unit: 'head of cattle', upkeep: 110, cargo: 'livestock' },
   { id: 'grain', name: 'Grain car', cost: 5_000, capacity: 30, unit: 'tons of grain', upkeep: 100, cargo: 'grain' },
   { id: 'fish', name: 'Fish car', cost: 5_500, capacity: 30, unit: 'tons of fish', upkeep: 110, cargo: 'fish' },
@@ -118,7 +126,9 @@ export const CAR_TYPES: CarType[] = [
   { id: 'gondola', name: 'Gondola', cost: 5_000, capacity: 26, unit: 'tons', upkeep: 100, icon: '🪨', carries: { coal: 28, timber: 22 } },
 ];
 /** A passenger car (it carries neither one cargo nor several). */
-export const isPaxCar = (c: CarType) => !c.cargo && !c.carries;
+export const isPaxCar = (c: CarType) => !c.cargo && !c.carries && !c.service;
+/** What a train's consist does to its fares: a dining car puts them up. */
+export const dinerFare = (consist: string[]) => (consist.includes('diner') ? 1 + DINER_FARE : 1);
 /** How much of a cargo one car takes (0 if it can't). */
 export const carCap = (c: CarType, cargo: Cargo) => (c.cargo === cargo ? c.capacity : c.carries?.[cargo] ?? 0);
 /** Cars that can carry a cargo: the one built for it first, then general cars. */
@@ -426,6 +436,12 @@ export const TOWN_GROWTH_SPARE = 0.004;
 /** A food car waiting at a plant's station can buy from the town's own share, down to this much
  *  of what it eats (it still grows, just more slowly). */
 export const FOOD_FLOOR = 0.75;
+/**
+ * Food brought by train to a town that can't feed itself pays a premium on top of the usual price:
+ * up to FOOD_RELIEF more for a town whose own plants fed none of it last month, less as they feed
+ * more of it. It rewards hauling food out to the towns that need it.
+ */
+export const FOOD_RELIEF = 0.75;
 /**
  * Energy: a town wants ENERGY_PER_POP units per person a month. Gas can meet up to GAS_SHARE of
  * it (lighting); power all of it. Energy sells at ENERGY_PRICE, and a town with all it wants grows

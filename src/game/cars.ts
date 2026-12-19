@@ -27,7 +27,7 @@ export function carLoads(t: Loaded): CarLoad[] {
   const out: CarLoad[] = t.consist.map(() => ({ load: null, n: 0, cap: 0 }));
   t.consist.forEach((id, i) => {
     const c = B.carById(id);
-    if (c.carries) return;
+    if (c.carries || c.service) return;
     const k = c.cargo ?? 'pax';
     out[i] = { load: k, n: take(k, c.capacity), cap: c.capacity };
   });

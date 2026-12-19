@@ -527,3 +527,18 @@ button.sort:focus-visible { outline: 2px solid var(--brass); outline-offset: 1px
 .cv-pct { font: 600 10.5px var(--sans); color: var(--ink); margin-top: 1px; line-height: 1.2; }
 .cv-pct.empty { color: #9a8a6a; font-weight: 400; }
 .cv-engine .cv-pct { font-weight: 400; color: #7a6a50; margin-top: 8px; }
+.relief { margin: 6px 0 0; padding: 5px 8px; border-radius: 4px; background: rgba(120, 190, 110, 0.12); }
+.relief b { color: #8fd07a; }
+.flow-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 14px 0 -4px; }
+.flow-tabs .fin-tabs { margin: 0; flex-wrap: nowrap; }
+.flow-tabs .fin-tab { padding: 3px 9px; font-size: 11.5px; white-space: nowrap; }
+.flow-tabs small { font-size: 11.5px; white-space: nowrap; }
+.cv-bar.none { background: transparent; }
+.panel .list li:has(.cv-strip) { flex-wrap: wrap; row-gap: 3px; }
+.panel .list li .cv-strip { flex: 0 0 100%; display: flex; flex-direction: row; align-items: flex-end; padding-left: 22px; box-sizing: border-box; }
+.cv-s { display: flex; flex-direction: column; align-items: center; flex: none; }
+.cv-s svg { display: block; }
+.cv-s i { display: block; width: 76%; height: 2px; margin-top: 1px; background: #e2d6b8; border-radius: 1px; overflow: hidden; }
+.cv-s i.none { background: transparent; }
+.cv-s i b { display: block; height: 100%; background: #2d6fa3; }
+.cv-s i b.full { background: #3f7d3a; }

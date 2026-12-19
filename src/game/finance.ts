@@ -41,7 +41,7 @@ export interface MonthBook {
   /** The part of `goods` your own farms, plants and mines sold where they stand (absent in older saves). */
   own?: number;
   /** Each farm, plant and venue's money in and out (absent in older saves). */
-  industries?: Record<number, { income: number; costs: number }>;
+  industries?: Record<number, { income: number; costs: number; sold?: number; bought?: number }>;
   /** Theatre and arena tickets. */
   tickets?: number;
   /** Bonuses for filling towns' orders. */
@@ -112,14 +112,15 @@ export interface Totals {
   trains: Map<number, { fares: number; upkeep: number; profit: number; miles: number; full: number; by: Map<Load, { fares: number; upkeep: number; profit: number }> }>;
   stations: Map<number, number>;
   routes: Map<string, number>;
-  industries: Map<number, { income: number; costs: number; profit: number }>;
+  /** income and costs: money; sold and bought: raw goods your farms sent your plants (in the books only); profit counts both. */
+  industries: Map<number, { income: number; costs: number; sold: number; bought: number; profit: number }>;
 }
 
 export function addUp(months: MonthBook[]): Totals {
   const upkeep = zero(UPKEEP), build = zero(BUILD);
   const trains = new Map<number, { fares: number; upkeep: number; profit: number; miles: number; full: number; by: Map<Load, { fares: number; upkeep: number; profit: number }> }>();
   const stations = new Map<number, number>(), routes = new Map<string, number>();
-  const industries = new Map<number, { income: number; costs: number; profit: number }>();
+  const industries = new Map<number, { income: number; costs: number; sold: number; bought: number; profit: number }>();
   let own = 0, fares = 0, freight = 0, goods = 0, tickets = 0, bonuses = 0, sales = 0, interest = 0, borrowed = 0, repaid = 0;
   for (const m of months) {
     fares += m.fares; sales += m.sales; freight += m.freight ?? 0; goods += m.goods ?? 0; tickets += m.tickets ?? 0; bonuses += m.bonuses ?? 0;
@@ -141,8 +142,9 @@ export function addUp(months: MonthBook[]): Totals {
     for (const [k, v] of Object.entries(m.routes)) routes.set(k, (routes.get(k) ?? 0) + v);
     own += m.own ?? 0;
     for (const [id, v] of Object.entries(m.industries ?? {})) {
-      const x = industries.get(+id) ?? { income: 0, costs: 0, profit: 0 };
-      x.income += v.income; x.costs += v.costs; x.profit = x.income - x.costs;
+      const x = industries.get(+id) ?? { income: 0, costs: 0, sold: 0, bought: 0, profit: 0 };
+      x.income += v.income; x.costs += v.costs; x.sold += v.sold ?? 0; x.bought += v.bought ?? 0;
+      x.profit = x.income + x.sold - x.costs - x.bought;
       industries.set(+id, x);
     }
   }

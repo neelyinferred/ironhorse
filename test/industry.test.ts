@@ -3,7 +3,7 @@ import { Game } from '../src/game/game';
 import { serialize, restore } from '../src/game/save';
 import { generateWorld } from '../src/world/worldgen';
 import * as B from '../src/game/balance';
-import { isFarm, depositBonus, depositPatch, depositStrength, suitability, footprint, landFit } from '../src/game/industry';
+import { isFarm, isVenue, sumMonths, depositBonus, depositPatch, depositStrength, suitability, footprint, landFit } from '../src/game/industry';
 import { LAND, RESOURCES, landAt } from '../src/world/land';
 import { findFarmSetup, findFisherySetup, layFarmLine, buildFarmDemo } from '../src/dev/farmDemo';
 import { buildDemo } from '../src/dev/demo';
@@ -291,5 +291,79 @@ describe('placing a farm, mine or camp', () => {
     (g.net as unknown as { edges: Map<number, unknown> }).edges.set(9999, { id: 9999, pts: [{ x: d.x + at * 0.75, z: d.z + at * 0.75 }] });
     expect(g.industrySite('coalmine', d.x, d.z, 0).why).toMatch(/Track/); // in the corner
     expect(g.industrySite('coalmine', d.x, d.z, Math.PI / 4).why ?? '').not.toMatch(/Track/); // turned, the corner is elsewhere
+  });
+});
+
+describe('food a train buys from a town', () => {
+  it('is shared among the plants that fed the town, so none shows it all eaten', () => {
+    seedRandom(5);
+    const g = new Game(generateWorld(VALLEY), 'T', 'fortune');
+    g.money += 1e6;
+    buildDemo(g);
+    for (const t of [...g.trains.keys()]) g.sellTrain(t);
+    const [s1, s2] = [...g.stations.values()];
+    const home = s1, town = g.world.towns[home.towns[0] - 1];
+    const build = (kind: B.IndustryKind) => {
+      for (let r = 2.5; r < B.FREIGHT_REACH - 1; r += 0.5) for (let k = 0; k < 24; k++) {
+        const x = home.x + Math.cos((k / 24) * Math.PI * 2) * r, z = home.z + Math.sin((k / 24) * Math.PI * 2) * r;
+        if (g.industrySite(kind, x, z).ok) return g.buildIndustry(kind, x, z)!;
+      }
+      throw new Error(kind);
+    };
+    const mill = build('mill'), packer = build('packer');
+    // A big hungry town: it eats all both plants make, so a food car can only buy its share.
+    town.pop = town.base = 30000;
+    for (const p of [mill, packer]) p.stock = 1e4;
+    expect(g.buyTrain([home.id, s2.id], 'mogul', ['food', 'food', 'pax'], [true, false])).not.toBeNull();
+    for (let d = 0; d < 95; d++) { mill.stock = packer.stock = 1e4; g.tick(1); }
+    const sum = (p: typeof mill) => p.history.reduce((a, m) => a + (m.shipped ?? 0), 0);
+    expect(sum(mill)).toBeGreaterThan(0);
+    expect(sum(packer)).toBeGreaterThan(0);
+  });
+});
+
+describe('food relief premium', () => {
+  it('pays more for food brought by train to a town that cannot feed itself', () => {
+    seedRandom(5);
+    const g = new Game(generateWorld(VALLEY), 'T', 'fortune');
+    g.money += 1e6;
+    buildDemo(g);
+    const st = [...g.stations.values()][0];
+    const town = g.world.towns[st.towns[0] - 1];
+    for (const id of st.towns.slice(1)) g.world.towns[id - 1].pop = 0;
+    expect(g.homeFed(town)).toBe(0);
+    expect(g.foodRelief(town)).toBeCloseTo(B.FOOD_RELIEF);
+    const sell = (n: number) => {
+      const before = g.money;
+      (g as unknown as { sellToStores: (a: typeof st, good: 'food', n: number, p: number) => number }).sellToStores(st, 'food', n, B.CARGO.food.price);
+      return g.money - before;
+    };
+    const factor = g.marketFactor(town, 'food');
+    expect(sell(10)).toBeCloseTo(10 * B.CARGO.food.price * factor * (1 + B.FOOD_RELIEF), 0);
+    expect(g.railPrice(town, 'food')).toBeGreaterThan(g.marketPrice(town, 'food'));
+    expect(g.railPrice(town, 'coal')).toBe(g.marketPrice(town, 'coal'));
+  });
+});
+
+describe('running totals', () => {
+  it('add up every month since a plant opened, past the two years kept, and survive a save', () => {
+    seedRandom(3);
+    const g = new Game(generateWorld(VALLEY), 'T', 'fortune');
+    g.money += 1e6;
+    buildFarmDemo(g);
+    const plant = [...g.industries.values()].find((i) => !isFarm(i) && !isVenue(i))!;
+    for (let d = 0; d < 30 * 28; d++) g.tick(1);
+    expect(plant.history.length).toBe(24);
+    expect(plant.months).toBeGreaterThan(24);
+    expect(plant.total!.made).toBeGreaterThan(sumMonths(plant.history).made - 1e-6);
+    const g2 = new Game(generateWorld(VALLEY), 'T', 'fortune');
+    restore(g2, JSON.parse(JSON.stringify(serialize(g, '1'))));
+    expect(g2.industries.get(plant.id)!.total!.made).toBeCloseTo(plant.total!.made);
+    // A save from before running totals starts from the months it kept.
+    const old = JSON.parse(JSON.stringify(serialize(g, '1')));
+    for (const i of old.industries) delete i.total;
+    const g3 = new Game(generateWorld(VALLEY), 'T', 'fortune');
+    restore(g3, old);
+    expect(g3.industries.get(plant.id)!.total!.made).toBeCloseTo(sumMonths(plant.history).made);
   });
 });

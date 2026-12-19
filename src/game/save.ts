@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import type { MapConfig } from '../world/regions';
 import { townRadius, type Town } from '../world/worldgen';
 import type { TileKind } from '../world/expand';
-import type { Industry } from './industry';
+import { sumMonths, type Industry } from './industry';
 import { LIVERIES, type Game, type Station, type Train } from './game';
 import type { Leg, TEdge, TNode } from './track';
 
@@ -133,7 +133,12 @@ export function restore(game: Game, d: SaveData) {
   for (const s of d.stations) game.stations.set(s.id, { ...s, dir: new THREE.Vector2(s.dir[0], s.dir[1]), towns: s.towns.slice() });
 
   game.industries.clear();
-  for (const i of d.industries ?? []) game.industries.set(i.id, structuredClone(i));
+  for (const i of d.industries ?? []) {
+    const ind = structuredClone(i);
+    // Saves from before running totals: start from the months it kept.
+    if (!ind.total) { ind.total = sumMonths(ind.history); ind.months = ind.history.length; }
+    game.industries.set(ind.id, ind);
+  }
 
   game.trains.clear();
   for (const s of d.trains) {

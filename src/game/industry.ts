@@ -47,6 +47,10 @@ export interface Industry {
   extra?: Partial<Record<B.Cargo, number>>;
   /** This month so far. */
   month: MonthRecord;
+  /** Every closed month since it opened, added up (saves from before it: the months kept). */
+  total?: MonthRecord;
+  /** How many months make up total. */
+  months?: number;
   /** Closed months, most recent last (two years kept). */
   history: MonthRecord[];
   /** Plants: how busy they have been lately (0–1). */
@@ -80,6 +84,22 @@ export const handles = (ind: Industry, cargo: B.Cargo) => { const t = typeOf(ind
 /** A plant: how much of its main input one unit of this cargo counts as. */
 export const inputPer = (ind: Industry, cargo: B.Cargo) => { const t = typeOf(ind); return t.takes === cargo ? 1 : t.alsoTakes?.[cargo] ?? 0; };
 export const emptyMonth = (): MonthRecord => ({ made: 0, rail: 0, road: 0, local: 0 });
+/** Months added up into one record (the side inputs too). */
+export function sumMonths(ms: MonthRecord[]): MonthRecord {
+  const out = emptyMonth();
+  for (const m of ms) addMonth(out, m);
+  return out;
+}
+/** Add a month into a running total. */
+export function addMonth(to: MonthRecord, m: MonthRecord) {
+  for (const k of ['made', 'rail', 'road', 'local', 'eaten', 'shipped', 'glut', 'arrived', 'shows'] as const) {
+    if (m[k] !== undefined) to[k] = (to[k] ?? 0) + m[k]!;
+  }
+  for (const [c, sd] of Object.entries(m.side ?? {}) as [B.Cargo, { rail: number; road: number; used: number }][]) {
+    const t = ((to.side ??= {})[c] ??= { rail: 0, road: 0, used: 0 });
+    t.rail += sd.rail; t.road += sd.road; t.used += sd.used;
+  }
+}
 
 /** How a plant is doing, from how busy it has been. */
 export function status(ind: Industry): { label: string; tone: 'bad' | 'warn' | 'ok' | 'good' } {

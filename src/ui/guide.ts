@@ -45,7 +45,7 @@ const STEPS: Step[] = [
     text: 'A train carries far more. Put a <b>freight stop</b> by the farm (pick it in the <b>Station</b> panel; it can go close to other stations) and a station in the plant\'s town, then run a train with the right cars: grain cars, cattle cars or fish cars.',
     done: (g) => [...g.trains.values()].some((t) => t.consist.some((c) => !B.isPaxCar(B.carById(c)) && B.carById(c).cargo !== 'food')) },
   { phase: 'Farms and food', title: 'Watch it grow',
-    text: 'Click the plant to see how busy it is and where its supplies come from; a busy plant expands. Click its town to see how well fed it is. Food the town can\'t eat can go by <b>food car</b> to feed other towns on your lines.' },
+    text: 'Click the plant to see how busy it is and where its supplies come from; a busy plant expands. Click its town to see how well fed it is. Food the town can\'t eat can go by <b>food car</b> to feed other towns on your lines, and a town with no food plant of its own pays a premium for it.' },
 ];
 
 const KEY = 'ironhorse.guide';

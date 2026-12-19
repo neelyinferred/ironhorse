@@ -25,6 +25,8 @@ const C = {
 const H = 40; // drawing height (px, also the viewBox height)
 /** Room across the panel for the train (px, about), and the smallest it is drawn before running on to a second row. */
 const FIT = 230, MIN_SCALE = 0.6;
+/** The list of trains' strip: drawn at this scale, or smaller to fit STRIP_FIT px. */
+const STRIP_SCALE = 0.4, STRIP_FIT = 228;
 const rect = (x: number, y: number, w: number, h: number, fill: string, extra = '') => `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${fill}" ${extra}/>`;
 const wheel = (x: number, r = 3.4) => `<circle cx="${x}" cy="${H - 5}" r="${r}" fill="${C.iron}"/><circle cx="${x}" cy="${H - 5}" r="${r * 0.35}" fill="#777"/>`;
 /** Underframe and two trucks under a car w wide. */
@@ -61,6 +63,16 @@ function carSvg(id: string, livery: number, cargo: B.Cargo | 'pax' | null, fill:
         if (k < seated) win += `<circle cx="${x + 2.2}" cy="18.6" r="1.4" fill="#e0b48c"/>`;
       }
       return { w, body: roofArc(C.silverDark) + rect(3, 12, w - 6, 16, C.silver, 'rx="1.5"') + win + rect(3, 23, w - 6, 1.6, hex(livery)) + under(w) };
+    }
+    case 'diner': {
+      // Wide, warm-lit windows with a lamp on each table, a clerestory roof and a kitchen vent.
+      let win = '';
+      for (let k = 0; k < 4; k++) {
+        const x = 7 + k * 10.6;
+        win += rect(x, 14.5, 8.6, 7, '#f3cf7a', 'rx="1"') + `<circle cx="${x + 4.3}" cy="19" r="1.1" fill="#c0612c"/>`;
+      }
+      return { w, body: roofArc(C.silverDark) + rect(14, 7.5, w - 28, 3.5, C.silverDark, 'rx="1"') + rect(w - 12, 6, 3, 4, C.iron) +
+        rect(3, 12, w - 6, 16, C.silver, 'rx="1.5"') + win + rect(3, 23, w - 6, 1.6, hex(livery)) + under(w) };
     }
     case 'cattle': {
       let slats = '';
@@ -121,6 +133,30 @@ function tenderSvg(livery: number): { w: number; body: string } {
   return { w, body: heap(4, w - 4, 15, 0.7, C.coal) + rect(3, 14, w - 6, 13, C.black, 'rx="1"') + rect(3, 22, w - 6, 1.4, hex(livery)) + rect(2, H - 12, w - 4, 3, C.black) + wheel(9) + wheel(w - 9) };
 }
 
+/**
+ * A small strip of the train for the list of trains: each car drawn small, with a thin bar for how
+ * full it is (the figures are in each car's tooltip). An engine and eight cars fit across the panel;
+ * the scale is the same for every train, so cars line up from row to row.
+ */
+export function consistStripHtml(game: Game, t: Train): string {
+  const loads = game.carLoads(t);
+  const eng = engineSvg(t.engine, t.livery), tend = tenderSvg(t.livery);
+  const cars = loads.map((l) => {
+    const car = B.carById(l.car), fill = l.cap > 0 ? Math.min(1, l.n / l.cap) : 0, pct = Math.round(fill * 100);
+    const what = car.service ? `riders on this train pay ${Math.round(B.DINER_FARE * 100)}% more`
+      : l.cargo === 'pax' ? `${Math.floor(l.n)} of ${l.cap} passengers (${pct}% full)`
+      : l.cargo ? `${Math.round(l.n)} of ${l.cap} ${B.CARGO[l.cargo].units} of ${B.CARGO[l.cargo].name.toLowerCase()} (${pct}% full)`
+      : 'empty';
+    return { p: carSvg(l.car, t.livery, l.cargo, fill), pct, service: !!car.service, title: `${car.name}: ${what}` };
+  });
+  const total = eng.w + tend.w + cars.reduce((a, c) => a + c.p.w, 0);
+  const k = Math.min(STRIP_SCALE, STRIP_FIT / total);
+  const svg = (p: { w: number; body: string }) => `<svg viewBox="0 0 ${p.w} ${H}" width="${(p.w * k).toFixed(1)}" height="${(H * k).toFixed(1)}" aria-hidden="true">${p.body}</svg>`;
+  return `<div class="cv-strip" role="img" aria-label="${escapeHtml(`${loads.length} cars: ${cars.map((c) => (c.service ? 'dining car' : `${c.pct}%`)).join(', ')}`)}">
+    <span class="cv-s">${svg(eng)}</span><span class="cv-s">${svg(tend)}</span>${cars.map((c) =>
+      `<span class="cv-s" title="${escapeHtml(c.title)}">${svg(c.p)}<i class="${c.service ? 'none' : ''}"><b style="width:${c.pct}%" class="${c.pct >= 100 ? 'full' : ''}"></b></i></span>`).join('')}</div>`;
+}
+
 /** The train side on, with each car's load as a share of what it holds. */
 export function consistViewHtml(game: Game, t: Train): string {
   const loads = game.carLoads(t);
@@ -134,13 +170,17 @@ export function consistViewHtml(game: Game, t: Train): string {
   const svg = (p: { w: number; body: string }) => `<svg viewBox="0 0 ${p.w} ${H}" aria-hidden="true">${p.body}</svg>`;
   const cars = drawn.map(({ l, fill, p }) => {
     const car = B.carById(l.car), pct = Math.round(fill * 100);
+    if (car.service) {
+      return `<div class="cv-car" style="${size(p.w)}" title="${escapeHtml(`${car.name}: riders on this train pay ${Math.round(B.DINER_FARE * 100)}% more`)}">${svg(p)}
+      <span class="cv-bar none"></span><span class="cv-pct muted">+${Math.round(B.DINER_FARE * 100)}%</span></div>`;
+    }
     const what = l.cargo === 'pax' ? `${Math.floor(l.n)} of ${l.cap} passengers`
       : l.cargo ? `${Math.round(l.n)} of ${l.cap} ${B.CARGO[l.cargo].units} of ${B.CARGO[l.cargo].name.toLowerCase()}`
       : 'empty, free for any load it carries';
     return `<div class="cv-car" style="${size(p.w)}" title="${escapeHtml(`${car.name}: ${what} (${pct}% full)`)}">${svg(p)}
       <span class="cv-bar"><i style="width:${pct}%" class="${pct >= 100 ? 'full' : ''}"></i></span><span class="cv-pct ${pct === 0 ? 'empty' : ''}">${pct}%</span></div>`;
   }).join('');
-  return `<div class="consist-view${wrap ? ' wrap' : ''}" role="img" aria-label="${escapeHtml(`${B.engineById(t.engine).name} with ${loads.length} cars: ${loads.map((l) => `${Math.round(l.cap ? (l.n / l.cap) * 100 : 0)}%`).join(', ')}`)}">
+  return `<div class="consist-view${wrap ? ' wrap' : ''}" role="img" aria-label="${escapeHtml(`${B.engineById(t.engine).name} with ${loads.length} cars: ${loads.map((l) => (B.carById(l.car).service ? 'dining car' : `${Math.round(l.cap ? (l.n / l.cap) * 100 : 0)}%`)).join(', ')}`)}">
     <div class="cv-car cv-engine" style="${size(eng.w)}" title="${escapeHtml(B.engineById(t.engine).name)}">${svg(eng)}<span class="cv-pct muted">engine</span></div>
     <div class="cv-car cv-engine" style="${size(tend.w)}">${svg(tend)}<span class="cv-pct">&nbsp;</span></div>${cars}</div>`;
 }

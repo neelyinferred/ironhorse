@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll } from 'vitest';
+import { isFarm } from '../src/game/industry';
 import { addUp, monthsIn } from '../src/game/finance';
 import { serialize, restore } from '../src/game/save';
 import { Game } from '../src/game/game';
@@ -131,6 +132,19 @@ describe('farms, plants and venues in the books', () => {
     expect(all.own).toBeLessThanOrEqual(all.goods + 1e-6);
     expect(income).toBeCloseTo(all.own + all.tickets, 4);
     expect(costs).toBeCloseTo(all.upkeep.industries + all.upkeep.supplies, 4);
+    // Raw goods your farms sent your plants: a sale for each farm, a cost for each plant, cancelling out.
+    let sold = 0, bought = 0, profit = 0;
+    for (const v of all.industries.values()) { sold += v.sold; bought += v.bought; profit += v.profit; }
+    expect(sold).toBeGreaterThan(0);
+    expect(sold).toBeCloseTo(bought, 4);
+    expect(profit).toBeCloseTo(income - costs, 4);
+    for (const [id, v] of all.industries) {
+      const ind = g.industries.get(id);
+      if (ind && isFarm(ind)) expect(v.bought).toBe(0);
+      if (ind && !isFarm(ind)) expect(v.sold).toBe(0);
+    }
+    // A farm that ships to your plants now shows a profit on it.
+    expect([...all.industries].some(([id, v]) => isFarm(g.industries.get(id)!) && v.sold > 0 && v.profit > 0)).toBe(true);
     // Demolished: still in the books, marked gone.
     const id = [...g.industries.keys()][0];
     g.removeIndustry(id);

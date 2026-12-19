@@ -351,6 +351,9 @@ function start(cfg: MapConfig, company: string, save?: SaveData | string) {
   }
   const selInd = P.get('selind');
   if (selInd !== null) { const ind = [...game.industries.values()][Number(selInd)]; if (ind) c.selection = { kind: 'industry', id: ind.id }; }
+  // ?flow=year|all sets the span a farm or plant panel's "where it went" figures cover.
+  const flow = P.get('flow');
+  if (flow) (c as unknown as { flowSpan: string }).flowSpan = flow;
   // ?selst=N opens the Nth station's panel (0-based).
   const selSt = P.get('selst');
   if (selSt !== null) { const st = [...game.stations.values()][Number(selSt)]; if (st) c.selection = { kind: 'station', id: st.id }; }
