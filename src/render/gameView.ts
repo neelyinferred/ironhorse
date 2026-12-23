@@ -30,8 +30,14 @@ import { fmtMoney } from '../core/util';
 /** Everything 3D for a running game, kept in sync with game events. */
 const PAX_PER_WALKER = 2;
 
-/** How far trees and houses keep back from the middle of new track (narrower track, nearer). */
-const TRACK_CLEAR = { trees: 0.6 * B.RAIL_SCALE + 0.2, double: 0.9 * B.RAIL_SCALE + 0.25, houses: 0.55 * B.RAIL_SCALE + 0.15 };
+/**
+ * How far a tree's or house's centre keeps back from the middle of track: half the track's width
+ * (it goes with the railway's scale) and the tree's or house's own (it doesn't).
+ */
+const TRACK_CLEAR = {
+  trees: 0.25 * B.RAIL_SCALE + 0.4, double: 0.55 * B.RAIL_SCALE + 0.4,
+  houses: 0.25 * B.RAIL_SCALE + 0.38, sidingTrees: 0.25 * B.RAIL_SCALE + 0.3, sidingHouses: 0.25 * B.RAIL_SCALE + 0.38,
+};
 
 export class GameView {
   view: View;
@@ -587,7 +593,7 @@ export class GameView {
   private rebuildSidings() {
     const g = this.game, paths: THREE.Vector3[][] = [], crossings: THREE.Vector3[][] = [];
     const a = B.XO_START, b = B.XO_END;
-    const clear = (pts: THREE.Vector3[]) => { this.forest.clearNear(pts, 0.5 * B.RAIL_SCALE + 0.2); this.houses.clearNear(pts, 0.45 * B.RAIL_SCALE + 0.15); };
+    const clear = (pts: THREE.Vector3[]) => { this.forest.clearNear(pts, TRACK_CLEAR.sidingTrees); this.houses.clearNear(pts, TRACK_CLEAR.sidingHouses); };
     for (const st of g.stations.values()) {
       const node = g.net.nodes.get(st.nodeId);
       if (!node || !node.edges.length) continue;

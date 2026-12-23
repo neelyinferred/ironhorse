@@ -158,7 +158,7 @@ export const carById = (id: string) => CAR_TYPES.find((c) => c.id === id) ?? CAR
  * The size of everything on the railway (engines, cars, track gauge, double-track spacing,
  * station layouts, signals, bridges) against the map. Trains and track were first drawn at 1.
  */
-export const RAIL_SCALE = 0.6;
+export const RAIL_SCALE = 0.5;
 export const LOCO_LEN = 1.0 * RAIL_SCALE;
 export const TENDER_LEN = 0.6 * RAIL_SCALE;
 export const CAR_LEN = 0.9 * RAIL_SCALE;
