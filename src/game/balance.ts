@@ -585,5 +585,9 @@ export const LOAD_PER_CAR_DAY = 25;
 export const FREIGHT_REACH = CATCHMENT + 1.5;
 /** A freight stop serves farms and plants whose land comes this close to it. */
 export const STOP_REACH = 4.5;
+/** A farm or mine whose land comes this close to one a freight stop already serves loads there too (next door, sharing the siding). */
+export const STOP_NEIGHBOR = 2;
 /** Freight stops need only this much room from any other station or stop. */
 export const FREIGHT_STOP_GAP = 4;
+/** A freight stop can be moved this far along its track (miles), to line it up with its farms. */
+export const STOP_MOVE_MAX = 3;

@@ -70,6 +70,8 @@ export class Controller {
   }
   /** A farm, mine or plant being moved (and upgraded on the way, if asked): placed with the build tool. */
   private moving: { id: number; upgrade: boolean } | null = null;
+  /** Moving this freight stop along its track (the Station tool, picking the new spot). */
+  private movingStop: number | null = null;
   /** The Station tool builds freight stops instead of stations. */
   private freightStop = false;
   private consistNote = '';
@@ -208,7 +210,7 @@ export class Controller {
   }
 
   setTool(t: Tool) {
-    this.moving = null; // (a move sets it again after picking the tool)
+    this.moving = null; this.movingStop = null; // (a move sets it again after picking the tool)
     this.tool = t;
     // Site icons are clickable when inspecting; when building, clicks go through them to the map.
     document.body.classList.toggle('placing', t !== 'inspect');
@@ -229,6 +231,7 @@ export class Controller {
 
   private cancel() {
     if (this.moving) { const id = this.moving.id; this.setTool('inspect'); this.selection = { kind: 'industry', id }; this.renderPanel(true); return; }
+    if (this.movingStop !== null) { const id = this.movingStop; this.setTool('inspect'); this.selection = { kind: 'station', id }; this.renderPanel(true); return; }
     if (this.tool === 'survey' && this.surveyStart) { this.surveyStart = null; this.hoverDirty = true; this.renderPanel(true); return; }
     if (this.tool === 'track' && this.trackStart) { this.trackStart = null; this.plan = null; this.gv.track.showPreview(null, true); this.hoverDirty = true; return; }
     if (this.tool !== 'inspect') { this.setTool('inspect'); return; }
@@ -432,7 +435,8 @@ export class Controller {
         if (ty.nearTown && where.town) lines.push(`Carts take up to ${Math.round(B.GARDEN_LOCAL * 100)}% to market in <b>${escapeHtml(where.town.name)}</b> (as much as it still wants to eat)`);
         if (!(ty.nearTown && !buyer)) lines.push(buyer ? `Wagons take ${Math.round(B.ROAD_SHARE * 100 - (B.ROAD_SHARE - B.ROAD_SHARE_FAR) * 100 * buyer.dist / B.ROAD_RANGE)}% to the ${typeOf(buyer.plant).name.toLowerCase()} in ${escapeHtml(g2town(game, buyer.plant))}, ${buyer.dist.toFixed(0)} mi` : `<span class="err">No ${plants.join(' or ')} within ${B.ROAD_RANGE} mi by road</span>`);
         const st = [...game.stations.values()].find((s) => game.serves(s, fake));
-        lines.push(st ? `Trains can collect at ${escapeHtml(st.name)}` : `<i>No station in reach: for trains, put a freight stop by the fields</i>`);
+        const via = st && game.nextDoor(st, fake);
+        lines.push(st ? `Trains can collect at ${escapeHtml(st.name)}${via ? `, next door to your ${typeOf(via).name.toLowerCase()}` : ''}` : `<i>No station in reach: for trains, put a freight stop by the fields, or right next to a farm or mine that has one</i>`);
       } else {
         lines.push(`In <b>${escapeHtml(where.town!.name)}</b> &middot; takes up to ${Math.round(where.rate!)} ${cargo.units} a month`);
         const farms = [...game.industries.values()].filter((f) => isFarm(f) && (cargoOf(f) === ty.takes || ty.alsoTakes?.[cargoOf(f)] !== undefined) && Math.hypot(f.x - p.x, f.z - p.z) <= B.ROAD_RANGE).length;
@@ -453,6 +457,19 @@ export class Controller {
     this.hoverEp = ep;
     const snapped = ep.kind !== 'free';
     gv.setCursor(this.epPos(ep), snapped ? 0x7cf07c : 0xffffff, snapped ? 1 : 0.7);
+
+    if (this.tool === 'station' && this.movingStop !== null) {
+      const st = game.stations.get(this.movingStop);
+      if (!st) { this.setTool('inspect'); return; }
+      const pos = this.epPos(ep);
+      gv.setRing(pos.x, pos.z, B.STOP_REACH);
+      if (!snapped) { hud.tooltip(`Click on ${escapeHtml(st.name)}'s track, up to ${B.STOP_MOVE_MAX} mi either way`, x, y, true); return; }
+      const ok = game.stopMoveCheck(st.id, ep);
+      if ('why' in ok) { hud.tooltip(escapeHtml(ok.why), x, y, true); return; }
+      const inds = [...game.industries.values()].filter((i) => game.serves({ x: pos.x, z: pos.z, freight: true }, i));
+      hud.tooltip(`Move ${escapeHtml(st.name)} ${ok.dist.toFixed(1)} mi along the track: <b>${fmtMoney(ok.cost)}</b><br>${inds.length ? 'Loads at ' + inds.map((i) => `${typeOf(i).icon} ${typeOf(i).name.toLowerCase()}`).join(', ') : `<i>No farm or plant within ${B.STOP_REACH} mi here</i>`}`, x, y, !inds.length);
+      return;
+    }
 
     if (this.tool === 'station') {
       const pos = this.epPos(ep);
@@ -627,6 +644,12 @@ export class Controller {
         break;
       }
       case 'station': {
+        if (this.movingStop !== null) {
+          const id = this.movingStop;
+          if (this.hoverEp && game.moveStation(id, this.hoverEp)) { this.setTool('inspect'); this.selection = { kind: 'station', id }; this.renderPanel(true); }
+          this.hoverDirty = true;
+          break;
+        }
         if (this.hoverEp) game.buildStation(this.hoverEp, this.freightStop);
         this.hoverDirty = true;
         break;
@@ -799,6 +822,8 @@ export class Controller {
         break;
       }
       case 'demolish-station': game.removeStation(id); this.selection = null; break;
+      case 'cancel-move-stop': { const sid = this.movingStop; this.setTool('inspect'); if (sid !== null) this.selection = { kind: 'station', id: sid }; this.renderPanel(true); return; }
+      case 'move-stop': this.setTool('station'); this.freightStop = true; this.movingStop = id; this.renderPanel(true); return;
       case 'add-platform': game.addPlatformTrack(id); break;
       case 'close': this.selection = null; this.follow = null; break;
       case 'cancel-move': this.cancel(); break;
@@ -964,11 +989,12 @@ export class Controller {
       <h4>Businesses served</h4>
       ${inds.length ? `<ul class="list plain">${inds.map((i) => {
         const c = B.CARGO[cargoOf(i)];
-        const note = this.industryNote(i);
+        const via = g.nextDoor(st, i);
+        const note = this.industryNote(i) + (via ? ` &middot; next door to the ${typeOf(via).name.toLowerCase()}` : '');
         return `<li class="clickable" data-act="select-industry" data-id="${i.id}">${typeOf(i).icon} ${typeOf(i).name} <small>${note}</small></li>`;
       }).join('')}</ul>` : `<p class="muted small">None yet. Build a farm, mine or logging camp (or a plant) within ${B.STOP_REACH} mi.</p>`}
       <h4>Trains stopping</h4><ul class="list plain">${trains || '<li class="muted">None. Add this stop to a train\'s route, with freight cars to match.</li>'}</ul>
-      <div class="row"><button class="btn danger" data-act="demolish-station" data-id="${st.id}">Demolish</button></div>`;
+      <div class="row"><button class="btn" data-act="move-stop" data-id="${st.id}">Move along the track &middot; ${fmtMoney(this.game.stopMoveCost(st))}</button><button class="btn danger" data-act="demolish-station" data-id="${st.id}">Demolish</button></div>`;
   }
 
   /**
@@ -1504,6 +1530,13 @@ export class Controller {
         ${editing ? '' : this.consistHtml(null)}
         <div class="row">${action}<button class="btn" data-act="cancel-route">Cancel</button></div>
         ${why ? `<p class="muted small">${why}</p>` : ''}`;
+    }
+    if (this.tool === 'station' && this.movingStop !== null) {
+      const st = this.game.stations.get(this.movingStop);
+      if (st) return `<h3>Move ${escapeHtml(st.name)}</h3>
+        <p class="muted">Click a spot on its track, up to ${B.STOP_MOVE_MAX} mi either way, to move it there for ${fmtMoney(this.game.stopMoveCost(st))}. The ring shows the farms and plants it would reach.</p>
+        <p class="muted small">Its name, its trains and its records go with it. Trains on their way to it run on to the new spot.</p>
+        <div class="row"><button class="btn" data-act="cancel-move-stop">Cancel</button></div>`;
     }
     if (this.tool === 'station') {
       const opts = [

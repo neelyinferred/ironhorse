@@ -3,7 +3,7 @@ import type { World, Town, TownGood, Market } from '../world/worldgen';
 import { RESOURCES, type Deposit } from '../world/land';
 import { addTile, canBuy, surveyTile, TILE_KINDS, type TileKind } from '../world/expand';
 import { townRadius, MARKETS } from '../world/worldgen';
-import { TrackNet, legPos, legSlope, legSpeedCap, bridgeLength, tunnelLength, LANE, type Endpoint, type Leg, type Plan, type TEdge } from './track';
+import { TrackNet, legPos, legSlope, legSpeedCap, bridgeLength, tunnelLength, LANE, type Endpoint, type Leg, type Plan, type TEdge, type TNode } from './track';
 import { BlockSystem, throatKey, type Run, type Section } from './blocks';
 import * as B from './balance';
 import { newBooks, newMonth, routeKey, addUp, type Books, type BuildKey } from './finance';
@@ -251,6 +251,10 @@ export interface TownAdvice { key: string; problem: string; fix: string }
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const COMPASS = ['East', 'South', 'West', 'North'];
+
+/** The widest a farm or mine's land gets (half-width, fully upgraded). */
+let farmHalf = 0;
+const maxFarmHalf = () => farmHalf ||= Math.max(...B.INDUSTRIES.filter((t) => t.makes).map((t) => B.sizeOf(t.id) * B.levelScale(B.maxLevel(t.id))));
 
 export class Game {
   net: TrackNet;
@@ -663,11 +667,35 @@ export class Game {
    * Whether a station handles an industry's freight. A station reaches out a long way, as farms
    * cart their crop to it; a freight stop serves only the land right by it.
    */
-  serves(st: { x: number; z: number; freight?: boolean }, ind: { kind: B.IndustryKind; x: number; z: number; level?: number }): boolean {
+  serves(st: { x: number; z: number; freight?: boolean }, ind: { kind: B.IndustryKind; x: number; z: number; level?: number; id?: number }): boolean {
     const d = Math.hypot(ind.x - st.x, ind.z - st.z);
     if (!st.freight) return d <= B.FREIGHT_REACH;
     const half = B.sizeOf(ind.kind) * scaleOf(ind);
-    return d <= half + B.STOP_REACH;
+    if (d <= half + B.STOP_REACH) return true;
+    return this.besideServed(st, ind, half, d) !== null;
+  }
+
+  /**
+   * A farm or mine just past a freight stop's reach still loads there when it sits right next to
+   * one the stop does reach: the neighbour it shares the siding with (one step only, no chains).
+   */
+  /** The neighbour a freight stop reaches an industry through, if it is only served by being next door. */
+  nextDoor(st: { x: number; z: number; freight?: boolean }, ind: Industry): Industry | null {
+    if (!st.freight) return null;
+    const half = B.sizeOf(ind.kind) * scaleOf(ind), d = Math.hypot(ind.x - st.x, ind.z - st.z);
+    return d <= half + B.STOP_REACH ? null : this.besideServed(st, ind, half, d);
+  }
+
+  besideServed(st: { x: number; z: number }, ind: { kind: B.IndustryKind; x: number; z: number; level?: number; id?: number }, half = B.sizeOf(ind.kind) * scaleOf(ind), d = Math.hypot(ind.x - st.x, ind.z - st.z)): Industry | null {
+    if (!B.industryById(ind.kind).makes) return null;
+    if (d > half + B.STOP_REACH + 2 * maxFarmHalf() + B.STOP_NEIGHBOR) return null; // too far for any neighbour to bridge
+    for (const o of this.industries.values()) {
+      if (o === ind || o.id === ind.id || !isFarm(o)) continue;
+      const oh = B.sizeOf(o.kind) * scaleOf(o);
+      if (Math.hypot(o.x - st.x, o.z - st.z) > oh + B.STOP_REACH) continue;
+      if (Math.hypot(o.x - ind.x, o.z - ind.z) <= oh + half + B.STOP_NEIGHBOR) return o;
+    }
+    return null;
   }
 
   /** What a freight stop looks like: a grain elevator, stock pens, both, a fish house, a coal tipple, a log dock, or a goods shed. */
@@ -1759,6 +1787,28 @@ export class Game {
       nodeId = node.id;
     }
     const node = this.net.nodes.get(nodeId)!;
+    const dir = this.faceStation(node, freight);
+    const towns = freight ? [] : this.servedTowns(node.x, node.z);
+    const st: Station = {
+      id: this.nextId++, nodeId, name: this.stationName(node.x, node.z, freight),
+      x: node.x, y: node.y, z: node.z, dir, towns: towns.map((t) => t.id), waiting: 0,
+    };
+    if (freight) st.freight = true;
+    node.stationId = st.id;
+    this.stations.set(st.id, st);
+    this.updateLoops(); // face it so its loop lines up with any close neighbour
+    this.spend(cost, 'stations');
+    this.books.stations[st.id] = { name: st.name };
+    this.emit({ type: 'stationAdded', station: st });
+    if (freight) {
+      if (!this.industriesAt(st).length) this.message(`${st.name} has no farm or plant beside it yet: build one within ${B.STOP_REACH} mi`, 'info');
+    } else if (!towns.length) this.message(`${st.name} has no town nearby, so no passengers will use it`, 'info');
+    this.netChanged();
+    return st;
+  }
+
+  /** Which way a new station at this node runs: its buildings stand on the left of it. */
+  private faceStation(node: TNode, freight: boolean): THREE.Vector2 {
     const dir = new THREE.Vector2(1, 0);
     if (node.edges.length) {
       dir.copy(this.net.leavingDir(node.id, this.net.edges.get(node.edges[0])!));
@@ -1785,23 +1835,112 @@ export class Game {
       };
       if (rough(-1) < rough(1) - 0.5) dir.negate();
     }
-    const towns = freight ? [] : this.servedTowns(node.x, node.z);
-    const st: Station = {
-      id: this.nextId++, nodeId, name: this.stationName(node.x, node.z, freight),
-      x: node.x, y: node.y, z: node.z, dir, towns: towns.map((t) => t.id), waiting: 0,
+    return dir;
+  }
+
+  /** What moving a freight stop costs. */
+  stopMoveCost(st: Station): number { return Math.round(this.stationCost(st) * B.MOVE_COST / 100) * 100; }
+
+  /**
+   * Could this freight stop move to that spot on its track? It goes a short way along the line
+   * it is on (at most STOP_MOVE_MAX by track), not onto a junction or too near another stop.
+   * Returns why not, or how far along the track it would go.
+   */
+  stopMoveCheck(id: number, ep: Endpoint): { why: string } | { dist: number; cost: number } {
+    const st = this.stations.get(id);
+    if (!st?.freight) return { why: 'Only freight stops can be moved' };
+    if (ep.kind === 'free') return { why: 'Freight stops go on track' };
+    if (ep.kind === 'node') {
+      const n = this.net.nodes.get(ep.nodeId)!;
+      if (n.stationId === id) return { why: 'That is where it stands' };
+      if (n.stationId !== undefined) return { why: 'Another stop stands there' };
+      if (n.edges.length > 2) return { why: 'Freight stops cannot sit on a junction' };
+    }
+    const xz = this.net.endpointXZ(ep);
+    for (const s of this.stations.values()) {
+      if (s.id === id) continue;
+      const gap = B.FREIGHT_STOP_GAP;
+      if (Math.hypot(s.x - xz.x, s.z - xz.y) < gap) return { why: `Too close to ${s.name}: needs ${gap} mi between them` };
+    }
+    const dist = this.trackDistance(st.nodeId, ep);
+    if (dist === null || dist > B.STOP_MOVE_MAX) return { why: `A stop moves along its own track, at most ${B.STOP_MOVE_MAX} mi` };
+    if (dist < 0.1) return { why: 'That is where it stands' };
+    const cost = this.stopMoveCost(st);
+    if (cost > this.money) return { why: `Not enough money (${fmtMoney(cost)} needed)` };
+    return { dist, cost };
+  }
+
+  /** How far a train would run from a node to a spot on the track (null: it can't get there). */
+  private trackDistance(from: number, ep: Endpoint): number | null {
+    const len = (to: number) => {
+      if (to === from) return 0;
+      const r = this.net.findRoute(from, to);
+      return r ? this.net.buildLeg(r).len : null;
     };
-    if (freight) st.freight = true;
-    node.stationId = st.id;
-    this.stations.set(st.id, st);
-    this.updateLoops(); // face it so its loop lines up with any close neighbour
-    this.spend(cost, 'stations');
-    this.books.stations[st.id] = { name: st.name };
+    if (ep.kind === 'node') return len(ep.nodeId);
+    if (ep.kind !== 'edge') return null;
+    const e = this.net.edges.get(ep.edgeId);
+    if (!e) return null;
+    const along = (a: number, b: number) => { let d = 0; for (let k = a; k < b; k++) d += e.pts[k].distanceTo(e.pts[k + 1]); return d; };
+    const viaA = len(e.a), viaB = len(e.b);
+    const ds = [viaA === null ? null : viaA + along(0, ep.index), viaB === null ? null : viaB + along(ep.index, e.pts.length - 1)].filter((d): d is number => d !== null);
+    return ds.length ? Math.min(...ds) : null;
+  }
+
+  /**
+   * Move a freight stop a short way along its track. Trains on their way to it run on to the new
+   * spot; trains standing at it stand there instead. Its name, trains and records go with it.
+   */
+  moveStation(id: number, ep: Endpoint): boolean {
+    const st = this.stations.get(id);
+    const ok = this.stopMoveCheck(id, ep);
+    if (!st || 'why' in ok) { this.message('why' in ok ? ok.why : 'No such stop', 'bad'); return false; }
+    let nodeId: number;
+    if (ep.kind === 'node') nodeId = ep.nodeId;
+    else {
+      const { node, e1, e2, removed } = this.net.splitEdge((ep as Extract<Endpoint, { kind: 'edge' }>).edgeId, (ep as Extract<Endpoint, { kind: 'edge' }>).index);
+      this.emit({ type: 'edgeRemoved', id: removed.id });
+      this.emit({ type: 'edgeAdded', edge: e1 });
+      this.emit({ type: 'edgeAdded', edge: e2 });
+      nodeId = node.id;
+    }
+    // Trains bound for it: the same way on to the new spot, unless one is already past it.
+    const p = new THREE.Vector3(), q = new THREE.Vector3();
+    const legs = new Map<number, Leg>();
+    for (const t of this.trains.values()) {
+      if (t.state !== 'running' || t.target !== id || !t.leg) continue;
+      const r = this.net.findRoute(t.at.node, nodeId);
+      const leg = r && this.net.buildLeg(r);
+      if (!leg || leg.len < t.d + this.trainLen(t) * 0.5 || legPos(leg, t.d, p).distanceTo(legPos(t.leg, t.d, q)) > 0.05) {
+        this.message(`${t.name} is passing there: try again in a moment`, 'bad');
+        this.netChanged();
+        return false;
+      }
+      legs.set(t.id, leg);
+    }
+    for (const [tid, leg] of legs) this.trains.get(tid)!.leg = leg;
+    // Trains standing at it: drawn at the end of the track they came in on, so that runs on (or back) to the new spot.
+    for (const t of this.trains.values()) {
+      if (t.state === 'running' || t.at.station !== id) continue;
+      const start = t.leg?.pts[0];
+      const from = start && [...this.net.nodes.values()].find((n) => Math.hypot(n.x - start.x, n.z - start.z) < 0.01);
+      const r = from && this.net.findRoute(from.id, nodeId);
+      if (r) { t.leg = this.net.buildLeg(r); t.d = t.leg.len; }
+      const n = this.net.nodes.get(nodeId)!;
+      t.at = { node: nodeId, station: id, x: n.x, z: n.z };
+    }
+    const old = this.net.nodes.get(st.nodeId);
+    if (old) delete old.stationId;
+    const node = this.net.nodes.get(nodeId)!;
+    node.stationId = id;
+    st.nodeId = nodeId; st.x = node.x; st.y = node.y; st.z = node.z;
+    st.dir = this.faceStation(node, true);
+    this.spend(ok.cost, 'stations');
+    this.emit({ type: 'stationRemoved', id });
     this.emit({ type: 'stationAdded', station: st });
-    if (freight) {
-      if (!this.industriesAt(st).length) this.message(`${st.name} has no farm or plant beside it yet: build one within ${B.STOP_REACH} mi`, 'info');
-    } else if (!towns.length) this.message(`${st.name} has no town nearby, so no passengers will use it`, 'info');
     this.netChanged();
-    return st;
+    if (!this.industriesAt(st).length) this.message(`${st.name} no longer reaches a farm or plant: none within ${B.STOP_REACH} mi`, 'info');
+    return true;
   }
 
   private stationName(x: number, z: number, freight = false): string {
