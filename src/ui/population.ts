@@ -69,14 +69,14 @@ export function showPopulation(root: HTMLElement, game: Game, onClose: () => voi
     const onNow = on.reduce((a, r) => a + r.now, 0), onThen = on.reduce((a, r) => a + (r.isNew ? 0 : r.then), 0);
     const onChange = on.reduce((a, r) => a + (r.isNew ? 0 : r.change), 0);
     const best = [...sum.towns].filter((r) => !r.isNew && r.then > 0).sort((a, b) => b.change / b.then - a.change / a.then)[0];
-    const fedTowns = sum.towns.filter((r) => r.fed >= 1).length;
+    const fedTowns = on.filter((r) => r.fed >= 1).length;
     const grown = sum.change + sum.founded;
     return `<div class="fin-tiles">
       ${tile('Population', people(sum.now), `in ${sum.towns.length} towns`)}
       ${tile(grown >= 0 ? 'Growth' : 'Decline', signed(grown), sum.months ? `${pct(sum.change, sum.then)} ${plabel}${sum.founded ? `, ${people(sum.founded)} in new towns` : ''}` : 'no months recorded yet', grown < 0 ? 'neg' : '')}
       ${tile('On your lines', people(onNow), on.length ? `${on.length} town${on.length === 1 ? '' : 's'}, ${onThen ? pct(onChange, onThen) : '–'} ${plabel}` : 'no passenger stations yet')}
       ${tile('Fastest growing', best && best.change > 0 ? escapeHtml(best.town.name) : '—', best && best.change > 0 ? `${pct(best.change, best.then)} ${plabel}` : `none grew ${plabel}`)}
-      ${tile('Well fed', `${fedTowns} of ${sum.towns.length}`, `towns fully fed on average ${plabel}`)}
+      ${tile('Well fed', on.length ? `${fedTowns} of ${on.length}` : '—', on.length ? `towns on your lines fully fed on average ${plabel}` : 'no passenger stations yet')}
     </div>`;
   };
 
