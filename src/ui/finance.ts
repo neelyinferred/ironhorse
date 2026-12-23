@@ -252,7 +252,7 @@ export function showFinance(root: HTMLElement, game: Game, onClose: () => void, 
   };
 
   /** A train's loads: 'pax' (passengers) or a cargo, with its icon and name. */
-  const loadLabel = (k: string) => (k === 'empty' ? '◌ Empty boxcars and gondolas' : k === 'pax' ? `${B.PAX_ICON} Passengers` : B.CARGO[k as B.Cargo] ? `${B.CARGO[k as B.Cargo].icon} ${B.CARGO[k as B.Cargo].name}` : k);
+  const loadLabel = (k: string) => (k === 'empty' ? '◌ Empty boxcars, hoppers and gondolas' : k === 'pax' ? `${B.PAX_ICON} Passengers` : B.CARGO[k as B.Cargo] ? `${B.CARGO[k as B.Cargo].icon} ${B.CARGO[k as B.Cargo].name}` : k);
   const trainTable = (tot: Totals) => {
     const rows = [...tot.trains].map(([id, v]) => ({ id, name: books.trains[id]?.name ?? 'A train', sold: !!books.trains[id]?.sold || !game.trains.has(id), cars: game.trains.get(id)?.consist ?? books.trains[id]?.consist ?? [], loaded: v.miles > 0 ? v.full / v.miles : -1, ...v }));
     if (!rows.length) return empty('train income or running costs');

@@ -1,5 +1,5 @@
 import { Heightmap, Terrain, SEA, TILE } from './heightmap';
-import { generateHeightmap, regionById, type MapConfig } from './regions';
+import { generateTerrain, regionById, type MapConfig } from './regions';
 import { makeNoise2D, fbm } from '../core/noise';
 import { mulberry32, shuffle } from '../core/rng';
 import { NAMES } from './names';
@@ -30,10 +30,23 @@ export interface Town {
   extra?: Partial<Record<Market, number>>;
   /** Last month: what it was supplied of each good, against what it wanted (1 = just enough). */
   supply?: Partial<Record<Market, number>>;
-  /** Last month: the share of its energy needs met by gas and by power. */
-  energy?: { gas: number; power: number };
+  /** Last month: the share of its energy needs met by gas, by power and by lamp oil. */
+  energy?: { gas: number; power: number; lamp?: number };
   /** Food brought in by train so far this month. */
   railFood?: number;
+  /** People who have come for jobs at its plants and nearby farms, all told. */
+  hired?: number;
+  /** Crime (0–1): it follows hunger and idle hands, and costs you at its stations. */
+  crime?: number;
+  /** Earnings lost to crime at its stations: this month so far, and last month. */
+  lost?: number;
+  lostLast?: number;
+  /** The day it was last warned of its crime. */
+  crimeWarned?: number;
+  /** The day it last had a notice about what holds it back. */
+  advised?: number;
+  /** Last month: jobs at its plants and nearby farms (by how busy they were). */
+  jobs?: number;
   /** Why it grew, each month alongside history[1..] (null where no record was kept: old saves). */
   why?: (Growth | null)[];
 }
@@ -46,6 +59,12 @@ export interface Growth {
   spare: number;
   /** From gas and power. */
   energy: number;
+  /** Workers who came for jobs at its plants and nearby farms. */
+  jobs?: number;
+  /** From steel to build with. */
+  build?: number;
+  /** Settlers drawn by its theatres and arenas. */
+  shows?: number;
   /** People moving in and out: the town's wander about its settled size. */
   moved: number;
   /** How well fed it was (1 = fully). */
@@ -56,10 +75,10 @@ export interface Growth {
   lit: number;
 }
 
-export type TownGood = 'gas' | 'power' | 'coal' | 'timber' | 'furniture';
+export type TownGood = 'gas' | 'power' | 'coal' | 'timber' | 'furniture' | 'lampoil' | 'steel';
 /** Goods a town buys at a price that slides with how well supplied it is. */
-export type Market = 'food' | 'coal' | 'timber' | 'furniture';
-export const MARKETS: Market[] = ['food', 'coal', 'timber', 'furniture'];
+export type Market = 'food' | 'coal' | 'timber' | 'furniture' | 'lampoil' | 'steel';
+export const MARKETS: Market[] = ['food', 'coal', 'timber', 'furniture', 'lampoil', 'steel'];
 
 export interface Tree {
   x: number;
@@ -86,12 +105,12 @@ export function townRadius(pop: number) {
 }
 
 export function generateWorld(config: MapConfig): World {
-  const tile = generateHeightmap(config);
+  const { hm: tile, farSide } = generateTerrain(config);
   const rand = mulberry32(config.seed ^ 0x9e3779b9);
   const region = config.kind === 'region' ? regionById(config.regionId) : null;
-  const townCount = config.kind === 'region' ? regionById(config.regionId).towns : config.towns;
+  const townCount = region ? region.towns : config.kind === 'custom' ? config.towns : 0;
   const names = shuffle(rand, region ? region.names : NAMES.custom);
-  const towns = placeTowns(tile, rand, townCount, names, [], 0, 0, () => false);
+  const towns = placeTowns(tile, rand, townCount, names, [], 0, 0, () => false, 1, farSide && region?.farTowns ? { test: farSide, count: region.farTowns } : undefined);
 
   const hm = new Terrain();
   hm.tiles.add(0, 0, tile);
@@ -106,7 +125,7 @@ export function generateWorld(config: MapConfig): World {
  * world units. Ids follow on from `firstId`.
  */
 export function placeTowns(tile: Heightmap, rand: () => number, count: number, names: string[], others: Town[], ox: number, oz: number,
-  big: (i: number) => boolean | number, firstId = 1): Town[] {
+  big: (i: number) => boolean | number, firstId = 1, far?: { test: (x: number, z: number) => boolean; count: number }): Town[] {
   const n = tile.n;
   const candidates: { x: number; z: number; score: number }[] = [];
   for (let i = 0; i < 3000; i++) {
@@ -121,23 +140,40 @@ export function placeTowns(tile: Heightmap, rand: () => number, count: number, n
     candidates.push({ x, z, score: -s * 4 - h * 0.15 + (nearWater ? 1.5 : 0) + rand() * 1.2 });
   }
   candidates.sort((a, b) => b.score - a.score);
-  const towns: Town[] = [];
-  for (const minD of [16, 12, 9]) {
-    for (const c of candidates) {
-      if (towns.length >= count) break;
-      const wx = c.x + ox, wz = c.z + oz;
-      if (towns.some((t) => Math.hypot(t.x - wx, t.z - wz) < minD)) continue;
-      if (others.some((t) => Math.hypot(t.x - wx, t.z - wz) < minD)) continue;
-      const k = towns.length, b = big(k);
-      // The first two of the original map start large; later tiles say which (and how large).
-      const isBig = ox === 0 && oz === 0 && firstId === 1 ? k < 2 : !!b;
-      const pop = typeof b === 'number' && b > 1
-        ? Math.round(b / 10) * 10
-        : Math.round((isBig ? 4500 + rand() * 5000 : 400 + Math.pow(rand(), 2.2) * 6000) / 10) * 10;
-      towns.push({ id: firstId + k, name: names[k % names.length], x: wx, z: wz, pop, radius: townRadius(pop) });
+  // Where they go: the far side's share first, then the rest anywhere.
+  const spots: { x: number; z: number; far: boolean }[] = [];
+  const pick = (want: number, ok: (c: { x: number; z: number }) => boolean, isFar: boolean) => {
+    for (const minD of [16, 12, 9]) {
+      for (const c of candidates) {
+        if (spots.length >= want) return;
+        const wx = c.x + ox, wz = c.z + oz;
+        if (!ok(c)) continue;
+        if (spots.some((t) => Math.hypot(t.x - wx, t.z - wz) < minD)) continue;
+        if (others.some((t) => Math.hypot(t.x - wx, t.z - wz) < minD)) continue;
+        spots.push({ x: wx, z: wz, far: isFar });
+      }
+    }
+  };
+  if (far) pick(Math.min(count, far.count), (c) => far.test(c.x, c.z), true);
+  pick(count, () => true, false);
+  // One of the two that start large is out on the far side, to draw the line across.
+  if (far) {
+    const f = spots.findIndex((s) => s.far), nf = spots.findIndex((s) => !s.far);
+    if (f >= 0 && nf >= 0) {
+      const a = spots[f], b = spots[nf];
+      spots.splice(Math.max(f, nf), 1); spots.splice(Math.min(f, nf), 1);
+      spots.unshift(a, b);
     }
   }
-  return towns;
+  return spots.map(({ x, z }, k) => {
+    const b = big(k);
+    // The first two of the original map start large; later tiles say which (and how large).
+    const isBig = ox === 0 && oz === 0 && firstId === 1 ? k < 2 : !!b;
+    const pop = typeof b === 'number' && b > 1
+      ? Math.round(b / 10) * 10
+      : Math.round((isBig ? 4500 + rand() * 5000 : 400 + Math.pow(rand(), 2.2) * 6000) / 10) * 10;
+    return { id: firstId + k, name: names[k % names.length], x, z, pop, radius: townRadius(pop) };
+  });
 }
 
 /**

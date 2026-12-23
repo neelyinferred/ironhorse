@@ -22,6 +22,12 @@ export interface Causes {
   local: number;
   /** Gas and power. */
   energy: number;
+  /** Workers who came for jobs at plants and nearby farms. */
+  jobs: number;
+  /** Steel to build with. */
+  build: number;
+  /** Settlers drawn by theatres and arenas. */
+  shows: number;
   /** People moving in and out: the wander about a town's settled size. */
   moved: number;
   /** Months with no record (saves from before records were kept). */
@@ -31,6 +37,9 @@ export const CAUSES: { key: keyof Causes; label: string; tip: string }[] = [
   { key: 'rail', label: 'Food brought by your trains', tip: 'A fed town grows, faster with food to spare. This is the share of that growth from food your trains delivered to its stores.' },
   { key: 'local', label: 'Food from mills and plants in town', tip: 'The share of the growth from being fed that came from mills and packing plants in the town itself.' },
   { key: 'energy', label: 'Gas and power', tip: 'A town lit by gas or power grows faster, more so if it is well fed.' },
+  { key: 'jobs', label: 'Jobs at plants and farms', tip: 'Busy plants in town, and the farms, mines and wells nearest it, need workers. A town with jobs open grows to fill them, faster when it is fed.' },
+  { key: 'build', label: 'Steel to build with', tip: 'A town that gets the steel it wants builds, and grows a little faster.' },
+  { key: 'shows', label: 'Theatres and arenas', tip: 'People like to live where there is a show: a busy theatre or arena draws settlers to its town.' },
   { key: 'moved', label: 'People moving in and out', tip: 'Each town wanders a few percent around its settled size as people come and go. It evens out over time.' },
   { key: 'unknown', label: 'Before records were kept', tip: 'Change in months saved before the game kept growth records.' },
 ];
@@ -62,7 +71,7 @@ export interface PopSummary {
   towns: TownGrowth[];
 }
 
-const zero = (): Causes => ({ rail: 0, local: 0, energy: 0, moved: 0, unknown: 0 });
+const zero = (): Causes => ({ rail: 0, local: 0, energy: 0, jobs: 0, build: 0, shows: 0, moved: 0, unknown: 0 });
 
 /** Months of history the longest-lived town has. */
 export function historyMonths(towns: Town[]): number {
@@ -101,6 +110,9 @@ export function townGrowth(t: Town, months: number, stations: string[] = []): To
     causes.rail += fedBy * w.rail;
     causes.local += fedBy * (1 - w.rail);
     causes.energy += w.energy;
+    causes.jobs += w.jobs ?? 0;
+    causes.build += w.build ?? 0;
+    causes.shows += w.shows ?? 0;
     causes.moved += w.moved;
     fed += w.fed; rail += w.rail; lit += w.lit; n++;
   }
@@ -149,7 +161,7 @@ export function popSeries(game: Game): { all: number[]; served: number[] } {
 
 /** The main reasons for a town's change, biggest first: e.g. "Food by your trains +120". */
 export function mainCauses(c: Causes, max = 2): { key: keyof Causes; label: string; v: number }[] {
-  const short: Record<keyof Causes, string> = { rail: 'Food by train', local: 'Food from town plants', energy: 'Gas and power', moved: 'People moving', unknown: 'Unrecorded' };
+  const short: Record<keyof Causes, string> = { rail: 'Food by train', local: 'Food from town plants', energy: 'Gas and power', jobs: 'Jobs', build: 'Steel building', shows: 'Shows', moved: 'People moving', unknown: 'Unrecorded' };
   return (Object.keys(short) as (keyof Causes)[])
     .map((key) => ({ key, label: short[key], v: c[key] }))
     .filter((x) => x.v !== 0)

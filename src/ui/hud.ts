@@ -1,6 +1,6 @@
 import * as B from '../game/balance';
 import { LANDS, RESOURCES } from '../world/land';
-import type { Game } from '../game/game';
+import type { Game, Notice } from '../game/game';
 import { el, fmtMoney } from '../core/util';
 
 export type Tool = 'inspect' | 'track' | 'survey' | 'station' | 'double' | 'crossover' | 'commodities' | 'industry' | 'bulldoze' | 'route';
@@ -47,6 +47,14 @@ export class Hud {
   onSaves: () => void = () => {};
   onFinance: () => void = () => {};
   onPopulation: () => void = () => {};
+  onPaper: () => void = () => {};
+  /** A notice about a town was clicked: open the town. */
+  onNoticeTown: (id: number) => void = () => {};
+  private paperBtn = el('button', 'btn small icon-btn', '📰');
+  private noticeBtn = el('button', 'btn small icon-btn', '🔔<b class="badge" hidden></b>');
+  private noticeList = el('div', 'notice-list');
+  /** The newest notice when the list was last opened: those above it are unread. */
+  private seenTop: Notice | null = null;
   panelPressed = false;
 
   constructor(private game: Game, parent: HTMLElement) {
@@ -81,7 +89,17 @@ export class Hud {
     const track = el('span', 'month-bar');
     track.appendChild(this.monthFill);
     this.date.append(this.dateText, track);
-    bar.append(title, this.pop, moneyBox, this.date, speed, saveBtn, menuBtn);
+    this.paperBtn.title = 'Read the latest year-end newspaper again';
+    this.paperBtn.onclick = () => this.onPaper();
+    this.noticeBtn.title = 'Recent notices';
+    this.noticeBtn.onclick = (e) => { e.stopPropagation(); this.toggleNotices(); };
+    this.noticeList.hidden = true;
+    this.noticeList.addEventListener('pointerdown', (e) => e.stopPropagation());
+    window.addEventListener('pointerdown', () => { if (!this.noticeList.hidden) this.toggleNotices(false); });
+    window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !this.noticeList.hidden) this.toggleNotices(false); });
+    const news = el('div', 'news-btns');
+    news.append(this.paperBtn, this.noticeBtn, this.noticeList);
+    bar.append(title, this.pop, moneyBox, this.date, speed, news, saveBtn, menuBtn);
 
     const toolbar = el('div', 'toolbar');
     const button = (t: (typeof TOOLS)[number], key = true) => {
@@ -166,8 +184,19 @@ export class Hud {
     if (html !== null && this.panel.innerHTML !== html) this.panel.innerHTML = html;
   }
 
-  toast(text: string, kind: 'good' | 'bad' | 'info' = 'info') {
+  toast(text: string, kind: 'good' | 'bad' | 'info' = 'info', onClick?: () => void) {
     const t = el('div', `toast ${kind}`, escapeHtml(text));
+    if (onClick) {
+      // Advice stays up longer, and opens what it is about.
+      t.classList.add('clickable');
+      t.title = 'Click to open';
+      t.addEventListener('click', () => { onClick(); t.remove(); });
+      setTimeout(() => t.classList.add('fade'), 9000);
+      setTimeout(() => t.remove(), 9700);
+      this.toasts.appendChild(t);
+      while (this.toasts.children.length > 4) this.toasts.firstChild!.remove();
+      return;
+    }
     this.toasts.appendChild(t);
     setTimeout(() => t.classList.add('fade'), kind === 'bad' ? 3500 : 5000);
     setTimeout(() => t.remove(), kind === 'bad' ? 4200 : 5700);
@@ -179,12 +208,41 @@ export class Hud {
     if (!html) return;
     this.tip.innerHTML = html;
     this.tip.classList.toggle('bad', bad);
-    this.tip.style.left = `${x + 18}px`;
-    this.tip.style.top = `${y + 14}px`;
+    // Beside the cursor, flipped to its left (or above) where it would run off the screen.
+    this.tip.style.left = '0px'; this.tip.style.top = '0px';
+    const w = this.tip.offsetWidth, h = this.tip.offsetHeight;
+    this.tip.style.left = `${x + 18 + w > innerWidth - 8 ? Math.max(8, x - 14 - w) : x + 18}px`;
+    this.tip.style.top = `${y + 14 + h > innerHeight - 8 ? Math.max(8, y - 10 - h) : y + 14}px`;
+  }
+
+  /** Open (or close) the list of recent notices, newest first; opening it marks them all read. */
+  toggleNotices(open: boolean = this.noticeList.hidden === true) {
+    this.noticeList.hidden = !open;
+    this.noticeBtn.classList.toggle('on', open);
+    if (!open) return;
+    const g = this.game;
+    const when = (day: number) => { const d = new Date(Date.UTC(B.START_YEAR, 0, 1) + Math.floor(day) * 86_400_000); return d.toLocaleDateString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' }); };
+    const unread = this.unread();
+    this.noticeList.innerHTML = `<h4>Notices <small>the latest ${B.NOTICES_KEEP}, newest first</small></h4>` + (g.notices.length
+      ? `<ul>${g.notices.map((n, i) => { const town = n.town ?? g.townNamed(n.text); return `<li class="${n.kind}${town !== undefined ? ' clickable' : ''}${i < unread ? ' new' : ''}" ${town !== undefined ? `data-town="${town}" title="Show ${escapeHtml(g.world.towns[town - 1]?.name ?? 'the town')} on the map"` : ''}><time>${when(n.day)}</time>${escapeHtml(n.text)}${town !== undefined ? ' <span class="pin">📍</span>' : ''}</li>`; }).join('')}</ul>`
+      : '<p class="muted">No notices yet.</p>');
+    this.noticeList.querySelectorAll<HTMLElement>('li[data-town]').forEach((li) => { li.onclick = () => { this.toggleNotices(false); this.onNoticeTown(Number(li.dataset.town)); }; });
+    this.seenTop = g.notices[0] ?? null;
+  }
+  private unread(): number {
+    const g = this.game;
+    if (!this.seenTop) return g.notices.length;
+    const i = g.notices.indexOf(this.seenTop);
+    return i < 0 ? g.notices.length : i;
   }
 
   update() {
     const g = this.game;
+    this.paperBtn.disabled = !g.lastPaper;
+    const unread = this.noticeList.hidden ? this.unread() : 0, badge = this.noticeBtn.querySelector('.badge') as HTMLElement;
+    const count = unread > 9 ? '9+' : String(unread);
+    if (badge.hidden !== !unread) badge.hidden = !unread;
+    if (unread && badge.textContent !== count) badge.textContent = count;
     const shown = fmtMoney(g.shownMoney);
     if (this.money.textContent !== shown) this.money.textContent = shown;
     this.money.classList.toggle('neg', g.shownMoney < 0);

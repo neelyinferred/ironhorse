@@ -13,6 +13,7 @@ export const UPKEEP = {
   cars: 'Car upkeep',
   industries: 'Farm and plant running costs',
   supplies: 'Supplies from local farmers',
+  theft: 'Theft and robbery',
 } as const;
 export const BUILD = {
   track: 'New track',
@@ -44,7 +45,7 @@ export interface MonthBook {
   industries?: Record<number, { income: number; costs: number; sold?: number; bought?: number }>;
   /** Theatre and arena tickets. */
   tickets?: number;
-  /** Bonuses for filling towns' orders. */
+  /** Bonuses for filling towns' orders (a feature since retired: kept for old games' books). */
   bonuses?: number;
   sales: number; // trains sold, track and stations demolished: what came back
   interest?: number; // on loans

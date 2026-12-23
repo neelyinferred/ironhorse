@@ -67,7 +67,7 @@ export function popChartHtml(history: number[], base: number, hover: number | nu
       ${grid}${baseLine}<path class="line" d="${line}"/>${endDot}${xl}${tip}
       <rect class="hit" x="${L - 6}" y="0" width="${PW + 12}" height="${H}"/>
     </svg>
-    <p class="muted small">Dashed line: the size the town settles around. Without industry it only wanders a few percent either side. New industries will make it grow.</p>`;
+    <p class="muted small">Dashed line: the size the town settles around. It wanders a few percent either side. Food, gas and power, jobs, steel and shows raise it.</p>`;
 }
 
 /** Month index under a pointer over the chart, or null. */

@@ -4,12 +4,12 @@ import type { Train } from '../game/game';
 import { legPos, legLane } from '../game/track';
 import { smoothstep } from '../core/util';
 import * as B from '../game/balance';
-import { buildEngine, buildCoach, buildDiner, buildCattleCar, buildGrainCar, buildFoodCar, buildFishCar, type Spinner, type Rod, buildCoalCar, buildLogCar, buildBoxcar, buildGondola } from './rollingStock';
+import { buildEngine, buildCoach, buildDiner, buildCattleCar, buildGrainCar, buildFoodCar, buildFishCar, type Spinner, type Rod, buildCoalCar, buildLogCar, buildBoxcar, buildGondola, buildTankCar } from './rollingStock';
 import { carLoads } from '../game/cars';
 
 /** Freight cars by id (anything else is a passenger coach). */
 const CAR_BUILDERS: Record<string, (len: number, wheels: Spinner[]) => { obj: THREE.Group; setLoad: (f: number, what?: string | null) => void }> = {
-  cattle: buildCattleCar, grain: buildGrainCar, food: buildFoodCar, fish: buildFishCar, coal: buildCoalCar, logs: buildLogCar, boxcar: buildBoxcar, gondola: buildGondola,
+  cattle: buildCattleCar, grain: buildGrainCar, food: buildFoodCar, fish: buildFishCar, coal: buildCoalCar, logs: buildLogCar, boxcar: buildBoxcar, gondola: buildGondola, tank: buildTankCar,
 };
 
 // Load gauges floating over each car while a train stands at a station.

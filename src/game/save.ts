@@ -37,8 +37,8 @@ export interface SaveData {
   meta: SaveMeta;
   config: MapConfig;
   company: string;
-  game: { orders?: Game['orders']; survey?: Game['survey']; money: number; debt?: number; start?: string; day: number; speed: number; month: Game['month']; lastMonth: Game['month']; nextId: number; trainNo: number; books?: Books };
-  towns: { pop: number; base: number; drift: number; history: number[]; fed?: number; eaten?: number; got?: Town['got']; energy?: Town['energy']; extra?: Town['extra']; supply?: Town['supply']; railFood?: number; why?: Town['why'] }[];
+  game: { orders?: unknown[]; survey?: Game['survey']; money: number; debt?: number; start?: string; day: number; speed: number; month: Game['month']; lastMonth: Game['month']; nextId: number; trainNo: number; books?: Books; notices?: Game['notices']; lastPaper?: Game['lastPaper'] };
+  towns: { pop: number; base: number; drift: number; history: number[]; fed?: number; eaten?: number; got?: Town['got']; energy?: Town['energy']; extra?: Town['extra']; supply?: Town['supply']; railFood?: number; hired?: number; jobs?: number; advised?: number; crime?: number; lost?: number; lostLast?: number; crimeWarned?: number; why?: Town['why'] }[];
   industries?: Industry[];
   /** Land bought, in order (replayed before the towns are restored). */
   bought?: { tx: number; tz: number; kind: string }[];
@@ -72,15 +72,15 @@ export function serialize(game: Game, slot: Slot): SaveData {
     meta,
     config: game.world.config,
     company: game.company,
-    game: { orders: structuredClone(game.orders), survey: structuredClone(game.survey), money: game.money, debt: game.debt, start: game.start, day: game.day, speed: game.speed, month: { ...game.month }, lastMonth: { ...game.lastMonth }, nextId: game.nextId, trainNo: game.trainNo, books: structuredClone(game.books) },
+    game: { survey: structuredClone(game.survey), money: game.money, debt: game.debt, start: game.start, day: game.day, speed: game.speed, month: { ...game.month }, lastMonth: { ...game.lastMonth }, nextId: game.nextId, trainNo: game.trainNo, books: structuredClone(game.books), notices: structuredClone(game.notices), lastPaper: structuredClone(game.lastPaper) },
     bought: game.world.bought.map((b) => ({ ...b })),
-    towns: game.world.towns.map((t) => ({ pop: t.pop, base: t.base ?? t.pop, drift: t.drift ?? 0, history: t.history ?? [t.pop], fed: t.fed, eaten: t.eaten, got: t.got ? { ...t.got } : undefined, energy: t.energy, extra: t.extra ? { ...t.extra } : undefined, supply: t.supply ? { ...t.supply } : undefined, railFood: t.railFood, why: t.why?.map((w) => (w ? { ...w } : null)) })),
+    towns: game.world.towns.map((t) => ({ pop: t.pop, base: t.base ?? t.pop, drift: t.drift ?? 0, history: t.history ?? [t.pop], fed: t.fed, eaten: t.eaten, got: t.got ? { ...t.got } : undefined, energy: t.energy, extra: t.extra ? { ...t.extra } : undefined, supply: t.supply ? { ...t.supply } : undefined, railFood: t.railFood, hired: t.hired, jobs: t.jobs, advised: t.advised, crime: t.crime, lost: t.lost, lostLast: t.lostLast, crimeWarned: t.crimeWarned, why: t.why?.map((w) => (w ? { ...w } : null)) })),
     industries: [...game.industries.values()].map((i) => structuredClone(i)),
     net: {
       nextId: game.net.nextId,
       nodes: [...game.net.nodes.values()].map((n) => ({ ...n, edges: n.edges.slice() })),
       edges: [...game.net.edges.values()].map((e) => ({
-        id: e.id, a: e.a, b: e.b, cost: e.cost, double: e.double, ...(e.graded ? { graded: true } : {}), ...(e.cuts?.length ? { cuts: e.cuts.map((c) => ({ ...c })) } : {}), bridges: e.bridges.map((b) => ({ ...b })), tunnels: (e.tunnels ?? []).map((t) => ({ ...t })), pts: packPts(e.pts),
+        id: e.id, a: e.a, b: e.b, cost: e.cost, double: e.double, ...(e.graded ? { graded: true } : {}), ...(e.cuts?.length ? { cuts: e.cuts.map((c) => ({ ...c })) } : {}), ...(e.built !== undefined ? { built: e.built } : {}), bridges: e.bridges.map((b) => ({ ...b })), tunnels: (e.tunnels ?? []).map((t) => ({ ...t })), pts: packPts(e.pts),
       })),
       splitFrom: [...game.net.splitFrom.entries()],
     },
@@ -96,7 +96,8 @@ export function serialize(game: Game, slot: Slot): SaveData {
 /** Load a save into a freshly made Game (built from the save's config), before the view exists. */
 export function restore(game: Game, d: SaveData) {
   const g = d.game;
-  game.money = g.money; game.debt = g.debt ?? 0; game.orders = structuredClone(g.orders ?? []); game.survey = structuredClone(g.survey ?? null); game.start = g.start; game.day = g.day; game.speed = g.speed;
+  game.notices = structuredClone(g.notices ?? []); game.lastPaper = structuredClone(g.lastPaper ?? null);
+  game.money = g.money; game.debt = g.debt ?? 0; game.survey = structuredClone(g.survey ?? null); game.start = g.start; game.day = g.day; game.speed = g.speed;
   game.month = { ...g.month }; game.lastMonth = { ...g.lastMonth };
   game.nextId = g.nextId; game.trainNo = g.trainNo;
 
@@ -104,7 +105,7 @@ export function restore(game: Game, d: SaveData) {
   d.towns.forEach((s, i) => {
     const t = game.world.towns[i];
     if (!t) return;
-    t.pop = s.pop; t.base = s.base; t.drift = s.drift; t.history = s.history.slice(); t.fed = s.fed; t.eaten = s.eaten; t.got = s.got ? { ...s.got } : undefined; t.energy = s.energy; t.extra = s.extra ? { ...s.extra } : undefined; t.supply = s.supply ? { ...s.supply } : undefined; t.railFood = s.railFood; t.why = s.why?.map((w) => (w ? { ...w } : null));
+    t.pop = s.pop; t.base = s.base; t.drift = s.drift; t.history = s.history.slice(); t.fed = s.fed; t.eaten = s.eaten; t.got = s.got ? { ...s.got } : undefined; t.energy = s.energy; t.extra = s.extra ? { ...s.extra } : undefined; t.supply = s.supply ? { ...s.supply } : undefined; t.railFood = s.railFood; t.hired = s.hired; t.jobs = s.jobs; t.advised = s.advised; t.crime = s.crime; t.lost = s.lost; t.lostLast = s.lostLast; t.crimeWarned = s.crimeWarned; t.why = s.why?.map((w) => (w ? { ...w } : null));
     t.radius = townRadius(t.pop);
   });
 
@@ -120,13 +121,16 @@ export function restore(game: Game, d: SaveData) {
     made.double = e.double;
     if (e.graded) made.graded = true;
     if (e.cuts?.length) made.cuts = e.cuts.map((c) => ({ ...c }));
+    made.built = e.built ?? e.id; // older saves: ids are close to building order
     net.edges.set(e.id, made);
   }
   // Rebuild node edge lists in the saved order (addEdge filled them with the temporary ids).
   for (const n of d.net.nodes) net.nodes.get(n.id)!.edges = n.edges.slice();
   for (const [k, v] of d.net.splitFrom) net.splitFrom.set(k, v);
   // The land is made afresh from its seed: cut and fill again where graded track was laid.
-  for (const e of [...net.edges.values()].filter((x) => x.graded).sort((a, b) => a.id - b.id)) carveEdge(game.world.hm, e);
+  // In building order, each leaving the ground under track already there alone, as it did when built.
+  const all = [...net.edges.values()], when = (x: { built?: number; id: number }) => x.built ?? x.id;
+  for (const e of all.filter((x) => x.graded).sort((a, b) => when(a) - when(b) || a.id - b.id)) carveEdge(game.world.hm, e, all.filter((x) => when(x) < when(e)));
   net.nextId = d.net.nextId;
 
   game.stations.clear();
@@ -138,6 +142,11 @@ export function restore(game: Game, d: SaveData) {
     // Saves from before running totals: start from the months it kept.
     if (!ind.total) { ind.total = sumMonths(ind.history); ind.months = ind.history.length; }
     game.industries.set(ind.id, ind);
+  }
+  // Saves from before jobs: the plants already there are staffed by the people already living there.
+  if (d.towns.some((s) => s.hired === undefined)) {
+    const jobs = game.townJobs();
+    d.towns.forEach((s, i) => { const t = game.world.towns[i]; if (t && s.hired === undefined) t.hired = Math.round(jobs.get(t.id) ?? 0); });
   }
 
   game.trains.clear();
@@ -175,7 +184,7 @@ export function restore(game: Game, d: SaveData) {
 /**
  * A save from before raw goods came in bigger lots: k old units make one new one. Farms, mines and
  * plants keep their size in money and food (their rates and stocks shrink by k); loads aboard
- * trains, the coal and timber towns have taken, and orders for them, likewise.
+ * trains, and the coal and timber towns have taken, likewise.
  */
 function bigLots(game: Game, k: number) {
   const raw = (c: string) => (B.RAW as string[]).includes(c);
@@ -193,25 +202,73 @@ function bigLots(game: Game, k: number) {
       if (t.extra?.[g] !== undefined) t.extra[g]! /= k;
     }
   }
-  for (const o of game.orders) if (o.good === 'coal' || o.good === 'timber') { o.want = Math.round(o.want / k); o.got /= k; }
 }
 
 // --------------------------------------------------------------- storage
 
-export function writeSlot(game: Game, slot: Slot): boolean {
-  const data = serialize(game, slot);
-  try {
-    localStorage.setItem(PREFIX + 'save.' + slot, JSON.stringify(data));
-    localStorage.setItem(PREFIX + 'meta.' + slot, JSON.stringify(data.meta));
-    return true;
-  } catch {
-    return false; // storage full or unavailable
-  }
+// Save bodies live in IndexedDB, gzipped: a browser gives a site's localStorage only about 5 MB in
+// all, which a few big games fill, while IndexedDB may use a large share of the disk. Each slot's
+// summary (company, date, money...) stays in localStorage, small and quick for the menus.
+const DB = 'ironhorse', STORE = 'saves';
+let dbOpen: Promise<IDBDatabase> | null = null;
+function db(): Promise<IDBDatabase> {
+  return (dbOpen ??= new Promise((res, rej) => {
+    const req = indexedDB.open(DB, 1);
+    req.onupgradeneeded = () => req.result.createObjectStore(STORE);
+    req.onsuccess = () => res(req.result);
+    req.onerror = () => { dbOpen = null; rej(req.error); };
+  }));
+}
+async function idb<T>(mode: IDBTransactionMode, run: (s: IDBObjectStore) => IDBRequest): Promise<T> {
+  const d = await db();
+  return new Promise((res, rej) => {
+    const tx = d.transaction(STORE, mode);
+    const req = run(tx.objectStore(STORE));
+    tx.oncomplete = () => res(req.result as T);
+    tx.onerror = tx.onabort = () => rej(tx.error);
+  });
+}
+const gzip = (text: string): Promise<Blob> => new Response(new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'))).blob();
+const gunzip = (b: Blob): Promise<string> => new Response(b.stream().pipeThrough(new DecompressionStream('gzip'))).text();
+
+/** Saves from before IndexedDB: moved over, and out of localStorage (freeing its room), the first time saves are touched. */
+let moved: Promise<void> | null = null;
+function moveOldSaves(): Promise<void> {
+  return (moved ??= (async () => {
+    for (const slot of SLOTS) {
+      const key = PREFIX + 'save.' + slot;
+      const raw = localStorage.getItem(key);
+      if (!raw) continue;
+      try {
+        await idb('readwrite', (st) => st.put(raw, slot)); // as it was (plain JSON): read back the same way
+        localStorage.removeItem(key);
+      } catch { /* left where it is: still readable from there */ }
+    }
+  })());
 }
 
-export function readSlot(slot: Slot): SaveData | null {
+/** Save the game into a slot. Resolves false if it couldn't be stored. */
+export async function writeSlot(game: Game, slot: Slot): Promise<boolean> {
+  const data = serialize(game, slot);
   try {
-    const raw = localStorage.getItem(PREFIX + 'save.' + slot);
+    await moveOldSaves();
+    const body = await gzip(JSON.stringify(data)); // before the transaction: it closes if left waiting
+    await idb('readwrite', (st) => st.put(body, slot));
+  } catch {
+    try { await idb('readwrite', (st) => st.put(JSON.stringify(data), slot)); } // no compression here: plain
+    catch { return false; } // storage full or turned off
+  }
+  try { localStorage.setItem(PREFIX + 'meta.' + slot, JSON.stringify(data.meta)); } catch { /* the save is safe; only its summary is missing */ }
+  return true;
+}
+
+/** Read a slot's save (null: none, unreadable, or from an older version). */
+export async function readSlot(slot: Slot): Promise<SaveData | null> {
+  try {
+    await moveOldSaves();
+    let body: Blob | string | undefined;
+    try { body = await idb<Blob | string | undefined>('readonly', (st) => st.get(slot)); } catch { body = undefined; }
+    const raw = body === undefined ? localStorage.getItem(PREFIX + 'save.' + slot) : typeof body === 'string' ? body : await gunzip(body);
     if (!raw) return null;
     const d = JSON.parse(raw) as SaveData;
     return d.v === VERSION ? d : null;
@@ -232,6 +289,7 @@ export function slotMeta(slot: Slot): SaveMeta | null {
 export function deleteSlot(slot: Slot) {
   localStorage.removeItem(PREFIX + 'save.' + slot);
   localStorage.removeItem(PREFIX + 'meta.' + slot);
+  idb('readwrite', (st) => st.delete(slot)).catch(() => { /* nothing there */ });
 }
 
 /** The most recently saved slot, for "Continue". */

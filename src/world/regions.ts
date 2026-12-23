@@ -17,6 +17,8 @@ interface GenCtx {
   noise: Noise2D;
   noise2: Noise2D;
   noise3: Noise2D;
+  /** Set by a region with a far side to settle (beyond a ridge): is (x, z) out there, clear of its slopes? */
+  farSide?: (x: number, z: number) => boolean;
 }
 
 export interface RegionDef {
@@ -24,6 +26,8 @@ export interface RegionDef {
   name: string;
   blurb: string;
   towns: number;
+  /** Of `towns`, how many to settle on the far side (see GenCtx.farSide). */
+  farTowns?: number;
   names: string[];
   build(ctx: GenCtx): (x: number, z: number) => number;
 }
@@ -97,10 +101,18 @@ export const REGIONS: RegionDef[] = [
     id: 'ridge',
     name: 'Granite Ridge',
     blurb: 'A high granite spine splits fertile lowlands. Two mountain passes offer the only sensible crossings, unless you pay for the climb.',
-    towns: 11,
+    // Towns crowd the river lowlands; settle the north-east side too, so the range is worth crossing.
+    towns: 14,
+    farTowns: 6,
     names: NAMES.ridge,
     build(ctx) {
       const ridge = meander(ctx, [[-12, 35], [50, 62], [110, 95], [175, 122]], 14, 8);
+      // North-east of the spine (smaller z than the ridge line at that x), well down off its slopes.
+      ctx.farSide = (x, z) => {
+        let best = Infinity, rz = 0;
+        for (const p of ridge) { const d = Math.abs(p[0] - x); if (d < best) { best = d; rz = p[1]; } }
+        return z < rz && distTo(ridge, x, z) > 16;
+      };
       const passes = [0.28 + ctx.rand() * 0.12, 0.62 + ctx.rand() * 0.12].map((f) => ridge[Math.floor(ridge.length * f)]);
       const river = meander(ctx, [[-12, 142], [50, 128], [100, 150], [175, 138]], 10, 4);
       return (x, z) => {
@@ -162,6 +174,11 @@ export function regionById(id: string): RegionDef {
 }
 
 export function generateHeightmap(cfg: MapConfig): Heightmap {
+  return generateTerrain(cfg).hm;
+}
+
+/** The ground, and for a region with a far side to settle, which ground that is. */
+export function generateTerrain(cfg: MapConfig): { hm: Heightmap; farSide?: (x: number, z: number) => boolean } {
   const rand = mulberry32(cfg.seed);
   const ctx: GenCtx = { n: MAP_N, rand, noise: makeNoise2D(rand), noise2: makeNoise2D(rand), noise3: makeNoise2D(rand) };
   const hm = new Heightmap(MAP_N);
@@ -191,5 +208,5 @@ export function generateHeightmap(cfg: MapConfig): Heightmap {
     }
   }
   hm.blur(1);
-  return hm;
+  return { hm, farSide: ctx.farSide };
 }

@@ -3,7 +3,7 @@ import { newGame } from './helpers';
 import { Game } from '../src/game/game';
 import { serialize, restore } from '../src/game/save';
 import { generateWorld } from '../src/world/worldgen';
-import { GRADE_DISPLAY, type Endpoint, type Plan } from '../src/game/track';
+import { GRADE_DISPLAY, underground, type Endpoint, type Plan, type TEdge } from '../src/game/track';
 import { BED_HALF } from '../src/game/grading';
 
 const RIDGE = { kind: 'region' as const, regionId: 'ridge', seed: 42 };
@@ -113,5 +113,30 @@ describe('grading', () => {
     }
     expect(marked).toBeGreaterThan(0);
     expect(moved / far).toBeLessThan(0.15);
+  });
+
+  it('never buries track already there under the cuttings and embankments of a new line beside it', () => {
+    // Deepest track a point of `e` lies under (tunnels and bridges aside).
+    const buried = (h: Game, e: TEdge) => Math.max(0, ...e.pts.map((p, k) =>
+      underground(e, k) || e.bridges.some((br) => k >= br.from && k <= br.to) ? 0 : h.world.hm.get(p.x, p.z) - p.y));
+    const g = newGame(RIDGE, 1e9);
+    const a: Endpoint = { kind: 'free', x: 20, z: 31 }, b: Endpoint = { kind: 'free', x: 36, z: 31 };
+    g.buildTrack(a, b, g.net.plan(a, b));
+    const old = [...g.net.edges.values()][0];
+    // Three units over, eased to 5%: its earthworks used to bury the first line over two units deep.
+    const c: Endpoint = { kind: 'free', x: 18, z: 34 }, d: Endpoint = { kind: 'free', x: 38, z: 34 };
+    const eased = g.net.plan(c, d, 'trestle', false, undefined, FIVE);
+    expect(eased.earth).toBeDefined();
+    expect(g.buildTrack(c, d, eased)).not.toBeNull();
+    const fresh = [...g.net.edges.values()].find((e) => e.graded)!;
+    expect(buried(g, old)).toBeLessThan(0.05);
+    expect(buried(g, fresh)).toBeLessThan(0.05);
+    // A reload digs again in building order, with the same care.
+    const json = JSON.stringify(serialize(g, '1'));
+    const h = new Game(generateWorld(JSON.parse(json).config), 'T');
+    restore(h, JSON.parse(json));
+    h.restored();
+    expect(buried(h, h.net.edges.get(old.id)!)).toBeLessThan(0.05);
+    expect(buried(h, h.net.edges.get(fresh.id)!)).toBeLessThan(0.05);
   });
 });

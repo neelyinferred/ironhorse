@@ -136,7 +136,7 @@ describe('coal, timber and energy', () => {
     expect(Math.abs(none.eaten + none.out - none.made) / none.made).toBeLessThan(0.1); // (the history leaves out the month under way)
   });
 
-  it('a plant can be upgraded once: twice the capacity and room to grow, for its cost again', () => {
+  it('a plant can be upgraded: twice the capacity and room to grow, for its cost again', () => {
     seedRandom(6);
     const g = new Game(generateWorld(VALLEY), 'T', 'fortune');
     g.money += 1e6;
@@ -151,8 +151,9 @@ describe('coal, timber and energy', () => {
     expect(f.rate).toBeCloseTo(rate * 2, 6);
     expect(f.level).toBe(2);
     expect(g.assets()).toBeCloseTo(worth + ty.cost, 0);
-    expect(g.upgradeBlocked(f)).toMatch(/Already/);
-    expect(g.upgradeIndustry(f.id)).toBe(false);
+    // Next: large works, for one and a half times its first cost.
+    expect(B.maxLevel('furniture')).toBe(3);
+    expect(g.upgradePrice(f)).toBe(ty.cost * 1.5);
     // Busy, it grows towards three times its new, doubled size.
     f.stock = 1e5;
     for (let d = 0; d < 30 * 14; d++) { f.stock = 1e5; g.tick(1); }

@@ -457,11 +457,10 @@ export function buildFishCar(len: number, wheels: Spinner[]): { obj: THREE.Group
 const HOPPER = 0xb3b0a6, HOPPER_RIB = 0x938f86, COAL_LOAD = 0x111113;
 
 /**
- * A coal hopper: a weathered pale-grey open car with sloping hopper ends and ribbed sides (so the
- * black coal shows plainly), the coal heaped up
- * inside as it fills.
+ * A hopper: a weathered pale-grey open car with sloping hopper ends and ribbed sides (so black
+ * coal or red iron ore shows plainly), the load heaped up inside as it fills.
  */
-export function buildCoalCar(len: number, wheels: Spinner[]): { obj: THREE.Group; setLoad: (f: number) => void } {
+export function buildCoalCar(len: number, wheels: Spinner[]): { obj: THREE.Group; setLoad: (f: number, what?: string | null) => void } {
   const g = new THREE.Group();
   const w = 0.32, h = 0.22, y0 = 0.2, L = len - 0.05;
   const body = mat(HOPPER, 0, 0.85), rib = mat(HOPPER_RIB, 0, 0.85); // not metallic: with no reflections that would turn it dark
@@ -484,9 +483,11 @@ export function buildCoalCar(len: number, wheels: Spinner[]): { obj: THREE.Group
   mound.scale.set((w - 0.04) / 2, 0.06, (L - 0.06) / 2);
   g.add(mound);
   carTrucks(g, w, len, wheels);
-  const setLoad = (f: number) => {
+  const coalMat = heap.material, ore = mat(0x8a3b24, 0, 1);
+  const setLoad = (f: number, what?: string | null) => {
     const fill = Math.max(0, Math.min(1, f)), top = (h - 0.04) * fill;
     heap.visible = mound.visible = fill > 0.02;
+    heap.material = mound.material = what === 'ore' ? ore : coalMat;
     heap.scale.y = Math.max(0.001, top);
     heap.position.y = y0 + 0.02 + top / 2;
     mound.position.y = y0 + 0.02 + top;
@@ -540,6 +541,51 @@ export function buildBoxcar(len: number, wheels: Spinner[]): { obj: THREE.Group;
   return { obj: g, setLoad: () => {} };
 }
 
+const TANK_BLACK = 0x26282a, CRUDE = 0x2a1c12, LAMP_OIL = 0xe0a83a;
+
+/**
+ * A tank car: a black barrel-shaped tank on a flat underframe, with a dome and its walkway. A tank
+ * hides what it holds, so a level gauge down each side shows how full it is: dark for crude oil,
+ * amber for lamp oil.
+ */
+export function buildTankCar(len: number, wheels: Spinner[]): { obj: THREE.Group; setLoad: (f: number, what?: string | null) => void } {
+  const g = new THREE.Group();
+  const w = 0.32, y0 = 0.2, L = len - 0.05, r = 0.14;
+  const black = mat(TANK_BLACK, 0.3, 0.55);
+  box(g, w + 0.02, 0.04, L, mat(BLACK), 0, y0 - 0.02, 0); // underframe
+  const tank = shadow(new THREE.Mesh(new THREE.CylinderGeometry(r, r, L - 0.06, 18).rotateX(Math.PI / 2), black));
+  tank.position.set(0, y0 + r + 0.02, 0); g.add(tank);
+  for (const z of [(L - 0.06) / 2, -(L - 0.06) / 2]) {
+    const end = shadow(new THREE.Mesh(new THREE.SphereGeometry(r, 16, 8), black));
+    end.scale.set(1, 1, 0.3); end.position.set(0, y0 + r + 0.02, z); g.add(end);
+  }
+  for (const z of [-0.2, 0.2]) box(g, w + 0.01, 0.012, 0.025, mat(IRON, 0.5), 0, y0 + r + 0.02, z); // bands
+  const dome = shadow(new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 0.07, 12), black));
+  dome.position.set(0, y0 + 2 * r + 0.05, 0); g.add(dome);
+  box(g, 0.1, 0.008, L * 0.7, mat(WOOD, 0, 0.9), 0, y0 + 2 * r + 0.02, 0); // walkway
+  // Level gauges: a pale tube on each side, the cargo rising in it.
+  const tubeH = 0.22, fills: THREE.Mesh[] = [];
+  const crude = mat(CRUDE, 0, 0.4), lamp = mat(LAMP_OIL, 0, 0.4, 0.25);
+  for (const sd of [-1, 1]) {
+    box(g, 0.012, tubeH + 0.03, 0.1, mat(0xe8e2d0, 0, 0.6), sd * (r + 0.008), y0 + 0.02 + r - 0.015, 0.14);
+    const f = box(g, 0.014, 1, 0.07, crude, sd * (r + 0.012), 0, 0.14);
+    f.visible = false; fills.push(f);
+  }
+  carTrucks(g, w, len, wheels);
+  return {
+    obj: g,
+    setLoad: (f, what) => {
+      const k = Math.max(0, Math.min(1, f));
+      for (const m of fills) {
+        m.visible = k > 0.01;
+        m.material = what === 'lampoil' ? lamp : crude;
+        m.scale.y = Math.max(0.001, tubeH * k);
+        m.position.y = y0 + 0.02 + r - tubeH / 2 - 0.015 + (tubeH * k) / 2;
+      }
+    },
+  };
+}
+
 const GONDOLA = 0x4a4f55, GONDOLA_RIB = 0x383c41;
 
 /**
@@ -571,17 +617,29 @@ export function buildGondola(len: number, wheels: Spinner[]): { obj: THREE.Group
     m.position.set((i - 1) * 0.095 + (layer % 2 ? 0.02 : 0), y0 + 0.065 + layer * 0.08, 0);
     g.add(m); logs.push(m);
   }
+  // Steel: rails laid lengthwise in layers, grey.
+  const rails: THREE.Object3D[] = [];
+  const railMat = mat(0x7c8288, 0.6, 0.45);
+  for (let layer = 0; layer < 3; layer++) for (let i = 0; i < 5; i++) {
+    const m = box(g, 0.035, 0.03, L - 0.08, railMat, (i - 2) * 0.055, y0 + 0.035 + layer * 0.035, 0);
+    m.visible = false; rails.push(m);
+  }
+  const ore = mat(0x8a3b24, 0, 1), coalMat = mat(COAL_LOAD, 0, 1);
   carTrucks(g, w, len, wheels);
   const setLoad = (f: number, what?: string | null) => {
     const fill = Math.max(0, Math.min(1, f));
-    const isCoal = what === 'coal' && fill > 0.02, isWood = what === 'timber';
+    // Coal and ore heap up alike, black or red.
+    const isCoal = (what === 'coal' || what === 'ore') && fill > 0.02, isWood = what === 'timber';
     coal.visible = mound.visible = isCoal;
+    coal.material = mound.material = what === 'ore' ? ore : coalMat;
     if (isCoal) {
       const top = (h + 0.04) * fill;
       coal.scale.y = Math.max(0.001, top); coal.position.y = y0 + 0.02 + top / 2; mound.position.y = y0 + 0.02 + top;
     }
     const n = isWood ? Math.round(fill * logs.length) : 0;
     logs.forEach((l, i) => (l.visible = i < n));
+    const k = what === 'steel' ? Math.round(fill * rails.length) : 0;
+    rails.forEach((r, i) => (r.visible = i < k));
   };
   setLoad(0);
   return { obj: g, setLoad };

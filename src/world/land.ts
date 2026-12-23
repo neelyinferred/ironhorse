@@ -59,7 +59,7 @@ export const RESOURCES = {
   timber: { name: 'Timber', land: 'forest', icon: '🌲' },
   grain: { name: 'Grain', land: 'plains', icon: '🌾' },
   livestock: { name: 'Livestock', land: 'pasture', icon: '🐄' },
-  ore: { name: 'Iron ore', land: 'rock', icon: '⛏️' },
+  ore: { name: 'Iron ore', land: 'rock', icon: '🪨' },
   coal: { name: 'Coal', land: 'coal', icon: '⚫' },
   fish: { name: 'Fishing grounds', land: 'water', icon: '🐟' },
   oil: { name: 'Oil', land: 'scrub', icon: '🛢️' },

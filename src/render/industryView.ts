@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
 import type { HeightField } from '../world/heightmap';
 import * as B from '../game/balance';
-import { typeOf, status, scaleOf, type Industry } from '../game/industry';
+import { typeOf, status, modelScale, type Industry } from '../game/industry';
 import { mulberry32 } from '../core/rng';
 
 /**
@@ -70,7 +70,7 @@ function drape(hm: HeightField, ind: Industry, half: number, col: (u: number, v:
   const geo = new THREE.PlaneGeometry(half * 2, half * 2, seg, seg).rotateX(-Math.PI / 2);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const colors = new Float32Array(pos.count * 3);
-  const c = Math.cos(ind.rot), s = Math.sin(ind.rot), big = scaleOf(ind);
+  const c = Math.cos(ind.rot), s = Math.sin(ind.rot), big = modelScale(ind);
   for (let i = 0; i < pos.count; i++) {
     const u = pos.getX(i), v = pos.getZ(i);
     const wx = ind.x + big * (u * c + v * s), wz = ind.z + big * (-u * s + v * c);
@@ -91,7 +91,7 @@ function drape(hm: HeightField, ind: Industry, half: number, col: (u: number, v:
  * is read k times further out and given back divided by k: scaled up, it lands on the terrain.
  */
 function groundAt(hm: HeightField, ind: Industry, u: number, v: number) {
-  const c = Math.cos(ind.rot), s = Math.sin(ind.rot), k = scaleOf(ind);
+  const c = Math.cos(ind.rot), s = Math.sin(ind.rot), k = modelScale(ind);
   return hm.get(ind.x + k * (u * c + v * s), ind.z + k * (-u * s + v * c)) / k;
 }
 
@@ -181,18 +181,19 @@ function ranch(hm: HeightField, ind: Industry, g: THREE.Group, rand: () => numbe
   house(g, fx - 1.0, groundAt(hm, ind, fx - 1.0, fz + 0.2), fz + 0.2);
   box(g, 0.5, 0.08, 0.14, 0x6b5a48, fx - 0.2, groundAt(hm, ind, fx - 0.2, fz + 1.0), fz + 1.0);
   // Cattle grazing.
-  const hides = [0x6b4228, 0x2b2420, 0xe8e0d0, 0x8a5a35, 0x3a2a20];
-  for (let i = 0; i < 12; i++) {
-    const u = (rand() * 2 - 1) * half * 0.8, v = (rand() * 0.9 + 0.05) * half * (rand() < 0.5 ? -0.2 : 1) ;
+  herd(hm, ind, g, rand, anims, half, 12, (cow, r) => { const hide = [0x6b4228, 0x2b2420, 0xe8e0d0, 0x8a5a35, 0x3a2a20][Math.floor(r() * 5)]; box(cow, 0.12, 0.09, 0.24, hide, 0, 0.06, 0); box(cow, 0.08, 0.08, 0.09, hide, 0, 0.1, 0.15); });
+}
+
+/** Cattle on a pasture, each wandering off to graze somewhere else now and then. `hide` dresses each one (modelled facing +z). */
+function herd(hm: HeightField, ind: Industry, g: THREE.Group, rand: () => number, anims: Anim[], half: number, count: number, hide: (cow: THREE.Group, r: () => number) => void) {
+  for (let i = 0; i < count; i++) {
+    const u = (rand() * 2 - 1) * half * 0.8, v = (rand() * 0.9 + 0.05) * half * (rand() < 0.5 ? -0.2 : 1);
     const cow = new THREE.Group();
-    const hide = hides[Math.floor(rand() * hides.length)];
-    box(cow, 0.12, 0.09, 0.24, hide, 0, 0.06, 0);
-    box(cow, 0.08, 0.08, 0.09, hide, 0, 0.1, 0.15);
+    hide(cow, rand);
     for (const [lx, lz] of [[-0.04, -0.08], [0.04, -0.08], [-0.04, 0.08], [0.04, 0.08]]) box(cow, 0.025, 0.06, 0.025, 0x2a211b, lx, 0, lz);
     cow.position.set(u, groundAt(hm, ind, u, v), v);
     cow.rotation.y = rand() * Math.PI * 2;
     g.add(cow);
-    // Each wanders off to graze somewhere else in the pasture now and then.
     const r = mulberry32(ind.id * 131 + i);
     let tu = u, tv = v, wait = r() * 8;
     anims.push((_t, dt) => {
@@ -207,7 +208,6 @@ function ranch(hm: HeightField, ind: Industry, g: THREE.Group, rand: () => numbe
       const step = Math.min(d, 0.06 * dt);
       cow.position.x += (du / d) * step; cow.position.z += (dv / d) * step;
       cow.position.y = groundAt(hm, ind, cow.position.x, cow.position.z);
-      // Turn to face the way it walks (it's modelled facing +z).
       const want = Math.atan2(du, dv);
       let turn = want - cow.rotation.y;
       turn = Math.atan2(Math.sin(turn), Math.cos(turn));
@@ -751,6 +751,193 @@ function gasworks(hm: HeightField, ind: Industry, g: THREE.Group) {
   glow.position.set(0.1, y + 0.42, 0.62); g.add(glow);
 }
 
+const OIL_TANK = 0x7a2e22, OIL_DARK = 0x1c1816, TANK_GREY = 0x8d8f8c;
+
+/** A storage tank: a squat drum with a shallow cone roof. */
+function tank(g: THREE.Object3D, r: number, h: number, c: number, x: number, y: number, z: number) {
+  const drum = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, 18), mat(c, 0.6));
+  drum.position.set(x, y + h / 2, z); drum.castShadow = true; g.add(drum);
+  const roof = new THREE.Mesh(new THREE.ConeGeometry(r * 1.02, r * 0.3, 18), mat(0x4a3f3a, 0.7));
+  roof.position.set(x, y + h + r * 0.15, z); roof.castShadow = true; g.add(roof);
+}
+
+/**
+ * An oil well: three timber derricks on oily scrub, each with a walking beam that nods as the
+ * steam pump works it, an engine shed, a row of storage tanks and stacked barrels.
+ */
+function oilWell(hm: HeightField, ind: Industry, g: THREE.Group, rand: () => number, anims: Anim[]) {
+  const half = B.sizeOf(ind.kind);
+  // Dry scrub, blackened where the oil has been spilt round the derricks.
+  const scrub = new THREE.Color(0x948f72), oily = new THREE.Color(0x3a332a), out = new THREE.Color();
+  const wells = [[-0.9, -0.7], [0.75, -0.85], [-0.2, 0.9]];
+  g.add(drape(hm, ind, half, (u, v) => {
+    let k = 0;
+    for (const [a, b] of wells) k = Math.max(k, 1 - Math.hypot(u * half - a, v * half - b) / 0.9);
+    return out.copy(scrub).lerp(oily, Math.min(1, Math.max(0, k * 1.2 + Math.sin(u * 11 + v * 7) * 0.08)));
+  }));
+  const at = (u: number, v: number) => groundAt(hm, ind, u, v);
+  for (const [i, [wx, wz]] of wells.entries()) {
+    const base = at(wx, wz), top = base + 1.35, w = 0.24;
+    // The derrick: four legs leaning in to a small crown, braced in two stages.
+    const legs = [[-w, -w], [w, -w], [w, w], [-w, w]];
+    for (const [a, b] of legs) strut(g, new THREE.Vector3(wx + a, base, wz + b), new THREE.Vector3(wx + a * 0.25, top, wz + b * 0.25), 0.035, TIMBER_DARK);
+    for (const f of [0.25, 0.55, 0.8]) {
+      const y = base + (top - base) * f, k = 1 - 0.75 * f;
+      for (let j = 0; j < 4; j++) {
+        const [a0, b0] = legs[j], [a1, b1] = legs[(j + 1) % 4];
+        strut(g, new THREE.Vector3(wx + a0 * k, y, wz + b0 * k), new THREE.Vector3(wx + a1 * k, y, wz + b1 * k), 0.02, TIMBER);
+      }
+    }
+    box(g, 0.14, 0.05, 0.14, TIMBER_DARK, wx, top, wz);
+    // The walking beam on its post, beside the derrick: it rocks to work the pump.
+    const px = wx + 0.42, pz = wz;
+    box(g, 0.06, 0.32, 0.06, TIMBER_DARK, px, base, pz);
+    const beam = new THREE.Group();
+    beam.position.set(px, base + 0.34, pz);
+    box(beam, 0.62, 0.05, 0.05, TIMBER, -0.12, -0.025, 0);
+    box(beam, 0.04, 0.22, 0.02, 0x3a3d40, -0.42, -0.2, 0); // the rod down into the well
+    beam.traverse((o) => (o.castShadow = true));
+    g.add(beam);
+    const phase = i * 2.1 + rand();
+    anims.push((t) => { beam.rotation.z = Math.sin(t * 2.2 + phase) * 0.22; });
+  }
+  // Engine shed with its stack, the tanks the crude is run into, and barrels by the track side.
+  const ex = 0.95, ez = 0.55, ey = at(ex, ez) - 0.04;
+  box(g, 0.5, 0.36, 0.42, WOODC, ex, ey, ez);
+  gable(g, 0.5, 0.42, 0.36, 0.14, ROOF, ex, ey, ez);
+  chimney(g, 0.05, 0.8, ex + 0.15, ey, ez - 0.15, 0x3a3d40);
+  for (const [k, tz] of [-0.25, 0.2, 0.65].entries()) tank(g, 0.24, 0.42 + k * 0.04, OIL_TANK, -1.15, at(-1.15, tz), tz - 0.05);
+  for (let i = 0; i < 6; i++) {
+    const bx = 0.35 + (i % 3) * 0.13, bz = 1.25 + Math.floor(i / 3) * 0.13;
+    const b = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.14, 10), mat(i % 2 ? 0x6b4a2e : 0x5a3d26));
+    b.position.set(bx, at(bx, bz) + 0.07, bz); b.castShadow = true; g.add(b);
+  }
+  box(g, 0.3, 0.012, 0.3, OIL_DARK, -0.6, at(-0.6, 0.1) + 0.006, 0.1); // a slick by the tanks
+}
+
+/** An oil refinery: brick still houses with their stacks, tall tanks for crude and lamp oil, and a barrel yard. */
+function refinery(hm: HeightField, ind: Industry, g: THREE.Group) {
+  const y = plinth(hm, ind, g, 2.3, 1.5);
+  // Two rows of stills: iron drums over brick fireboxes, each with a stack, piped to a condenser box.
+  for (const [k, sx] of [-0.85, -0.35].entries()) {
+    box(g, 0.32, 0.2, 0.9, BRICK, sx, y, -0.15);
+    for (const dz of [-0.4, -0.15, 0.1]) {
+      const still = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.26, 14).rotateX(Math.PI / 2), mat(0x3b3f3c, 0.55));
+      still.position.set(sx, y + 0.31, dz); still.castShadow = true; g.add(still);
+    }
+    chimney(g, 0.05, 0.9 + k * 0.15, sx, y + 0.2, 0.35);
+  }
+  box(g, 0.18, 0.35, 0.8, 0x6a6e70, 0.05, y, -0.15); // condenser
+  strut(g, new THREE.Vector3(-0.3, y + 0.42, -0.15), new THREE.Vector3(0.05, y + 0.3, -0.15), 0.025, 0x3a3d40);
+  // Tanks: a big one for crude, two for lamp oil.
+  tank(g, 0.34, 0.62, OIL_TANK, 0.65, y, -0.3);
+  tank(g, 0.22, 0.5, TANK_GREY, 0.45, y, 0.45);
+  tank(g, 0.22, 0.5, TANK_GREY, 0.95, y, 0.4);
+  // Barrels of lamp oil waiting for the tank cars.
+  for (let i = 0; i < 8; i++) {
+    const bx = -0.95 + (i % 4) * 0.12, bz = 0.5 + Math.floor(i / 4) * 0.12;
+    const b = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.13, 10), mat(0x6b4a2e));
+    b.position.set(bx, y + 0.065, bz); b.castShadow = true; g.add(b);
+  }
+  // A lamp at the gate: what it all makes.
+  const lamp = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.015, 0.4, 6), mat(0x2a2a2a));
+  lamp.position.set(-0.3, y + 0.2, 0.68); g.add(lamp);
+  const glow = new THREE.Mesh(new THREE.SphereGeometry(0.035, 8, 6), new THREE.MeshStandardMaterial({ color: 0xfff1c0, emissive: 0xffcf6a, emissiveIntensity: 2 }));
+  glow.position.set(-0.3, y + 0.42, 0.68); g.add(glow);
+}
+
+const ORE = 0x8a3b24, ORE_DARK = 0x5e2817, IRON_GREY = 0x4a4d50;
+
+/**
+ * An iron mine: open workings stepped into the hillside (rusty terraces, darker as they go down),
+ * a crusher house on stilts with its chute, heaps of red ore and a line of tubs.
+ */
+function ironMine(hm: HeightField, ind: Industry, g: THREE.Group, rand: () => number, anims: Anim[]) {
+  const half = B.sizeOf(ind.kind);
+  // Bare rock round about, the pit's terraces in rings of red earth toward one side.
+  const rock = new THREE.Color(0x8f877a), red = new THREE.Color(ORE), deep = new THREE.Color(ORE_DARK), out = new THREE.Color();
+  const px = -0.35, pz = -0.3;
+  g.add(drape(hm, ind, half, (u, v) => {
+    const d = Math.hypot(u - px, v - pz);
+    return out.copy(rock).lerp(red, Math.min(1, Math.max(0, 0.55 - d) * 3));
+  }));
+  const at = (u: number, v: number) => groundAt(hm, ind, u, v);
+  // The workings: benches of red ore stepping up into the hillside, each tier set back from the one below.
+  const wx = px * half, wz = pz * half, wy = at(wx, wz) - 0.05;
+  for (let k = 0; k < 3; k++) {
+    const w = 1.5 - k * 0.38, d = 1.2 - k * 0.3;
+    box(g, w, 0.22, d, k % 2 ? ORE_DARK : ORE, wx - k * 0.12, wy + k * 0.22, wz - k * 0.1);
+    box(g, w + 0.01, 0.03, d + 0.01, 0x9a5a3e, wx - k * 0.12, wy + k * 0.22 + 0.2, wz - k * 0.1); // the bench's worn top
+  }
+  // A ramp up the face, and a tub on the lowest bench.
+  const ramp = box(g, 0.18, 0.03, 0.75, 0x6e4a32, wx + 0.55, wy + 0.18, wz + 0.25);
+  ramp.rotation.x = -0.45;
+  // Crusher house on stilts, a chute down to the tubs, and its engine stack.
+  const cx = 0.95, cz = 0.55, cy = at(cx, cz);
+  for (const [a, b] of [[-0.25, -0.2], [0.25, -0.2], [0.25, 0.2], [-0.25, 0.2]]) strut(g, new THREE.Vector3(cx + a, cy, cz + b), new THREE.Vector3(cx + a, cy + 0.45, cz + b), 0.035, TIMBER_DARK);
+  box(g, 0.62, 0.38, 0.5, WOODC, cx, cy + 0.45, cz);
+  gable(g, 0.62, 0.5, 0.38, 0.16, ROOF, cx, cy + 0.45, cz);
+  strut(g, new THREE.Vector3(cx - 0.3, cy + 0.5, cz), new THREE.Vector3(cx - 0.7, cy + 0.12, cz - 0.05), 0.05, TIMBER);
+  chimney(g, 0.05, 0.75, cx + 0.32, cy, cz - 0.3, 0x3a3d40);
+  // Ore heaps and spoil.
+  heap(g, 0.48, 0.38, ORE, 0.15, at(0.15, 1.05), 1.05);
+  heap(g, 0.32, 0.26, ORE_DARK, -0.95, at(-0.95, 1.1), 1.1);
+  heap(g, 0.6, 0.5, 0x6e6a62, 1.2, at(1.2, -1.15), -1.15);
+  // Tubs of ore on a short track; one runs up and down it.
+  box(g, 1.3, 0.015, 0.1, 0x55504a, 0.05, at(0.05, 0.2), 0.2);
+  for (let i = 0; i < 2; i++) {
+    const u = -0.45 + i * 0.3;
+    box(g, 0.2, 0.12, 0.14, IRON_GREY, u, at(u, 0.2) + 0.03, 0.2);
+    box(g, 0.16, 0.04, 0.1, ORE, u, at(u, 0.2) + 0.13, 0.2);
+  }
+  const tub = new THREE.Group();
+  box(tub, 0.2, 0.12, 0.14, IRON_GREY, 0, 0.03, 0);
+  box(tub, 0.16, 0.04, 0.1, ORE, 0, 0.13, 0);
+  tub.traverse((o) => (o.castShadow = true));
+  g.add(tub);
+  const phase = rand() * 10;
+  anims.push((t) => {
+    const u = 0.15 + (0.5 - 0.5 * Math.cos((t + phase) * 0.6)) * 0.5;
+    tub.position.set(u, at(u, 0.2), 0.2);
+  });
+}
+
+/**
+ * A steel mill: a tall blast furnace with its hot-blast stoves, a long Bessemer converter shed
+ * glowing at its doors, three stacks, and stockpiles of red ore and black coal.
+ */
+function steelMill(hm: HeightField, ind: Industry, g: THREE.Group) {
+  const y = plinth(hm, ind, g, 2.4, 1.6);
+  // Blast furnace: a tapering brick stack on a square base, banded with iron, a charging bridge up to its top.
+  const fx = -0.7, fz = -0.25;
+  box(g, 0.5, 0.25, 0.5, BRICK_DARK, fx, y, fz);
+  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.24, 1.05, 14), mat(BRICK));
+  shaft.position.set(fx, y + 0.25 + 0.525, fz); shaft.castShadow = true; g.add(shaft);
+  for (const h of [0.45, 0.75, 1.05]) {
+    const band = new THREE.Mesh(new THREE.TorusGeometry(0.24 - (h - 0.25) * 0.076, 0.015, 4, 20).rotateX(Math.PI / 2), mat(IRON_GREY, 0.5));
+    band.position.set(fx, y + h, fz); g.add(band);
+  }
+  strut(g, new THREE.Vector3(fx + 0.15, y + 1.25, fz), new THREE.Vector3(fx + 0.85, y + 0.1, fz + 0.55), 0.04, IRON_GREY); // charging bridge
+  // Hot-blast stoves: two tall domed cylinders beside it.
+  for (const dz of [0.25, 0.55]) {
+    const stove = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.85, 12), mat(0x6a6e70, 0.6));
+    stove.position.set(fx - 0.05, y + 0.425, fz + dz); stove.castShadow = true; g.add(stove);
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(0.11, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2), mat(0x6a6e70, 0.6));
+    dome.position.set(fx - 0.05, y + 0.85, fz + dz); g.add(dome);
+  }
+  // The converter shed: long and tall, three stacks, its doors aglow.
+  const sx = 0.45, sz = -0.2;
+  box(g, 1.1, 0.55, 0.7, BRICK, sx, y, sz);
+  gable(g, 1.1, 0.7, 0.55, 0.2, ROOF, sx, y, sz);
+  for (const dx of [-0.35, 0.0, 0.35]) chimney(g, 0.065, 1.35, sx + dx, y + 0.55, sz - 0.2);
+  const glowMat = new THREE.MeshStandardMaterial({ color: 0xffb060, emissive: 0xff7a20, emissiveIntensity: 1.6 });
+  for (const dx of [-0.3, 0.05, 0.4]) { const door = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.22, 0.01), glowMat); door.position.set(sx + dx, y + 0.11, sz + 0.355); g.add(door); }
+  // Stockpiles: red ore and black coal, and a stack of finished rails.
+  heap(g, 0.3, 0.22, ORE, 0.2, y, 0.55);
+  heap(g, 0.26, 0.2, COALC, 0.75, y, 0.58);
+  for (let i = 0; i < 4; i++) box(g, 0.7, 0.025, 0.035, 0x6e7378, -0.35, y + 0.012 + Math.floor(i / 2) * 0.03, 0.62 + (i % 2) * 0.05);
+}
+
 /** A power station: a tall brick turbine hall with arched windows, two stacks, a coal yard and poles carrying the lines away. */
 function powerStation(hm: HeightField, ind: Industry, g: THREE.Group) {
   const y = plinth(hm, ind, g, 2.3, 1.5);
@@ -801,6 +988,162 @@ function furnitureFactory(hm: HeightField, ind: Industry, g: THREE.Group) {
   box(g, 0.08, 0.1, 0.015, 0x7a4e2c, 0.5, y + 0.08, 0.36);
 }
 
+/**
+ * A market garden at a town's edge: long beds of greens, beans and turned earth, an orchard of
+ * round fruit trees, a glasshouse, a cottage with a cart at the gate.
+ */
+function marketGarden(hm: HeightField, ind: Industry, g: THREE.Group, rand: () => number) {
+  const half = B.sizeOf('marketgarden');
+  const beds = [0x5f9a3a, 0x7fb24a, 0x8d6a44, 0x4f8a34, 0xa4b84e, 0x6e5238].map((h) => new THREE.Color(h));
+  const orchard = new THREE.Color(0x7aa652), path = new THREE.Color(0xb59d76), out = new THREE.Color();
+  g.add(drape(hm, ind, half, (u, v) => {
+    if (u > 0.25 && v < -0.1) return out.copy(orchard).offsetHSL(0, 0, Math.sin(u * 11 + v * 7) * 0.02); // orchard corner
+    if (Math.abs(v - 0.0) < 0.035 || Math.abs(u - 0.25) < 0.03) return out.copy(path); // paths between
+    const row = Math.floor((v + 1) * 9);
+    const rib = 0.9 + 0.1 * Math.sin(u * 60);
+    return out.copy(beds[((row % beds.length) + beds.length) % beds.length]).multiplyScalar(rib);
+  }));
+  // Fruit trees in rows.
+  const leaf = [0x4f7d32, 0x5d8c3a, 0x46722c];
+  for (let i = 0; i < 4; i++) for (let j = 0; j < 3; j++) {
+    const u = half * (0.38 + i * 0.17), v = -half * (0.25 + j * 0.24);
+    const y = groundAt(hm, ind, u, v);
+    box(g, 0.04, 0.16, 0.04, 0x6b4a2e, u, y, v);
+    const crown = new THREE.Mesh(new THREE.IcosahedronGeometry(0.17, 0), mat(leaf[(i + j) % 3]));
+    crown.position.set(u, y + 0.28, v); crown.castShadow = true; g.add(crown);
+    if (rand() < 0.7) { const fruit = new THREE.Mesh(new THREE.SphereGeometry(0.03, 6, 4), mat(rand() < 0.5 ? 0xc8352a : 0xe0a030)); fruit.position.set(u + 0.1, y + 0.24, v + 0.08); g.add(fruit); }
+  }
+  // The glasshouse: white frame, pale glass, a ridge roof of glass.
+  const gx = -half * 0.45, gz = -half * 0.55, gy = groundAt(hm, ind, gx, gz);
+  const glass = new THREE.MeshStandardMaterial({ color: 0xcfe6e8, roughness: 0.15, metalness: 0.1, transparent: true, opacity: 0.55, flatShading: true });
+  const pane = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.32, 0.5), glass);
+  pane.position.set(gx, gy + 0.16, gz); g.add(pane);
+  const shape = new THREE.Shape([new THREE.Vector2(-0.27, 0), new THREE.Vector2(0.27, 0), new THREE.Vector2(0, 0.2)]);
+  const roof = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, { depth: 1.12, bevelEnabled: false }).translate(0, 0, -0.56), glass);
+  roof.rotation.y = Math.PI / 2; roof.position.set(gx, gy + 0.32, gz); g.add(roof);
+  for (let k = 0; k <= 5; k++) box(g, 0.02, 0.34, 0.52, 0xf4f1ea, gx - 0.55 + k * 0.22, gy, gz);
+  // Cottage, a cart by the gate, crates of produce.
+  const hx = -half * 0.6, hz = half * 0.62;
+  house(g, hx, groundAt(hm, ind, hx, hz), hz, 0xe9dcc0, 0x7a4a34);
+  const cx = hx + 0.75, cz = hz + 0.1, cy = groundAt(hm, ind, cx, cz);
+  box(g, 0.34, 0.1, 0.22, 0x8a6a48, cx, cy + 0.08, cz);
+  for (const s2 of [-1, 1]) { const w = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.02, 10), mat(0x5a4030)); w.rotation.x = Math.PI / 2; w.position.set(cx, cy + 0.08, cz + s2 * 0.12); g.add(w); }
+  for (let k = 0; k < 3; k++) box(g, 0.08, 0.06, 0.08, [0xd0702a, 0x5a9a3a, 0xc8352a][k], cx - 0.08 + k * 0.08, cy + 0.18, cz);
+}
+
+/** A dairy farm: lush pasture, a whitewashed milking barn and dairy house, churns on the stand, black-and-white cows. */
+function dairyFarm(hm: HeightField, ind: Industry, g: THREE.Group, rand: () => number, anims: Anim[]) {
+  const half = B.FARM_SIZE;
+  const grass = new THREE.Color(0x79b04e), out = new THREE.Color();
+  g.add(drape(hm, ind, half, (u, v) => out.copy(grass).offsetHSL(0.01 * Math.sin(u * 4), 0, Math.sin(u * 7 + v * 9) * 0.03)));
+  // A white post-and-rail fence round the yard only.
+  const fx = -half * 0.45, fz = -half * 0.5, y = groundAt(hm, ind, fx, fz);
+  const b = new THREE.Group();
+  box(b, 0.7, 0.4, 1.1, 0xf2efe6, 0, 0, 0);
+  gable(b, 0.7, 1.1, 0.4, 0.32, 0x5b6770, 0, 0, 0);
+  box(b, 0.26, 0.28, 0.02, 0x7a8a96, 0, 0, 0.56);
+  for (const s2 of [-1, 1]) for (const k of [-0.3, 0, 0.3]) box(b, 0.015, 0.08, 0.1, 0x3a4248, s2 * 0.355, 0.24, k);
+  const vent = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 0.12, 8), mat(0x5b6770));
+  vent.position.set(0, 0.8, 0); b.add(vent);
+  b.position.set(fx, y, fz); g.add(b);
+  silo(g, 0.17, 1.1, fx + 0.6, groundAt(hm, ind, fx + 0.6, fz - 0.35), fz - 0.35, 0xd8d2c4);
+  // Dairy house with its churn stand by the lane.
+  const dx = fx + 0.95, dz = fz + 0.55, dy = groundAt(hm, ind, dx, dz);
+  box(g, 0.42, 0.28, 0.34, 0xf2efe6, dx, dy, dz);
+  gable(g, 0.42, 0.34, 0.28, 0.16, 0x5b6770, dx, dy, dz);
+  box(g, 0.34, 0.12, 0.14, WOODC, dx, dy, dz + 0.32);
+  for (let k = 0; k < 4; k++) {
+    const churn = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.035, 0.09, 8), mat(0xc9ccc8, 0.4));
+    churn.position.set(dx - 0.12 + k * 0.08, dy + 0.165, dz + 0.32); churn.castShadow = true; g.add(churn);
+  }
+  house(g, fx - 0.2, groundAt(hm, ind, fx - 0.2, fz + 1.0), fz + 1.0);
+  herd(hm, ind, g, rand, anims, half, 14, (cow, r) => {
+    box(cow, 0.12, 0.09, 0.24, 0xf0ede6, 0, 0.06, 0);
+    box(cow, 0.125, 0.07, 0.08, 0x1e1c1b, 0, 0.075, -0.05 + r() * 0.08); // patches
+    box(cow, 0.08, 0.08, 0.09, r() < 0.5 ? 0x1e1c1b : 0xf0ede6, 0, 0.1, 0.15);
+  });
+}
+
+/** A creamery: a whitewashed works with a ventilator ridge, a loading dock of churns, a cheese wheel over the door. */
+function creamery(hm: HeightField, ind: Industry, g: THREE.Group) {
+  const y = plinth(hm, ind, g, 2.0, 1.3);
+  box(g, 1.2, 0.55, 0.75, 0xf0ece0, -0.25, y, -0.1);
+  gable(g, 1.2, 0.75, 0.55, 0.28, 0x5b6770, -0.25, y, -0.1);
+  box(g, 0.14, 0.08, 0.5, 0x5b6770, -0.25, y + 0.83, -0.1); // ventilator along the ridge
+  for (const k of [-0.75, -0.55, 0.05, 0.25]) box(g, 0.12, 0.16, 0.01, 0x2d3236, k, y + 0.25, 0.28);
+  box(g, 0.18, 0.3, 0.01, 0x6b5a48, -0.25, y, 0.28); // door
+  // Cheese wheel sign over the door.
+  const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.05, 14), mat(0xe8b640));
+  wheel.rotation.x = Math.PI / 2; wheel.position.set(-0.25, y + 0.42, 0.31); g.add(wheel);
+  // Cold room and the dock.
+  box(g, 0.5, 0.4, 0.5, 0xd8d4c8, 0.7, y, -0.2);
+  box(g, 0.6, 0.12, 0.3, 0x8a8178, 0.65, y, 0.3);
+  for (let k = 0; k < 6; k++) {
+    const churn = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.04, 0.11, 8), mat(0xc9ccc8, 0.4));
+    churn.position.set(0.42 + (k % 3) * 0.1, y + 0.175, 0.24 + Math.floor(k / 3) * 0.1); churn.castShadow = true; g.add(churn);
+  }
+  // A water tower for washing down.
+  const ty = y + 0.9;
+  for (const [sx, sz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) box(g, 0.03, 0.9, 0.03, WOODC, -0.95 + sx * 0.1, y, -0.5 + sz * 0.1);
+  const tank2 = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.17, 0.25, 12), mat(0x8a6a48));
+  tank2.position.set(-0.95, ty + 0.12, -0.5); tank2.castShadow = true; g.add(tank2);
+}
+
+/** A cannery: a long brick works with a tall stack, steam retorts alongside, and tins stacked in crates on the dock. */
+function cannery(hm: HeightField, ind: Industry, g: THREE.Group) {
+  const y = plinth(hm, ind, g, 2.2, 1.4);
+  box(g, 1.55, 0.52, 0.72, BRICK, -0.15, y, -0.2);
+  gable(g, 1.55, 0.72, 0.52, 0.24, ROOF, -0.15, y, -0.2);
+  for (let i = 0; i < 5; i++) box(g, 0.14, 0.18, 0.01, 0x2d3236, -0.8 + i * 0.32, y + 0.22, 0.165);
+  chimney(g, 0.09, 1.5, 0.75, y, -0.45);
+  // Retorts: squat iron boilers on their sides.
+  for (let k = 0; k < 3; k++) {
+    const ret = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.4, 12), mat(0x4a4f54, 0.5));
+    ret.rotation.z = Math.PI / 2; ret.position.set(-0.75 + k * 0.42, y + 0.13, 0.42); ret.castShadow = true; g.add(ret);
+    box(g, 0.04, 0.08, 0.04, 0x3a3d40, -0.75 + k * 0.42, y + 0.24, 0.42);
+  }
+  // Crates of tins: bright labels.
+  const labels = [0xc8352a, 0x2f6fa8, 0xe0a030, 0x3f8a3a];
+  for (let k = 0; k < 6; k++) box(g, 0.14, 0.1, 0.14, labels[k % 4], 0.55 + (k % 3) * 0.15, y + Math.floor(k / 3) * 0.1, 0.35);
+  // The sign: a giant tin over the door.
+  const tin = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.16, 12), mat(0xc9ccc8, 0.3));
+  tin.position.set(-0.15, y + 0.62, 0.2); g.add(tin);
+  const band = new THREE.Mesh(new THREE.CylinderGeometry(0.082, 0.082, 0.08, 12), mat(0xc8352a));
+  band.position.set(-0.15, y + 0.62, 0.2); g.add(band);
+}
+
+/** A police station: a stone front with a blue lamp and a flag, and a lock-up with barred windows behind a yard wall. */
+function policeStation(hm: HeightField, ind: Industry, g: THREE.Group, anims: Anim[]) {
+  const y = plinth(hm, ind, g, 2.0, 1.4);
+  const STONE = 0xb8b0a0, STONE_DARK = 0x8f887a, BLUE = 0x2b4a8a;
+  // The front: two storeys, a pediment over the door, steps.
+  box(g, 1.0, 0.7, 0.55, STONE, -0.2, y, 0.15);
+  box(g, 1.06, 0.05, 0.6, STONE_DARK, -0.2, y + 0.7, 0.15);
+  const shape = new THREE.Shape([new THREE.Vector2(-0.55, 0), new THREE.Vector2(0.55, 0), new THREE.Vector2(0, 0.2)]);
+  const ped = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, { depth: 0.6, bevelEnabled: false }).translate(0, 0, -0.3), mat(0x5a5652));
+  ped.position.set(-0.2, y + 0.75, 0.15); ped.castShadow = true; g.add(ped);
+  box(g, 0.2, 0.3, 0.02, BLUE, -0.2, y, 0.43); // door
+  box(g, 0.34, 0.04, 0.14, STONE_DARK, -0.2, y, 0.5); // step
+  for (const fy of [0.12, 0.45]) for (const sx of [-0.4, -0.05, 0.25]) if (!(fy < 0.3 && Math.abs(sx + 0.2) < 0.2)) box(g, 0.13, 0.15, 0.01, 0x2d3236, sx - 0.05, y + fy, 0.43);
+  // The blue lamp over the door, glowing.
+  box(g, 0.02, 0.1, 0.02, 0x2a2522, -0.2, y + 0.33, 0.46);
+  const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.1, 0.09), new THREE.MeshStandardMaterial({ color: 0x4a7ad8, emissive: 0x2a5ad0, emissiveIntensity: 0.6, flatShading: true }));
+  lamp.position.set(-0.2, y + 0.46, 0.5); g.add(lamp);
+  anims.push((t) => { (lamp.material as THREE.MeshStandardMaterial).emissiveIntensity = 0.45 + 0.25 * Math.sin(t * 1.6); });
+  // The lock-up: low, dark, small barred windows.
+  box(g, 0.75, 0.42, 0.5, 0x7a746a, 0.35, y, -0.42);
+  box(g, 0.8, 0.04, 0.55, 0x4d4a48, 0.35, y + 0.42, -0.42);
+  for (let k = 0; k < 3; k++) {
+    const wx = 0.13 + k * 0.22;
+    box(g, 0.12, 0.1, 0.01, 0x1c1e20, wx, y + 0.24, -0.165);
+    for (let b = 0; b < 3; b++) box(g, 0.012, 0.1, 0.012, 0xb0b4b8, wx - 0.04 + b * 0.04, y + 0.24, -0.16);
+  }
+  // Yard wall and a flagpole.
+  box(g, 0.05, 0.22, 0.55, STONE_DARK, 0.78, y, 0.12);
+  box(g, 0.5, 0.22, 0.05, STONE_DARK, 0.55, y, 0.4);
+  flag(g, BLUE, -0.75, y, 0.35, 1.0, anims, ind.id);
+}
+
 /** One farm or plant: its model and its badge. */
 export class IndustryView {
   group = new THREE.Group();
@@ -822,23 +1165,32 @@ export class IndustryView {
     else if (ind.kind === 'fishery') fishery(hm, ind, body, rand, anims);
     else if (ind.kind === 'coalmine') coalMine(hm, ind, body, rand, anims);
     else if (ind.kind === 'logging') loggingCamp(hm, ind, body, rand, anims);
+    else if (ind.kind === 'oilwell') oilWell(hm, ind, body, rand, anims);
+    else if (ind.kind === 'refinery') refinery(hm, ind, body);
+    else if (ind.kind === 'ironmine') ironMine(hm, ind, body, rand, anims);
+    else if (ind.kind === 'steelmill') steelMill(hm, ind, body);
     else if (ind.kind === 'mill') mill(hm, ind, body);
     else if (ind.kind === 'gasworks') gasworks(hm, ind, body);
     else if (ind.kind === 'power') powerStation(hm, ind, body);
     else if (ind.kind === 'furniture') furnitureFactory(hm, ind, body);
     else if (ind.kind === 'theatre') theatre(hm, ind, body, anims);
     else if (ind.kind === 'arena') arena(hm, ind, body, rand, anims);
+    else if (ind.kind === 'marketgarden') marketGarden(hm, ind, body, rand);
+    else if (ind.kind === 'dairy') dairyFarm(hm, ind, body, rand, anims);
+    else if (ind.kind === 'creamery') creamery(hm, ind, body);
+    else if (ind.kind === 'cannery') cannery(hm, ind, body);
+    else if (ind.kind === 'police') policeStation(hm, ind, body, anims);
     else packer(hm, ind, body);
     // Buildings were placed in the industry's own frame: rotate around its centre.
     // Upgraded, the whole site is drawn bigger (its heights were read for that: see groundAt).
-    const s = scaleOf(ind);
+    const s = modelScale(ind);
     if (s !== 1) body.scale.setScalar(s);
     g.add(body);
     body.traverse((o) => (o.userData.industryId = ind.id));
 
     this.badge = document.createElement('div');
     const label = new CSS2DObject(this.badge);
-    const top = hm.get(ind.x, ind.z) + (ind.kind === 'coalmine' ? 2.4 : ind.kind === 'power' ? 3.0 : ind.kind === 'theatre' ? 1.9 : ind.kind === 'arena' ? 1.3 : typeOf(ind).makes ? 1.6 : 2.2) * scaleOf(ind);
+    const top = hm.get(ind.x, ind.z) + (ind.kind === 'coalmine' ? 2.4 : ind.kind === 'power' ? 3.0 : ind.kind === 'theatre' ? 1.9 : ind.kind === 'arena' ? 1.3 : typeOf(ind).makes ? 1.6 : 2.2) * modelScale(ind);
     label.position.set(0, top, 0);
     g.add(label);
     this.refresh();
@@ -857,7 +1209,7 @@ export class IndustryView {
   refresh() {
     const st = status(this.ind);
     this.badge.className = `industry-label ${st.tone}`;
-    this.badge.textContent = typeOf(this.ind).icon;
+    this.badge.innerHTML = typeOf(this.ind).icon; // an emoji, or an inline SVG icon
     this.badge.title = `${typeOf(this.ind).name}: ${st.label}`;
   }
 

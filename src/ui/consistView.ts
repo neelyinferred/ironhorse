@@ -86,11 +86,11 @@ function carSvg(id: string, livery: number, cargo: B.Cargo | 'pax' | null, fill:
     case 'fish':
       return { w, body: roofArc(C.fishDark) + rect(3, 12, w - 6, 16, C.fish) + rect(3, 12, w - 6, 3, C.ice) + rect(w / 2 - 6, 15, 12, 12, C.fishDark) + under(w) };
     case 'food':
-      return { w, body: roofArc(C.foodRoof) + rect(3, 12, w - 6, 16, C.food) + [12, 22, 34, 44].map((x) => rect(x, 12, 0.8, 16, C.foodSeam)).join('') + rect(w / 2 - 5, 14, 10, 13, C.foodSeam) + under(w) };
+      return { w, body: roofArc(C.foodRoof) + rect(3, 12, w - 6, 16, C.food) + [12, 22, 34, 44].map((x) => rect(x, 12, 0.8, 16, C.foodSeam)).join('') + rect(w / 2 - 5, 14, 10, 13, C.foodSeam) + (cargo && cargo !== 'food' && fill > 0.01 ? `<text x="${w / 2}" y="23" font-size="8" text-anchor="middle">${B.CARGO[cargo as B.Cargo].icon}</text>` : '') + under(w) };
     case 'coal': {
       let ribs = '';
       for (let k = 0; k < 6; k++) ribs += rect(6 + k * 8.5, 14, 1.3, 12, C.hopperRib);
-      return { w, body: heap(4, w - 4, 15, fill, C.coal) + `<path d="M3,14 L${w - 3},14 L${w - 3},24 L${w - 14},28 L14,28 L3,24 Z" fill="${C.hopper}"/>` + ribs + under(w) };
+      return { w, body: heap(4, w - 4, 15, fill, cargo === 'ore' ? '#8a3b24' : C.coal) + `<path d="M3,14 L${w - 3},14 L${w - 3},24 L${w - 14},28 L14,28 L3,24 Z" fill="${C.hopper}"/>` + ribs + under(w) };
     }
     case 'logs': {
       let stakes = '';
@@ -100,10 +100,18 @@ function carSvg(id: string, livery: number, cargo: B.Cargo | 'pax' | null, fill:
     case 'boxcar':
       return { w, body: roofArc(C.boxSeam) + rect(3, 12, w - 6, 16, C.box) + [10, 46].map((x) => rect(x, 12, 0.8, 16, C.boxSeam)).join('') +
         rect(w / 2 - 6, 13, 12, 14, C.boxSeam) + (cargo && fill > 0.01 ? `<text x="${w / 2}" y="23" font-size="8" text-anchor="middle">${B.CARGO[cargo as B.Cargo].icon}</text>` : '') + under(w) };
+    case 'tank': {
+      // A black tank with its dome and walkway; a level gauge on its side in the cargo's colour.
+      const level = cargo && fill > 0.01 ? rect(w / 2 + 6, 26 - fill * 11, 3, fill * 11, cargo === 'lampoil' ? '#e0a83a' : '#5a3a22') : '';
+      return { w, body: rect(w / 2 - 4, 7, 8, 4, C.black, 'rx="1"') + rect(10, 10.5, w - 20, 1.2, C.wood) +
+        `<rect x="3" y="12" width="${w - 6}" height="15" rx="7.5" fill="${C.black}"/>` + rect(18, 12, 1.2, 15, '#3a3d40') + rect(w - 19, 12, 1.2, 15, '#3a3d40') +
+        rect(w / 2 + 5, 14.5, 5, 12, '#d9d4c4', 'rx="1"') + level + under(w) };
+    }
     case 'gondola': {
       let ribs = '';
       for (let k = 0; k < 6; k++) ribs += rect(6 + k * 8.5, 18, 1.2, 8, C.gondolaRib);
-      const load = cargo === 'timber' ? logPile(6, w - 6, 19, fill) : heap(4, w - 4, 19, fill, C.coal);
+      const rails = (n: number) => Array.from({ length: n }, (_, k) => rect(6, 18 - 2.4 * (k + 1), w - 12, 2, '#7c8288', 'rx="0.5"')).join('');
+      const load = cargo === 'timber' ? logPile(6, w - 6, 19, fill) : cargo === 'steel' ? rails(Math.ceil(fill * 3 - 0.05)) : heap(4, w - 4, 19, fill, cargo === 'ore' ? '#8a3b24' : C.coal);
       return { w, body: load + rect(3, 18, w - 6, 9, C.gondola) + ribs + under(w) };
     }
     default:

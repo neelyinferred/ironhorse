@@ -22,7 +22,7 @@ const H = T + CH + XB, PW = W - L - R;
 
 type SortKey = { col: string; desc: boolean };
 
-export function showPopulation(root: HTMLElement, game: Game, onClose: () => void, start: { period?: PopPeriod; hover?: number } = {}) {
+export function showPopulation(root: HTMLElement, game: Game, onClose: () => void, start: { period?: PopPeriod; hover?: number; onTown?: (id: number) => void } = {}) {
   const wrap = el('div', 'save-overlay fin-overlay');
   const card = el('div', 'save-card fin-card pop-card');
   card.setAttribute('role', 'dialog');
@@ -152,6 +152,8 @@ export function showPopulation(root: HTMLElement, game: Game, onClose: () => voi
   const explainer = () => `<ul class="pop-why">
     <li><b>Food.</b> A town fed at least 40% of what it eats starts to grow, up to ${(B.TOWN_GROWTH * 100).toFixed(1)}% a month when fully fed, and up to ${((B.TOWN_GROWTH + B.TOWN_GROWTH_SPARE) * 100).toFixed(1)}% with food to spare. Food comes from mills and packing plants in town, or by train to a station that serves it (fish count too).</li>
     <li><b>Gas and power</b> add up to ${(B.ENERGY_GROWTH * 100).toFixed(1)}% a month, the full amount only in a well-fed town.</li>
+    <li><b>Jobs.</b> Busy plants in town, and the farms, mines and wells nearest it, need workers: a town with jobs open grows to fill them, by up to ${(B.JOB_GROWTH * 100).toFixed(1)}% a month in a town fed ${Math.round(B.JOB_FED_FULL * 100)}% of what it eats, a quarter of that in a hungry one.</li>
+    <li><b>Steel</b> to build with adds up to ${(B.STEEL_GROWTH * 100).toFixed(1)}% a month, and a busy <b>theatre or arena</b> up to ${(B.VENUE_GROWTH_MAX * 100).toFixed(1)}%.</li>
     <li><b>People moving.</b> Without these, a town only wanders a few percent around its size.</li>
     <li>Growing towns send more passengers: a station's riders rise with its towns' growth over the year.</li>
   </ul>`;
@@ -195,7 +197,7 @@ export function showPopulation(root: HTMLElement, game: Game, onClose: () => voi
     return `<div class="fin-scroll"><table class="fin-table pop-table">${head(id, cols)}
       ${rows.map((r) => {
         const why = r.isNew ? '<span class="muted">new town</span>' : mainCauses(r.causes).map((m) => `<span class="pop-cause ${m.v < 0 ? 'neg' : ''}">${m.label} ${signed(m.v)}</span>`).join('') || '<span class="muted">no change</span>';
-        return `<tr><td>${escapeHtml(r.town.name)}${r.town.port ? ' <em>port</em>' : ''}</td>${id === 'on' ? `<td class="pop-st">${escapeHtml(r.stations.join(', '))}</td>` : ''}
+        return `<tr><td><span class="pop-town" data-town="${r.town.id}" title="Show ${escapeHtml(r.town.name)} on the map">📍 ${escapeHtml(r.town.name)}</span>${r.town.port ? ' <em>port</em>' : ''}</td>${id === 'on' ? `<td class="pop-st">${escapeHtml(r.stations.join(', '))}</td>` : ''}
           <td class="num">${people(r.now)}</td><td class="num ${r.change < 0 ? 'neg' : ''}">${signed(r.change)}</td><td class="num ${r.change < 0 ? 'neg' : ''}">${r.isNew ? 'new' : pct(r.change, r.then)}</td>
           <td class="num">${r.fed ? pc(r.fed) : '–'}</td><td class="num">${r.railShare ? pc(r.railShare) : '–'}</td><td class="pop-causes">${why}</td></tr>`;
       }).join('')}
@@ -216,6 +218,8 @@ export function showPopulation(root: HTMLElement, game: Game, onClose: () => voi
       card.querySelector<HTMLElement>(`[data-sort="${table}:${col}"]`)?.focus();
       return;
     }
+    const tw = t.closest<HTMLElement>('[data-town]');
+    if (tw && start.onTown) { close(); start.onTown(Number(tw.dataset.town)); return; }
     if (t.closest('[data-act="close"]')) close();
   });
   card.addEventListener('pointermove', (e) => {

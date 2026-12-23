@@ -13,10 +13,12 @@ import { GameView } from './render/gameView';
 import { Hud } from './ui/hud';
 import { Controller } from './ui/controller';
 import { buildDemo } from './dev/demo';
-import { buildFarmDemo, buildEnergyDemo, buildVenueDemo } from './dev/farmDemo';
+import { buildFarmDemo, buildEnergyDemo, buildVenueDemo, buildOilDemo, buildSteelDemo } from './dev/farmDemo';
 import { Guide } from './ui/guide';
 import { restore, readSlot, writeSlot, queueLoad, takeQueuedLoad, type SaveData, type Slot } from './game/save';
 import { showSaveDialog } from './ui/saves';
+import { showNewspaper } from './ui/newspaper';
+import { yearPaper, type Paper } from './game/news';
 
 const app = document.getElementById('app')!;
 
@@ -48,7 +50,7 @@ function start(cfg: MapConfig, company: string, save?: SaveData | string) {
   }
 
   // Saving: autosave at each month end, and the save window from the top bar or Ctrl+S.
-  if (!dev) game.on((e) => { if (e.type === 'monthEnd' && !writeSlot(game, 'auto')) game.message('Autosave failed: browser storage is full', 'bad'); });
+  if (!dev) game.on((e) => { if (e.type === 'monthEnd') void writeSlot(game, 'auto').then((ok) => { if (!ok) game.message('Autosave failed: browser storage is full', 'bad'); }); });
   let dialogOpen = false;
   const openSaves = () => {
     if (dialogOpen) return;
@@ -78,7 +80,7 @@ function start(cfg: MapConfig, company: string, save?: SaveData | string) {
     dialogOpen = true;
     const resume = game.paused ? 0 : game.speed;
     hud.setSpeed(0);
-    showPopulation(app, game, () => { dialogOpen = false; hud.setSpeed(resume); }, start);
+    showPopulation(app, game, () => { dialogOpen = false; hud.setSpeed(resume); }, { ...start, onTown: (id) => ctrl.focusTown(id) });
   };
   hud.onPopulation = () => openPopulation();
   window.addEventListener('keydown', (e) => {
@@ -121,6 +123,10 @@ function start(cfg: MapConfig, company: string, save?: SaveData | string) {
     const jump = Number(new URLSearchParams(location.search).get('year'));
     if (jump > B.START_YEAR) game.day = (Date.UTC(jump, 0, 1) - Date.UTC(B.START_YEAR, 0, 1)) / 86_400_000;
     if (new URLSearchParams(location.search).get('energy')) buildEnergyDemo(game);
+    // ?oil=1 (from 1862: &year=1865) adds an oil well, a refinery in town and a train of tank cars.
+    if (new URLSearchParams(location.search).get('oil')) buildOilDemo(game);
+    // ?steel=1 (from 1856: &year=1860) adds an iron mine, a steel mill in town and a train of gondolas.
+    if (new URLSearchParams(location.search).get('steel')) buildSteelDemo(game);
     // ?mixed=1 puts general cars to work: the coal train refitted with gondolas, and passengers with boxcars on the first line.
     if (new URLSearchParams(location.search).get('mixed')) {
       game.money += 1e6;
@@ -129,11 +135,6 @@ function start(cfg: MapConfig, company: string, save?: SaveData | string) {
       const first = [...game.trains.values()][0];
       if (first) game.buyTrain(first.stops.slice(), 'mogul', ['pax', 'pax', 'boxcar', 'boxcar'], [], 'Mixed Local');
       game.money -= 1e6;
-    }
-    // ?order=1 has a served town post an order straight away.
-    if (new URLSearchParams(location.search).get('order')) {
-      const rnd = Math.random; Math.random = () => 0;
-      try { (game as unknown as { updateOrders(): void }).updateOrders(); } finally { Math.random = rnd; }
     }
     // ?venues=1 builds a theatre (and from 1888 an arena) in the first station towns.
     if (new URLSearchParams(location.search).get('venues')) buildVenueDemo(game);
@@ -203,7 +204,27 @@ function start(cfg: MapConfig, company: string, save?: SaveData | string) {
   const loans = Number(new URLSearchParams(location.search).get('borrow')) || 0;
   for (let d = 0; d < days; d++) { if (d === Math.floor(days / 2)) for (let k = 0; k < loans; k++) game.borrow(); game.tick(1); }
   const slotParam = new URLSearchParams(location.search).get('saveslot') as Slot | null;
-  if (slotParam) writeSlot(game, slotParam);
+  if (slotParam) void writeSlot(game, slotParam);
+
+  // The year-end newspaper: pops up and holds the clock until folded away, then it's gone. (Set
+  // up after any dev fast-forward, so skipping ahead doesn't stack papers.) If another window is
+  // open it waits for that to close.
+  let paperWaiting: Paper | null = null;
+  const openPaper = (paper: Paper) => {
+    if (dialogOpen) { paperWaiting = paper; return; }
+    dialogOpen = true;
+    const resume = game.paused ? 0 : game.speed;
+    hud.setSpeed(0);
+    showNewspaper(app, paper, () => { dialogOpen = false; hud.setSpeed(resume); });
+  };
+  game.on((e) => { if (e.type === 'newspaper') openPaper(e.paper); });
+  hud.onPaper = () => { if (game.lastPaper) openPaper(game.lastPaper); };
+  // ?notices=1 opens the notices list (dev).
+  if (new URLSearchParams(location.search).get('notices')) setTimeout(() => hud.toggleNotices(true), 300);
+  setInterval(() => { if (paperWaiting && !dialogOpen) { const p = paperWaiting; paperWaiting = null; openPaper(p); } }, 400);
+  // ?paper=1 shows this year's paper so far, ?paper=1860 that year's (dev).
+  const paperP = Number(new URLSearchParams(location.search).get('paper'));
+  if (paperP) openPaper(yearPaper(game, paperP > 1000 ? paperP : game.year()));
 
   // ?follow=N follows the Nth train (1-based).
   const fol = Number(new URLSearchParams(location.search).get('follow'));
@@ -394,12 +415,12 @@ function start(cfg: MapConfig, company: string, save?: SaveData | string) {
 // ?map=valley&seed=123 skips the menu (handy while developing).
 const params = new URLSearchParams(location.search);
 const quick = params.get('map');
-const loadSave = (slot: Slot) => {
-  const d = readSlot(slot);
+const loadSave = async (slot: Slot) => {
+  const d = await readSlot(slot);
   if (d) start(d.config, d.company, d);
   else { alert('That save could not be read. It may be from an older version of the game.'); showMenu(app, start, loadSave); }
 };
 const queued = takeQueuedLoad() ?? (params.get('load') as Slot | null); // ?load=1 for testing
-if (queued) loadSave(queued);
+if (queued) void loadSave(queued);
 else if (quick) start({ kind: 'region', regionId: quick, seed: Number(params.get('seed')) || 1 }, 'Ironhorse Rail Co.', params.get('start') ?? undefined);
 else showMenu(app, start, loadSave);

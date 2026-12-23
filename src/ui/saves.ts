@@ -6,7 +6,7 @@ import { escapeHtml } from './hud';
  * The save/load window. In a game it can save into the three manual slots and load any slot;
  * from the main menu it only loads.
  */
-export function showSaveDialog(root: HTMLElement, opts: { canSave: boolean; onSave?: (slot: Slot) => boolean; onLoad: (slot: Slot) => void; onClose?: () => void }) {
+export function showSaveDialog(root: HTMLElement, opts: { canSave: boolean; onSave?: (slot: Slot) => Promise<boolean>; onLoad: (slot: Slot) => void; onClose?: () => void }) {
   const wrap = el('div', 'save-overlay');
   const card = el('div', 'save-card');
   wrap.appendChild(card);
@@ -44,8 +44,13 @@ export function showSaveDialog(root: HTMLElement, opts: { canSave: boolean; onSa
       case 'close': close(); return;
       case 'save': {
         if (slotMeta(slot) && !confirm(`Overwrite the save in slot ${slot}?`)) return;
-        note = opts.onSave?.(slot) ? `Saved to slot ${slot}.` : 'Could not save: browser storage is full or turned off.';
-        break;
+        note = 'Saving…';
+        render();
+        void (opts.onSave?.(slot) ?? Promise.resolve(false)).then((ok) => {
+          note = ok ? `Saved to slot ${slot}.` : 'Could not save: browser storage is full or turned off.';
+          render();
+        });
+        return;
       }
       case 'load': close(); opts.onLoad(slot); return;
       case 'delete': if (confirm('Delete this save? This cannot be undone.')) { deleteSlot(slot); note = ''; } break;

@@ -185,6 +185,7 @@ export class GameView {
           }
           this.forest.clearNear(pts, 0.5); this.houses.clearNear(pts, 0.5);
           if (!e.instant) this.fx.dustBurst(sv.center(), 1.3, 45, 1.1);
+          this.refreshTownLabels(); // its towns' needs show now
           break;
         }
         case 'stationTurned': {
@@ -200,6 +201,7 @@ export class GameView {
         case 'stationRemoved': {
           const sv = this.stations.get(e.id);
           if (sv) { sv.demolish(); this.dying.push(sv); this.stations.delete(e.id); this.fx.dustBurst(sv.center(), 1.2, 40, 1); }
+          this.refreshTownLabels();
           break;
         }
         case 'trainAdded': {
@@ -257,8 +259,12 @@ export class GameView {
 
   /** A small marker on each known source of a raw material. */
   private addTownLabel(t: Town) {
+    // Anchored by its bottom edge, so the rows it gains (needs, an order) grow upward, clear of the station's tag.
     const div = document.createElement('div');
-    div.className = 'town-label';
+    div.className = 'town-anchor';
+    const inner = document.createElement('div');
+    inner.className = 'town-label';
+    div.appendChild(inner);
     const obj = new CSS2DObject(div);
     obj.position.set(t.x, Math.max(this.game.world.hm.get(t.x, t.z), SEA) + 2.4, t.z);
     this.view.scene.add(obj);
@@ -378,11 +384,11 @@ export class GameView {
    * the ground. For farms, mines and camps each bit is coloured by how much it would yield there
    * (red poor, through yellow, to green; gold where a raw-material site helps too).
    */
-  showFootprint(f: { kind: B.IndustryKind; x: number; z: number; rot: number; ok: boolean } | null) {
+  showFootprint(f: { kind: B.IndustryKind; x: number; z: number; rot: number; ok: boolean; scale?: number } | null) {
     if (this.footMesh) { this.view.scene.remove(this.footMesh); this.footMesh.traverse((o) => { if (o instanceof THREE.Mesh || o instanceof THREE.LineLoop) o.geometry.dispose(); }); this.footMesh = null; }
     if (!f) return;
     const hm = this.game.world.hm, world = this.game.world;
-    const half = B.sizeOf(f.kind), farm = !!B.industryById(f.kind).makes;
+    const half = B.sizeOf(f.kind) * (f.scale ?? 1), farm = !!B.industryById(f.kind).makes;
     const n = Math.max(4, Math.round((half * 2) / 0.4));
     const cs = Math.cos(f.rot), sn = Math.sin(f.rot);
     const at = (u: number, v: number) => ({ x: f.x + u * cs + v * sn, z: f.z - u * sn + v * cs });
@@ -440,10 +446,12 @@ export class GameView {
 
   refreshTownLabels(highlight: Set<number> = new Set()) {
     for (const t of this.game.world.towns) {
-      const el = this.townLabels.get(t.id)!.element;
-      const o = this.game.orders.find((x) => x.town === t.id);
-      const order = o ? `<em class="order" title="Wants ${Math.round(o.want)} ${B.CARGO[o.good].units} of ${B.CARGO[o.good].name.toLowerCase()} (${Math.round(o.got)} delivered)">📋 ${B.CARGO[o.good].icon} ${Math.min(100, Math.round((o.got / o.want) * 100))}%</em>` : '';
-      el.innerHTML = `<b>${t.name}${t.port ? ' <i title="Harbour">⚓</i>' : ''}</b><span>${t.pop.toLocaleString('en-US')}</span>${order}`;
+      const el = this.townLabels.get(t.id)!.element.firstElementChild as HTMLElement;
+      // Only towns you serve: a station of yours there (a freight stop serves no town).
+      const served = [...this.game.stations.values()].some((st) => st.towns.includes(t.id));
+      const needs = served ? this.game.townNeeds(t) : [];
+      const row = needs.length ? `<span class="needs" data-town="${t.id}">${needs.map((n) => `<i class="${n.urgent ? 'urgent' : ''}" data-tip="${escapeAttr(`${n.icon} ${n.text}`)}">${n.icon}</i>`).join('')}</span>` : '';
+      el.innerHTML = `<b>${t.name}${t.port ? ' <i title="Harbour">⚓</i>' : ''}</b><span>${t.pop.toLocaleString('en-US')}</span>${row}`;
       el.classList.toggle('highlight', highlight.has(t.id));
     }
   }
@@ -814,4 +822,9 @@ export class GameView {
     this.floaters.update(dt);
     if (render) this.view.render();
   }
+}
+
+/** Text safe inside a double-quoted attribute. */
+function escapeAttr(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 }

@@ -1,6 +1,6 @@
 import type { Game } from '../game/game';
 import * as B from '../game/balance';
-import { isFarm, isVenue } from '../game/industry';
+import { isFarm, noCargo } from '../game/industry';
 
 /**
  * The guide: a small card of hints for a first game. It never forces anything: each step says what
@@ -40,7 +40,7 @@ const STEPS: Step[] = [
     done: (g) => [...g.industries.values()].some(isFarm) },
   { phase: 'Farms and food', title: 'Something to make the food',
     text: 'Build a <b>flour mill &amp; bakery</b> (for grain) or a <b>meat packing plant</b> (for cattle and fish) in a town. Wagons bring it a little from your farms by road, and local farmers a little more.',
-    done: (g) => [...g.industries.values()].some((i) => !isFarm(i) && !isVenue(i)) },
+    done: (g) => [...g.industries.values()].some((i) => !isFarm(i) && !noCargo(i)) },
   { phase: 'Farms and food', title: 'Bring it in by rail',
     text: 'A train carries far more. Put a <b>freight stop</b> by the farm (pick it in the <b>Station</b> panel; it can go close to other stations) and a station in the plant\'s town, then run a train with the right cars: grain cars, cattle cars or fish cars.',
     done: (g) => [...g.trains.values()].some((t) => t.consist.some((c) => !B.isPaxCar(B.carById(c)) && B.carById(c).cargo !== 'food')) },

@@ -17,7 +17,7 @@ export interface FarmSetup {
  * A plant in a town and a farm out in the country that a straight line can join: the farm's
  * station within reach of the farm, the town's within reach of the plant. Biggest towns first.
  */
-const PLANT_FOR: Partial<Record<B.IndustryKind, B.IndustryKind>> = { grainfarm: 'mill', ranch: 'packer', coalmine: 'gasworks', logging: 'furniture' };
+const PLANT_FOR: Partial<Record<B.IndustryKind, B.IndustryKind>> = { grainfarm: 'mill', ranch: 'packer', coalmine: 'gasworks', logging: 'furniture', oilwell: 'refinery', ironmine: 'steelmill' };
 
 export function findFarmSetup(g: Game, farmKind: B.IndustryKind = 'grainfarm', skip: Set<number> = new Set(), plantKind: B.IndustryKind = PLANT_FOR[farmKind]!, minSuit = 0.6): FarmSetup {
   const towns = [...g.world.towns].filter((t) => !skip.has(t.id)).sort((a, b) => b.pop - a.pop);
@@ -167,6 +167,46 @@ export function buildEnergyDemo(g: Game) {
       g.buildIndustry(src, setup.farm.x, setup.farm.z);
     });
     g.buyTrain([a, b], 'mogul', [car, car, car]);
+  }
+  g.money = cash;
+}
+
+/**
+ * Dev helper (?oil=1, with &year=1862 or later): an oil well on an oil field, a line to a town with
+ * a refinery, and a train of tank cars. Every oil field counts as found, so there's one to drill.
+ */
+export function buildOilDemo(g: Game) {
+  if (g.year() < B.industryById('refinery').year!) return;
+  const cash = g.money;
+  g.money = 1e7;
+  for (const d of g.world.deposits) if (d.kind === 'oil') d.foundYear = undefined;
+  let s: FarmSetup | null = null;
+  for (const suit of [0.6, 0.4, 0.25]) { try { s = findFarmSetup(g, 'oilwell', new Set(), 'refinery', suit); break; } catch { /* poorer ground */ } }
+  if (s) {
+    const setup = s;
+    const [a, b] = layFarmLine(g, setup, true, () => {
+      g.buildIndustry('refinery', setup.plant.x, setup.plant.z);
+      g.buildIndustry('oilwell', setup.farm.x, setup.farm.z);
+    });
+    g.buyTrain([a, b], 'mogul', ['tank', 'tank', 'tank']);
+  }
+  g.money = cash;
+}
+
+/** Dev helper (?steel=1, with &year=1856 or later): an iron mine, a line to a town with a steel mill, and a train of gondolas. */
+export function buildSteelDemo(g: Game) {
+  if (g.year() < B.industryById('steelmill').year!) return;
+  const cash = g.money;
+  g.money = 1e7;
+  let s: FarmSetup | null = null;
+  for (const suit of [0.6, 0.4, 0.25]) { try { s = findFarmSetup(g, 'ironmine', new Set(), 'steelmill', suit); break; } catch { /* poorer ground */ } }
+  if (s) {
+    const setup = s;
+    const [a, b] = layFarmLine(g, setup, true, () => {
+      g.buildIndustry('steelmill', setup.plant.x, setup.plant.z);
+      g.buildIndustry('ironmine', setup.farm.x, setup.farm.z);
+    });
+    g.buyTrain([a, b], 'mogul', ['coal', 'coal', 'gondola']); // hoppers for ore; the gondola brings steel back
   }
   g.money = cash;
 }

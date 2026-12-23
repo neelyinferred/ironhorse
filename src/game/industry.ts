@@ -37,7 +37,7 @@ export interface Industry {
   town?: number;
   /** Farms: output a month. Plants: what they can process a month (grows while busy). */
   rate: number;
-  /** Plants: 2 once upgraded (twice the size); otherwise left out. */
+  /** 2 once upgraded (twice the size), 3 as large works (plants: three times); otherwise left out. */
   level?: number;
   /** Farms: output waiting for a train. Plants: input waiting to be processed. */
   stock: number;
@@ -71,11 +71,15 @@ export const typeOf = (ind: Industry) => B.industryById(ind.kind);
 export const isFarm = (ind: Industry) => !!typeOf(ind).makes;
 /** A theatre or arena: takes no cargo, brings in travellers. */
 export const isVenue = (ind: { kind: B.IndustryKind }) => !!B.industryById(ind.kind).venue;
+/** A police station: serves its town, takes no cargo and draws no visitors. */
+export const isCivic = (ind: { kind: B.IndustryKind }) => !!B.industryById(ind.kind).civic;
+/** Takes and makes no freight: a venue or a public building. */
+export const noCargo = (ind: { kind: B.IndustryKind }) => isVenue(ind) || isCivic(ind);
 /** A venue's pull, doubled once upgraded. */
 export const venueOf = (ind: Industry): B.Venue | null => {
   const v = typeOf(ind).venue;
   if (!v) return null;
-  const k = ind.level === 2 ? B.PLANT_UPGRADE_FACTOR : 1;
+  const k = B.levelOutput(ind.level);
   return { draw: v.draw * k, trips: v.trips * k, share: v.share, ticket: v.ticket };
 };
 export const cargoOf = (ind: Industry): B.Cargo => (typeOf(ind).makes ?? typeOf(ind).takes)!;
@@ -118,11 +122,15 @@ export function status(ind: Industry): { label: string; tone: 'bad' | 'warn' | '
 }
 
 /** A plant's base size: what it takes a month when new, doubled once upgraded. */
-export const baseRate = (i: Industry) => typeOf(i).rate * (i.level === 2 ? B.PLANT_UPGRADE_FACTOR : 1);
+export const baseRate = (i: Industry) => typeOf(i).rate * B.levelOutput(i.level);
 /** Its running costs a month. */
-export const upkeepOf = (i: Industry) => typeOf(i).upkeep * (i.level === 2 ? B.PLANT_UPGRADE_UPKEEP : 1) + (i.lift ? Math.round(i.lift.len * B.LIFT_UPKEEP) : 0);
+export const upkeepOf = (i: Industry) => typeOf(i).upkeep * B.levelUpkeep(i.level) + (i.lift ? Math.round(i.lift.len * B.LIFT_UPKEEP) : 0);
 /** How big its buildings stand (1, or bigger once upgraded). */
-export const scaleOf = (i: Industry) => (i.level === 2 ? B.PLANT_UPGRADE_SCALE : 1);
+export const scaleOf = (i: { level?: number }) => B.levelScale(i.level);
+/** How big its model is drawn: its level's size, and in a town TOWN_SCALE of that (models are made at full size). */
+export const modelScale = (i: { kind: B.IndustryKind; level?: number }) => scaleOf(i) * (B.industryById(i.kind).makes ? 1 : B.TOWN_SCALE);
+/** What it cost all told: its first cost and its upgrades. */
+export const builtCost = (i: Industry) => typeOf(i).cost * B.levelCost(i.level);
 
 export interface Site {
   ok: boolean;
@@ -141,10 +149,10 @@ export interface Site {
  * Can this kind of industry go here, and how well would it do? Farms want the right land,
  * clear of towns; plants want to be in a town (one of each kind per town).
  */
-export function site(world: World, kind: B.IndustryKind, x: number, z: number, others: Industry[], edges: Iterable<TEdge>, keepOut: { x: number; z: number; r: number; what: string }[] = [], rot = 0): Site {
+export function site(world: World, kind: B.IndustryKind, x: number, z: number, others: Industry[], edges: Iterable<TEdge>, keepOut: { x: number; z: number; r: number; what: string }[] = [], rot = 0, scale = 1): Site {
   const t = B.industryById(kind), hm = world.hm;
   const farm = !!t.makes, fishery = kind === 'fishery';
-  const half = B.sizeOf(kind);
+  const half = B.sizeOf(kind) * scale; // scale: an upgraded one's bigger site
   if (!hm.inside(x, z, half + 1)) return { ok: false, why: 'Too near the edge of the map' };
   // Dry, and not too steep, across the footprint (a fishery's buildings only: its wharf runs out over the water).
   let steep = 0, wet = false;
@@ -209,14 +217,20 @@ export function site(world: World, kind: B.IndustryKind, x: number, z: number, o
     const bonus = depositBonus(world, 'fish', wx, wz);
     return { ok: true, suit, bonus, rate: Math.round(t.rate * suit * (1 + bonus)), lift };
   }
-  for (const tw of world.towns) if (Math.hypot(tw.x - x, tw.z - z) < tw.radius + half + 0.5) return { ok: false, why: `Too close to ${tw.name}: ${kind === 'coalmine' ? 'mines' : kind === 'logging' ? 'logging camps' : 'farms'} go in open country` };
+  for (const tw of world.towns) if (Math.hypot(tw.x - x, tw.z - z) < tw.radius + half + 0.5) return { ok: false, why: `Too close to ${tw.name}: ${t.nearTown ? `${t.name.toLowerCase()}s go just outside the town` : kind === 'coalmine' ? 'mines' : kind === 'logging' ? 'logging camps' : 'farms'}${t.nearTown ? '' : ' go in open country'}` };
+  let near: Town | undefined;
+  if (t.nearTown) {
+    // At the edge of a town: its carts take the harvest to market.
+    near = world.towns.map((tw) => ({ tw, gap: Math.hypot(tw.x - x, tw.z - z) - tw.radius - half })).filter((o) => o.gap <= t.nearTown!).sort((a, b) => a.gap - b.gap)[0]?.tw;
+    if (!near) return { ok: false, why: `${t.name}s are built at the edge of a town` };
+  }
   const suit = suitability(world, kind, x, z, rot);
   if (suit < B.FARM_MIN_SUIT) {
     const best = Object.entries(t.land!).sort((a, b) => b[1] - a[1])[0][0];
     return { ok: false, why: `Poor land for a ${t.name.toLowerCase()}: look for ${LANDS.find((l) => l.key === best)!.name.toLowerCase()}`, suit };
   }
   const bonus = footprintBonus(world, kind, x, z, rot);
-  return { ok: true, suit, bonus, rate: Math.round(t.rate * suit * (1 + bonus)) };
+  return { ok: true, suit, bonus, rate: Math.round(t.rate * suit * (1 + bonus)), town: near };
 }
 
 /** Points across an industry's footprint (its square, turned by rot), about `step` apart: world x, z. */
@@ -302,7 +316,7 @@ export function depositPatch(world: World, d: Deposit): DepositPatch {
   const had = byId.get(d.id);
   if (had) return had;
   const want = LAND[RESOURCES[d.kind].land as keyof typeof LAND];
-  const max = d.kind === 'fish' ? B.FISH_PATCH_MAX : B.DEPOSIT_PATCH_MAX;
+  const max = d.kind === 'fish' ? B.FISH_PATCH_MAX : d.kind === 'oil' ? B.OIL_PATCH_MAX : B.DEPOSIT_PATCH_MAX;
   const t = world.land.tiles;
   const ok = (x: number, z: number) => x >= t.x0 && x <= t.x1 && z >= t.z0 && z <= t.z1 && landAt(world.land, x, z) === want;
   const cx = Math.round(d.x), cz = Math.round(d.z);

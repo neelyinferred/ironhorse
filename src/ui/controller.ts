@@ -9,9 +9,12 @@ import { GRADE_DISPLAY, bridgeLength, type Endpoint, type Plan } from '../game/t
 import * as B from '../game/balance';
 import { landAt, landInfo, LAND, RESOURCES } from '../world/land';
 import { canBuy, surveyTile, TILE_KINDS } from '../world/expand';
-import { typeOf, isFarm, cargoOf, status, towardWater, baseRate, upkeepOf, isVenue, venueOf, sumMonths, type Industry, type MonthRecord } from '../game/industry';
+import { typeOf, isFarm, cargoOf, status, towardWater, baseRate, upkeepOf, isVenue, isCivic, noCargo, builtCost, venueOf, sumMonths, type Industry, type MonthRecord } from '../game/industry';
 import { fmtMoney } from '../core/util';
 import { MAX_ROUTES, type SurveyStep } from '../game/survey';
+
+/** With its article: "a steel mill", "an oil refinery". */
+const a = (noun: string) => `${/^[aeiou]/i.test(noun) ? 'an' : 'a'} ${noun}`;
 
 type Selection = { kind: 'train' | 'station' | 'town' | 'consist' | 'industry' | 'deposit'; id: number } | { kind: 'buy'; tx: number; tz: number } | { kind: 'bridge'; id: number; idx: number } | { kind: 'land'; x: number; z: number } | { kind: 'trains' } | null;
 
@@ -20,6 +23,20 @@ type Selection = { kind: 'train' | 'station' | 'town' | 'consist' | 'industry' |
 function g2town(game: Game, ind: Industry): string {
   return ind.town !== undefined ? game.world.towns[ind.town - 1]?.name ?? 'town' : 'town';
 }
+
+const TRACK_PREFS_KEY = 'ironhorse.trackPrefs';
+/** The Lay Track choices last picked, or the defaults. */
+const TRACK_PREFS: { bridgeType: string; tunnels: import('../game/track').Bore; grade: number | null } = (() => {
+  const d = { bridgeType: 'trestle', tunnels: false as import('../game/track').Bore, grade: null as number | null };
+  try {
+    const p = JSON.parse(localStorage.getItem(TRACK_PREFS_KEY) ?? '{}') as Partial<typeof d>;
+    return {
+      bridgeType: B.BRIDGE_TYPES.some((b) => b.id === p.bridgeType) ? p.bridgeType! : d.bridgeType,
+      tunnels: p.tunnels === true || p.tunnels === 'cut' ? p.tunnels : false,
+      grade: typeof p.grade === 'number' && B.GRADE_TARGETS.includes(p.grade) ? p.grade : null,
+    };
+  } catch { return d; }
+})();
 
 export class Controller {
   tool: Tool = 'inspect';
@@ -46,20 +63,34 @@ export class Controller {
   /** A fishery's turn away from facing the water straight on. */
   private fishTurn = 0;
   private townKind: B.IndustryKind = 'mill';
-  private get industryKind(): B.IndustryKind { return this.tool === 'industry' ? this.townKind : this.rawKind; }
+  private get industryKind(): B.IndustryKind {
+    const moving = this.moving && this.game.industries.get(this.moving.id);
+    if (moving) return moving.kind;
+    return this.tool === 'industry' ? this.townKind : this.rawKind;
+  }
+  /** A farm, mine or plant being moved (and upgraded on the way, if asked): placed with the build tool. */
+  private moving: { id: number; upgrade: boolean } | null = null;
   /** The Station tool builds freight stops instead of stations. */
   private freightStop = false;
   private consistNote = '';
   /** The span the farm and plant panels' "where it went" figures cover. */
   private flowSpan: 'month' | 'year' | 'all' = 'month';
   /** Bridge style used when new track needs a bridge. */
-  private bridgeType = 'trestle';
+  private bridgeType = TRACK_PREFS.bridgeType;
   /** Lay Track: go through big hills instead of over them. */
-  private tunnels: import('../game/track').Bore = false;
+  private tunnels: import('../game/track').Bore = TRACK_PREFS.tunnels;
   /** Lay Track: ease to this grade (displayed percent) with cuttings and embankments; null follows the ground. */
-  private grade: number | null = null;
+  private grade: number | null = TRACK_PREFS.grade;
   private selection: Selection = null;
+  /** Remember the Lay Track choices (bridge, hills, grade) for next time, across games and reloads. */
+  private saveTrackPrefs() {
+    try { localStorage.setItem(TRACK_PREFS_KEY, JSON.stringify({ bridgeType: this.bridgeType, tunnels: this.tunnels, grade: this.grade })); } catch { /* storage off: they reset next time */ }
+  }
   private follow: number | null = null;
+  /** The pointer is on a need icon of a town's map label (its tooltip is showing). */
+  private overNeed = false;
+  /** Where the camera is gliding to (a town picked from a notice or a link), and how far back it ends up. */
+  private flyTo: { p: THREE.Vector3; dist: number } | null = null;
   private down: { x: number; y: number; button: number } | null = null;
   private mouse = { x: 0, y: 0, inside: false };
   private panelTimer = 0;
@@ -68,7 +99,8 @@ export class Controller {
 
   constructor(private game: Game, private gv: GameView, private hud: Hud) {
     const canvas = gv.view.renderer.domElement;
-    canvas.addEventListener('pointerdown', (e) => (this.down = { x: e.clientX, y: e.clientY, button: e.button }));
+    canvas.addEventListener('pointerdown', (e) => { this.down = { x: e.clientX, y: e.clientY, button: e.button }; this.flyTo = null; });
+    canvas.addEventListener('wheel', () => { this.flyTo = null; }, { passive: true });
     canvas.addEventListener('pointerup', (e) => {
       const d = this.down;
       this.down = null;
@@ -116,6 +148,20 @@ export class Controller {
     });
 
     hud.onTool = (t) => this.setTool(t);
+    hud.onNoticeTown = (id) => this.focusTown(id);
+    // The need icons on a town's map label: the game's tooltip on hover (one line for the icon under
+    // the pointer, with a hint), and a click opens the town.
+    document.addEventListener('pointermove', (e) => {
+      const i = (e.target as Element).closest?.('.town-label .needs i[data-tip]') as HTMLElement | null;
+      if (i) { this.overNeed = true; hud.tooltip(`${i.dataset.tip}<br><span class="muted">Click to open the town</span>`, e.clientX, e.clientY); }
+      else if (this.overNeed) { this.overNeed = false; hud.tooltip(null); }
+    });
+    document.addEventListener('click', (e) => {
+      const row = (e.target as Element).closest?.('.town-label .needs[data-town]') as HTMLElement | null;
+      if (!row) return;
+      this.overNeed = false; hud.tooltip(null);
+      this.focusTown(Number(row.dataset.town));
+    });
     hud.onTrains = () => this.openTrains();
     hud.panel.addEventListener('click', (e) => this.panelAction(e));
     // A raw-material site's icon: show where it helps (placing a farm or mine there, place it instead).
@@ -142,13 +188,27 @@ export class Controller {
       if (i !== this.chartHover) { this.chartHover = i; this.renderPanel(true); }
     });
     hud.panel.addEventListener('pointerleave', () => { if (this.chartHover !== null) { this.chartHover = null; this.renderPanel(true); } });
-    game.on((e) => { if (e.type === 'message') hud.toast(e.text, e.kind); });
+    game.on((e) => { if (e.type === 'message') hud.toast(e.text, e.kind, e.town !== undefined ? () => this.focusTown(e.town!) : undefined); });
     game.on((e) => { if (e.type === 'survey') { this.hoverDirty = true; this.renderPanel(true); } });
     this.setTool('inspect');
     if (game.trains.size === 0 && game.net.edges.size === 0) hud.toast('Welcome! Lay track (R) between two towns, add a station (S) at each, then buy a train (T).', 'info');
   }
 
+  /** Open a town's panel and glide the camera over it. */
+  focusTown(id: number) {
+    const t = this.game.world.towns[id - 1];
+    if (!t) return;
+    if (this.tool !== 'inspect') this.setTool('inspect');
+    this.selection = { kind: 'town', id };
+    this.follow = null;
+    const cur = this.gv.view.camera.position.distanceTo(this.gv.view.controls.target);
+    const far = Math.max(45, t.radius * 6);
+    this.flyTo = { p: new THREE.Vector3(t.x, Math.max(this.game.world.hm.get(t.x, t.z), 0), t.z), dist: THREE.MathUtils.clamp(cur, 25, far) };
+    this.renderPanel(true);
+  }
+
   setTool(t: Tool) {
+    this.moving = null; // (a move sets it again after picking the tool)
     this.tool = t;
     // Site icons are clickable when inspecting; when building, clicks go through them to the map.
     document.body.classList.toggle('placing', t !== 'inspect');
@@ -168,6 +228,7 @@ export class Controller {
   }
 
   private cancel() {
+    if (this.moving) { const id = this.moving.id; this.setTool('inspect'); this.selection = { kind: 'industry', id }; this.renderPanel(true); return; }
     if (this.tool === 'survey' && this.surveyStart) { this.surveyStart = null; this.hoverDirty = true; this.renderPanel(true); return; }
     if (this.tool === 'track' && this.trackStart) { this.trackStart = null; this.plan = null; this.gv.track.showPreview(null, true); this.hoverDirty = true; return; }
     if (this.tool !== 'inspect') { this.setTool('inspect'); return; }
@@ -231,6 +292,15 @@ export class Controller {
   // ---------------------------------------------------------------- hover
 
   update(dt: number) {
+    if (this.flyTo) {
+      const c = this.gv.view.controls, cam = this.gv.view.camera;
+      const k = Math.min(1, dt * 5);
+      const off = cam.position.clone().sub(c.target);
+      off.setLength(off.length() + (this.flyTo.dist - off.length()) * k);
+      c.target.add(this.flyTo.p.clone().sub(c.target).multiplyScalar(k));
+      cam.position.copy(c.target).add(off);
+      if (c.target.distanceTo(this.flyTo.p) < 0.2 && Math.abs(off.length() - this.flyTo.dist) < 0.2) this.flyTo = null;
+    }
     if (this.follow !== null) {
       const t = this.game.trains.get(this.follow);
       if (!t?.leg) this.follow = t ? this.follow : null;
@@ -252,7 +322,7 @@ export class Controller {
   private hover() {
     const gv = this.gv, hud = this.hud, game = this.game;
     gv.track.showHighlight(null);
-    if (!this.mouse.inside) { gv.setCursor(null); gv.showFootprint(null); hud.tooltip(null); return; }
+    if (!this.mouse.inside) { gv.setCursor(null); gv.showFootprint(null); if (!this.overNeed) hud.tooltip(null); return; }
     const { x, y } = this.mouse;
 
     if (this.tool === 'inspect' || this.tool === 'route') {
@@ -333,6 +403,7 @@ export class Controller {
       const where = game.industrySite(this.industryKind, p.x, p.z, rot);
       const farm = !!ty.makes;
       gv.setCursor(null);
+      if (this.moving) { this.moveHover(p, rot, x, y); return; }
       gv.showFootprint({ kind: this.industryKind, x: p.x, z: p.z, rot, ok: where.ok });
       if (!where.ok) { hud.tooltip(`${ty.name}: ${escapeHtml(where.why ?? 'cannot build here')}<br><span class="muted">[ ] to turn it</span>`, x, y, true); return; }
       const lines: string[] = [`Build ${ty.name.toLowerCase()}: <b>${fmtMoney(ty.cost + (where.lift?.cost ?? 0))}</b> <span class="muted">&middot; [ ] to turn</span>`];
@@ -345,13 +416,21 @@ export class Controller {
         hud.tooltip(lines.join('<br>'), x, y);
         return;
       }
+      if (ty.civic) {
+        const town = where.town!;
+        const cr = town.crime ?? 0;
+        lines.push(`In <b>${escapeHtml(town.name)}</b> &middot; crime there now ${game.crimeLabel(cr)} (${Math.round(cr * 100)}%), halved once it opens`);
+        hud.tooltip(lines.join('<br>'), x, y);
+        return;
+      }
       const cargo = B.CARGO[(ty.makes ?? ty.takes)!];
       if (farm) {
         lines.push(`About <b>${where.rate} ${cargo.units}</b> a month &middot; ${this.industryKind === 'fishery' ? 'water' : 'land'} ${Math.round(where.suit! * 100)}%${where.bonus ? ` &middot; +${Math.round(where.bonus * 100)}% from the ${cargo.name.toLowerCase()} site` : ''}`);
         const fake = { kind: this.industryKind, x: p.x, z: p.z } as Industry;
         const buyer = game.roadBuyer(fake);
         const plants = B.INDUSTRIES.filter((it) => it.takes === ty.makes || it.alsoTakes?.[ty.makes!] !== undefined).map((it) => it.name.toLowerCase());
-        lines.push(buyer ? `Wagons take ${Math.round(B.ROAD_SHARE * 100 - (B.ROAD_SHARE - B.ROAD_SHARE_FAR) * 100 * buyer.dist / B.ROAD_RANGE)}% to the ${typeOf(buyer.plant).name.toLowerCase()} in ${escapeHtml(g2town(game, buyer.plant))}, ${buyer.dist.toFixed(0)} mi` : `<span class="err">No ${plants.join(' or ')} within ${B.ROAD_RANGE} mi by road</span>`);
+        if (ty.nearTown && where.town) lines.push(`Carts take up to ${Math.round(B.GARDEN_LOCAL * 100)}% to market in <b>${escapeHtml(where.town.name)}</b> (as much as it still wants to eat)`);
+        if (!(ty.nearTown && !buyer)) lines.push(buyer ? `Wagons take ${Math.round(B.ROAD_SHARE * 100 - (B.ROAD_SHARE - B.ROAD_SHARE_FAR) * 100 * buyer.dist / B.ROAD_RANGE)}% to the ${typeOf(buyer.plant).name.toLowerCase()} in ${escapeHtml(g2town(game, buyer.plant))}, ${buyer.dist.toFixed(0)} mi` : `<span class="err">No ${plants.join(' or ')} within ${B.ROAD_RANGE} mi by road</span>`);
         const st = [...game.stations.values()].find((s) => game.serves(s, fake));
         lines.push(st ? `Trains can collect at ${escapeHtml(st.name)}` : `<i>No station in reach: for trains, put a freight stop by the fields</i>`);
       } else {
@@ -359,6 +438,12 @@ export class Controller {
         const farms = [...game.industries.values()].filter((f) => isFarm(f) && (cargoOf(f) === ty.takes || ty.alsoTakes?.[cargoOf(f)] !== undefined) && Math.hypot(f.x - p.x, f.z - p.z) <= B.ROAD_RANGE).length;
         const makers = B.INDUSTRIES.filter((it) => it.makes && (it.makes === ty.takes || ty.alsoTakes?.[it.makes] !== undefined)).map((it) => it.name.toLowerCase() + 's').join(' and ');
         lines.push(farms ? `${farms} of your ${makers} within reach by road` : `<i>Local suppliers bring a little; your own ${makers} supply far more</i>`);
+        // Trains deliver only to a station whose reach takes it in: a town station's ring is measured from the station, not the town.
+        const fake = { kind: this.industryKind, x: p.x, z: p.z } as Industry;
+        const st = [...game.stations.values()].find((s) => game.serves(s, fake));
+        const near = [...game.stations.values()].filter((s) => !s.freight).sort((a1, b1) => Math.hypot(a1.x - p.x, a1.z - p.z) - Math.hypot(b1.x - p.x, b1.z - p.z))[0];
+        lines.push(st ? `Trains deliver at ${escapeHtml(st.name)}`
+          : `<span class="err">No station reaches here: trains can't bring it ${B.CARGO[ty.takes!].name.toLowerCase()}.</span> Put a freight stop beside it${near ? `, or build within ${B.FREIGHT_REACH.toFixed(0)} mi of ${escapeHtml(near.name)} (${Math.hypot(near.x - p.x, near.z - p.z).toFixed(0)} mi away)` : ''}`);
       }
       hud.tooltip(lines.join('<br>'), x, y);
       return;
@@ -534,7 +619,10 @@ export class Controller {
       case 'commodities':
       case 'industry': {
         const p = gv.pickGround(x, y);
-        if (p) { const ind = game.buildIndustry(this.industryKind, p.x, p.z, this.placeRotAt(p.x, p.z)); if (ind) { this.selection = { kind: 'industry', id: ind.id }; } }
+        if (p && this.moving) {
+          const { id, upgrade } = this.moving;
+          if (game.moveIndustry(id, p.x, p.z, this.placeRotAt(p.x, p.z), upgrade)) { this.setTool('inspect'); this.selection = { kind: 'industry', id }; this.renderPanel(true); }
+        } else if (p) { const ind = game.buildIndustry(this.industryKind, p.x, p.z, this.placeRotAt(p.x, p.z)); if (ind) { this.selection = { kind: 'industry', id: ind.id }; } }
         this.hoverDirty = true;
         break;
       }
@@ -596,7 +684,7 @@ export class Controller {
       }
       case 'car-plus': case 'car-minus': {
         const ct = B.CAR_TYPES[id];
-        if (!ct) break;
+        if (!ct || (act === 'car-plus' && ct.year && game.year() < ct.year)) break;
         const total = this.draftTotal() + (act === 'car-plus' ? 1 : -1);
         if (total < 0) break;
         const cur = B.engineById(this.draftEngine);
@@ -625,8 +713,8 @@ export class Controller {
         if (game.changeConsist(id, this.draftEngine, this.draftList())) { game.renameTrain(id, this.draftName); this.selection = { kind: 'train', id }; }
         break;
       }
-      case 'pick-tunnel': { this.tunnels = id === 2 ? 'cut' : id === 1; this.hoverDirty = true; break; }
-      case 'pick-grade': { this.grade = id < 0 ? null : B.GRADE_TARGETS[id] ?? null; this.hoverDirty = true; break; }
+      case 'pick-tunnel': { this.tunnels = id === 2 ? 'cut' : id === 1; this.saveTrackPrefs(); this.hoverDirty = true; break; }
+      case 'pick-grade': { this.grade = id < 0 ? null : B.GRADE_TARGETS[id] ?? null; this.saveTrackPrefs(); this.hoverDirty = true; break; }
       case 'pick-route': game.pickSurveyRoute(id); break;
       case 'pick-svbridge': game.setSurveyBridge(id < 0 ? null : B.BRIDGE_TYPES[id]?.id ?? null); break;
       case 'survey-clear': game.clearSurvey(); break;
@@ -641,7 +729,7 @@ export class Controller {
         break;
       }
       case 'pick-stop': this.freightStop = id === 1; this.hoverDirty = true; break;
-      case 'pick-bridge': { const bt = B.BRIDGE_TYPES[id]; if (bt) this.bridgeType = bt.id; this.hoverDirty = true; break; }
+      case 'pick-bridge': { const bt = B.BRIDGE_TYPES[id]; if (bt) this.bridgeType = bt.id; this.saveTrackPrefs(); this.hoverDirty = true; break; }
       case 'upgrade-bridge': {
         const bt = B.BRIDGE_TYPES[Number(btn.dataset.bt)];
         if (bt) game.upgradeBridge(id, Number(btn.dataset.ix), bt.id);
@@ -701,6 +789,7 @@ export class Controller {
         break;
       case 'select-train': this.selection = { kind: 'train', id }; break;
       case 'select-station': this.selection = { kind: 'station', id }; break;
+      case 'focus-town': this.focusTown(id); return;
       case 'follow': this.follow = this.follow === id ? null : id; break;
       case 'sell': {
         const t = game.trains.get(id);
@@ -712,12 +801,23 @@ export class Controller {
       case 'demolish-station': game.removeStation(id); this.selection = null; break;
       case 'add-platform': game.addPlatformTrack(id); break;
       case 'close': this.selection = null; this.follow = null; break;
-      case 'pick-industry': if (B.INDUSTRIES[id].makes) this.rawKind = B.INDUSTRIES[id].id; else this.townKind = B.INDUSTRIES[id].id; break;
+      case 'cancel-move': this.cancel(); break;
+      case 'move-industry': case 'move-upgrade': {
+        const ind = game.industries.get(id);
+        if (!ind) break;
+        this.setTool(isFarm(ind) ? 'commodities' : 'industry');
+        this.moving = { id, upgrade: act === 'move-upgrade' };
+        this.placeRot = ind.rot; this.fishTurn = 0;
+        this.selection = null;
+        this.hoverDirty = true;
+        break;
+      }
+      case 'pick-industry': this.moving = null; if (B.INDUSTRIES[id].makes) this.rawKind = B.INDUSTRIES[id].id; else this.townKind = B.INDUSTRIES[id].id; break;
       case 'select-industry': this.selection = { kind: 'industry', id }; break;
       case 'flow-span': this.flowSpan = btn.dataset.span as 'month' | 'year' | 'all'; break;
       case 'demolish-industry': {
         const ind = game.industries.get(id);
-        if (ind && confirm(`Demolish the ${typeOf(ind).name.toLowerCase()}? Half its cost (${fmtMoney(typeOf(ind).cost * (ind.level === 2 ? 2 : 1) * B.REFUND)}) comes back.`)) { game.removeIndustry(id); this.selection = null; }
+        if (ind && confirm(`Demolish the ${typeOf(ind).name.toLowerCase()}? Half its cost (${fmtMoney(builtCost(ind) * B.REFUND)}) comes back.`)) { game.removeIndustry(id); this.selection = null; }
         break;
       }
       case 'upgrade-industry': game.upgradeIndustry(id); break;
@@ -784,12 +884,30 @@ export class Controller {
   }
 
   /** A town's energy last month: the share of its needs met by gas and by power. */
+  /** The goods towns buy, as far as they're about yet (steel and lamp oil once there are mills and refineries). */
+  private markets(): typeof MARKETS {
+    const y = this.game.year();
+    return MARKETS.filter((g) => (g !== 'lampoil' || y >= B.industryById('refinery').year!) && (g !== 'steel' || y >= B.industryById('steelmill').year!));
+  }
+
   private energyLabel(t: Town): string {
     const e = t.energy;
-    if (!e || e.gas + e.power < 0.005) return `<span class="muted">none: a gasworks${this.game.year() >= B.industryById('power').year! ? ' or power station' : ''} in town would light it</span>`;
-    const parts = [e.power > 0.005 ? `power ${Math.round(e.power * 100)}%` : '', e.gas > 0.005 ? `gas ${Math.round(e.gas * 100)}%` : ''].filter(Boolean);
-    const all = Math.min(1, e.gas + e.power);
+    const lamp = e?.lamp ?? 0, y = this.game.year();
+    if (!e || e.gas + e.power + lamp < 0.005) return `<span class="muted">none: a gasworks${y >= B.industryById('power').year! ? ' or power station' : ''} in town${y >= B.industryById('refinery').year! ? ', or lamp oil by train,' : ''} would light it</span>`;
+    const parts = [e.power > 0.005 ? `power ${Math.round(e.power * 100)}%` : '', e.gas > 0.005 ? `gas ${Math.round(e.gas * 100)}%` : '', lamp > 0.005 ? `lamp oil ${Math.round(lamp * 100)}%` : ''].filter(Boolean);
+    const all = Math.min(1, e.gas + e.power + lamp);
     return `${Math.round(all * 100)}% of what it uses <small class="muted">${parts.join(', ')}</small>${all > 0.2 ? ' <small class="good">growing faster</small>' : ''}`;
+  }
+
+  private jobsLabel(t: Town): string {
+    const jobs = t.jobs ?? 0;
+    if (!jobs) return '<span class="muted">none yet: busy plants here, and farms, mines and wells nearby, hire workers</span>';
+    const open = Math.max(0, jobs - (t.hired ?? 0));
+    const r = (n: number) => Math.round(n).toLocaleString('en-US');
+    const note = !open ? '<small class="muted">all filled</small>'
+      : (t.fed ?? 0) < B.JOB_FED_FULL ? '<small class="good">workers moving in</small> <small class="muted">(faster if fed)</small>'
+      : '<small class="good">workers moving in</small>';
+    return `${r(jobs)} at plants and farms${open ? `, ${r(open)} open` : ''} ${note}`;
   }
 
   private fedLabel(fed: number | undefined): string {
@@ -806,7 +924,7 @@ export class Controller {
       const cap = this.game.freightCap(t, cargo, false);
       if (!cap) continue;
       const n = this.game.aboard(t, cargo), c = B.CARGO[cargo], f = Math.min(1, n / cap);
-      const where = this.game.routeTakes(t, cargo) ? '' : `<br><small class="err">Nowhere on its route takes ${c.name.toLowerCase()}: ${B.RAW.includes(cargo) ? `add a stop serving a ${B.INDUSTRIES.filter((it) => it.takes === cargo || it.alsoTakes?.[cargo] !== undefined).map((it) => it.name.toLowerCase()).join(' or ')}${['fish', 'timber', 'coal'].includes(cargo) ? ', or a town' : ''}` : 'add a station in another town'}</small>`;
+      const where = this.game.routeTakes(t, cargo) ? '' : `<br><small class="err">Nowhere on its route takes ${c.name.toLowerCase()}: ${B.RAW.includes(cargo) ? `add a stop serving a ${B.INDUSTRIES.filter((it) => it.takes === cargo || it.alsoTakes?.[cargo] !== undefined).map((it) => it.name.toLowerCase()).join(' or ')}${['fish', 'produce', 'timber', 'coal'].includes(cargo) ? ', or a town' : ''}` : 'add a station in another town'}</small>`;
       out.push(`<dt>${c.icon} ${c.name}</dt><dd>${Math.floor(n)} / ${cap} ${c.units}<span class="gauge"><i style="width:${(f * 100).toFixed(0)}%" class="${f >= 1 ? 'full' : ''}"></i></span>${where}</dd>`);
     }
     // General cars still empty: what they'll take.
@@ -822,12 +940,22 @@ export class Controller {
     return out.join('');
   }
 
+  /** A train in a station's list, with icons of what it brings there. */
+  private stoppingHtml(t: Train, st: Station): string {
+    const brings = this.game.trainBrings(t, st);
+    const name = (k: B.Cargo | 'pax') => (k === 'pax' ? 'passengers' : B.CARGO[k].name.toLowerCase());
+    const icons = brings.length
+      ? ` <span class="brings" title="Brings ${escapeHtml(this.orList(brings.map(name)))} here">${brings.map((k) => (k === 'pax' ? B.PAX_ICON : B.CARGO[k].icon)).join(' ')}</span>`
+      : '';
+    return `<li class="clickable" data-act="select-train" data-id="${t.id}"><span>${escapeHtml(t.name)}${icons}</span></li>`;
+  }
+
   /** A freight stop: what it loads, and the trains that call. */
   private freightStopHtml(st: Station): string {
     const g = this.game;
     const inds = g.industriesAt(st);
     const trains = [...g.trains.values()].filter((t) => t.stops.includes(st.id))
-      .map((t) => `<li class="clickable" data-act="select-train" data-id="${t.id}">${escapeHtml(t.name)}</li>`).join('');
+      .map((t) => this.stoppingHtml(t, st)).join('');
     const kind = g.stopKind(st);
     const what = kind === 'grain' ? 'Grain elevator' : kind === 'livestock' ? 'Stock pens' : kind === 'both' ? 'Grain elevator and stock pens' : kind === 'fish' ? 'Fish house' : kind === 'coal' ? 'Coal tipple' : kind === 'timber' ? 'Log dock' : 'Goods dock';
     return `<h3>${escapeHtml(st.name)}</h3>
@@ -862,6 +990,7 @@ export class Controller {
   /** A farm or plant: what it does, how it is doing, where its goods go. */
   private industryHtml(ind: Industry): string {
     if (isVenue(ind)) return this.venueHtml(ind);
+    if (isCivic(ind)) return this.civicHtml(ind);
     const g = this.game, ty = typeOf(ind), c = B.CARGO[cargoOf(ind)], st = status(ind);
     const last = ind.history[ind.history.length - 1];
     const r = (n: number) => Math.round(n).toLocaleString('en-US');
@@ -873,7 +1002,7 @@ export class Controller {
     const money = `<dt>Last month</dt><dd>${ind.lastIncome === undefined ? '<span class="muted">first month</span>' : `${profit >= 0 ? '' : '&minus;'}${fmtMoney(Math.abs(profit))} <small class="muted">${fmtMoney(ind.lastIncome ?? 0)} in &middot; ${fmtMoney(ind.lastCosts ?? 0)} out</small>`}</dd>`;
     if (isFarm(ind)) {
       const buyer = g.roadBuyer(ind);
-      const verb = ({ coalmine: 'Digs', logging: 'Cuts', fishery: 'Lands', ranch: 'Raises' } as Record<string, string>)[ind.kind] ?? 'Grows';
+      const verb = ({ coalmine: 'Digs', logging: 'Cuts', fishery: 'Lands', ranch: 'Raises', oilwell: 'Pumps', ironmine: 'Digs', dairy: 'Produces' } as Record<string, string>)[ind.kind] ?? 'Grows';
       const fl = this.flowHtml(ind), f = fl.rec;
       const split = f ? (() => {
         const tot = Math.max(1, f.rail + f.road + f.local);
@@ -882,22 +1011,24 @@ export class Controller {
       })() : fl.none;
       return `<h3>${ty.icon} ${ty.name}</h3>
         <p class="tone-${st.tone}"><b>${st.label}</b></p>
-        <dl><dt>${verb}</dt><dd>${r(ind.rate)} ${c.units} a month${ind.level === 2 ? ' <small class="good">upgraded</small>' : ''}</dd>
+        <dl><dt>${verb}</dt><dd>${r(ind.rate)} ${c.units} a month${this.levelTag(ind)}</dd>
         <dt>Waiting for a train</dt><dd>${r(ind.stock)} ${c.units} <small class="muted">(stores ${r(ind.rate * B.FARM_STORE_MONTHS)})</small></dd>
+        <dt>Workers</dt><dd>~${r(g.jobsAt(ind))} <small class="muted">living in ${escapeHtml(g.nearestTown(ind.x, ind.z)?.name ?? 'the nearest town')}</small></dd>
         <dt>Station</dt><dd>${served}</dd>
+        ${ty.nearTown ? (() => { const m = g.gardenTown(ind); return `<dt>Market</dt><dd>${m ? `up to ${Math.round(B.GARDEN_LOCAL * 100)}% by cart to ${escapeHtml(m.name)} <small class="muted">(what it still wants to eat)</small>` : '<span class="muted">no town close enough</span>'}</dd>`; })() : ''}
         <dt>By road</dt><dd>${buyer ? `${Math.round((B.ROAD_SHARE + (B.ROAD_SHARE_FAR - B.ROAD_SHARE) * buyer.dist / B.ROAD_RANGE) * 100)}% to ${escapeHtml(g2town(g, buyer.plant))}, ${buyer.dist.toFixed(0)} mi` : '<span class="muted">no plant in reach</span>'}</dd>
         ${ind.lift ? `<dt>Funicular</dt><dd>${ind.lift.len.toFixed(1)} mi up from the wharf <small class="muted">${fmtMoney(Math.round(ind.lift.len * B.LIFT_UPKEEP))} a month</small></dd>` : ''}
         ${money}</dl>
         ${fl.tabs}<h4>Where ${fl.whose} ${c.name.toLowerCase()} went</h4>${split}
         <p class="muted small">${ty.blurb} What a train doesn't collect and wagons can't take is stored, then sold off locally for ${Math.round(B.LOCAL_SALE * 100)}% of its worth.</p>
-        ${ind.level === 2 ? '' : this.upgradeHtml(ind, `Twice the size: it ${verb.toLowerCase()} ${r(ind.rate * B.PLANT_UPGRADE_FACTOR)} ${c.units} a month, and stores twice as much.`)}
-        <div class="row"><button class="btn danger" data-act="demolish-industry" data-id="${ind.id}">Demolish</button></div>`;
+        ${(ind.level ?? 1) >= B.maxLevel(ind.kind) ? '' : this.upgradeHtml(ind, `Twice the size: it ${verb.toLowerCase()} ${r(ind.rate * B.PLANT_UPGRADE_FACTOR)} ${c.units} a month, and stores twice as much.`)}
+        <div class="row">${this.moveButton(ind)}<button class="btn danger" data-act="demolish-industry" data-id="${ind.id}">Demolish</button></div>`;
     }
     const town = ind.town !== undefined ? g.world.towns[ind.town - 1] : undefined;
     const busy = Math.round(ind.use * 100);
     const prod = ty.product ?? 'food', P = B.PRODUCTS[prod], per = ty.yield ?? 1;
     const energy = B.isEnergy(prod), lname = P.name.toLowerCase();
-    const suppliers = c.name === 'Coal' ? 'local pits' : c.name === 'Timber' ? 'local woodcutters' : 'local farmers';
+    const suppliers = c.name === 'Coal' ? 'local pits' : c.name === 'Timber' ? 'local woodcutters' : cargoOf(ind) === 'oil' ? 'local wells' : cargoOf(ind) === 'ore' ? 'local diggings' : 'local farmers';
     const fl = this.flowHtml(ind), f = fl.rec;
     const split = f ? (() => {
       const tot = Math.max(1, f.rail + f.road + f.local);
@@ -922,16 +1053,19 @@ export class Controller {
     const car = B.shipped(prod) ? B.carFor(prod).name.toLowerCase() : '';
     const about = prod === 'food'
       ? `Its food feeds ${where} first, with up to ${Math.round((B.FOOD_KEEP - 1) * 100)}% more kept to spare: a well-fed town grows, a little faster with food to spare. What the town doesn't keep waits for a ${car} to carry it to another town on the line (full price, and it feeds that town too), or sells for ${Math.round(B.FOOD_GLUT * 100)}% once the store is full. A food car waiting here can also buy some of the town's own share (down to ${Math.round(B.FOOD_FLOOR * 100)}% of what it eats), so it fills; the town then grows more slowly.`
-      : prod === 'furniture'
-        ? `${where} buys up to ${Math.round(B.LOCAL_GOODS_SHARE * 100)}% of what it makes; the rest waits for a ${car} to carry it to other towns on the line (full price). If none comes and the store fills, ${where} buys that too, and any it can't use sells for ${Math.round(B.FOOD_GLUT * 100)}%.`
+      : prod === 'lampoil'
+        ? `${where} buys up to ${Math.round(B.LOCAL_GOODS_SHARE * 100)}% of its lamp oil, for the lighting its gas and power don't give it; the rest waits for a ${car} to carry it to other towns on the line, where it lights them as gas does (with gas, up to ${Math.round(B.GAS_SHARE * 100)}% of a town's energy) and helps them grow. If none comes and the store fills, ${where} buys that too, and any it can't use sells for ${Math.round(B.FOOD_GLUT * 100)}%.`
+      : prod === 'furniture' || prod === 'steel'
+        ? `${where} buys up to ${Math.round(B.LOCAL_GOODS_SHARE * 100)}% of what it makes${prod === 'steel' ? ' to build with' : ''}; the rest waits for a ${car} to carry it to other towns on the line (full price). If none comes and the store fills, ${where} buys that too, and any it can't use sells for ${Math.round(B.FOOD_GLUT * 100)}%.`
         : `It burns only what ${where} uses: ${prod === 'gas' ? `gas can meet up to ${Math.round(B.GAS_SHARE * 100)}% of a town's energy (a power station, from ${B.industryById('power').year}, can meet all of it)` : 'power can meet all of a town\'s energy, and a gasworks makes up any shortfall'}. A lit town grows faster, and wants more as it grows.`;
     return `<h3>${ty.icon} ${ty.name}</h3>
       <p class="tone-${st.tone}"><b>${st.label}</b>${town ? ` &middot; ${escapeHtml(town.name)}` : ''}</p>
-      <dl><dt>Capacity</dt><dd>${r(ind.rate)} ${c.units} a month${ind.level === 2 ? ' <small class="good">upgraded</small>' : ''}${ind.rate > baseRate(ind) + 0.5 ? ` <small class="good">grown from ${r(baseRate(ind))}</small>` : ''}${sides.map((sc) => `<br><small class="muted">a ${B.CARGO[sc].unit} of ${B.CARGO[sc].name.toLowerCase()} counts as ${ty.alsoTakes![sc]} ${c.unit}</small>`).join('')}</dd>
+      <dl><dt>Capacity</dt><dd>${r(ind.rate)} ${c.units} a month${this.levelTag(ind)}${ind.rate > baseRate(ind) + 0.5 ? ` <small class="good">grown from ${r(baseRate(ind))}</small>` : ''}${sides.map((sc) => `<br><small class="muted">a ${B.CARGO[sc].unit} of ${B.CARGO[sc].name.toLowerCase()} counts as ${ty.alsoTakes![sc]} ${ty.alsoTakes![sc] === 1 ? c.unit : c.units} of ${c.name.toLowerCase()}</small>`).join('')}</dd>
       <dt>${energy ? 'Meeting demand' : 'Busy'}</dt><dd>${busy}%<span class="gauge"><i style="width:${busy}%" class="${busy >= B.PLANT_BUSY * 100 ? 'full' : ''}"></i></span></dd>
       <dt>${P.name} made</dt><dd>${last ? `${r(last.made * per)} ${P.units} a month` : '&ndash;'}${products}</dd>
       <dt>In store</dt><dd>${r(ind.stock)} ${c.units}${sides.map((sc) => ` &middot; ${r(ind.extra?.[sc] ?? 0)} ${B.CARGO[sc].units} of ${B.CARGO[sc].name.toLowerCase()}`).join('')}</dd>
       ${B.shipped(prod) ? `<dt>${P.name} waiting</dt><dd>${r(ind.out ?? 0)} ${P.units} <small class="muted">for a ${car}</small></dd>` : ''}
+      <dt>Workers</dt><dd>~${r(g.jobsAt(ind))} <small class="muted">of ${r(upkeepOf(ind) * B.JOBS_PER_UPKEEP)} when fully busy</small></dd>
       <dt>Station</dt><dd>${served}</dd>
       ${town ? `<dt>${escapeHtml(town.name)}</dt><dd>${energy ? this.energyLabel(town) : prod === 'food' ? this.fedLabel(town.fed) : `wants ${r(g.townWant(town, prod))} ${P.units} a month${B.shipped(prod) ? ` <small class="muted">(gets up to ${Math.round(B.LOCAL_GOODS_SHARE * 100)}% of what's made)</small>` : ''}`}</dd>` : ''}
       ${money}</dl>
@@ -945,8 +1079,15 @@ export class Controller {
       }).join('')}
       ${energy ? '' : `<h4>Where ${fl.whose} ${lname} went</h4>${outSplit}`}
       <p class="muted small">Running above ${Math.round(B.PLANT_BUSY * 100)}% busy, it expands a little each month (up to ${B.PLANT_MAX_GROWTH}&times; its first size). ${about}</p>
-      ${ind.level === 2 ? '' : this.upgradeHtml(ind, `Twice the size: it takes up to ${r(ind.rate * B.PLANT_UPGRADE_FACTOR)} ${c.units} a month (and makes twice as much), and can grow to ${r(baseRate(ind) * B.PLANT_UPGRADE_FACTOR * B.PLANT_MAX_GROWTH)}.`)}
-      <div class="row"><button class="btn danger" data-act="demolish-industry" data-id="${ind.id}">Demolish</button></div>`;
+      ${(() => {
+        const lvl = ind.level ?? 1;
+        if (lvl >= B.maxLevel(ind.kind)) return '';
+        const k = B.levelOutput(lvl + 1) / B.levelOutput(lvl), base = typeOf(ind).rate * B.levelOutput(lvl + 1);
+        return this.upgradeHtml(ind, lvl === 1
+          ? `Twice the size: it takes up to ${r(ind.rate * k)} ${c.units} a month (and makes twice as much), and can grow to ${r(base * B.PLANT_MAX_GROWTH)}.`
+          : `Large works, three times its first size: it takes up to ${r(ind.rate * k)} ${c.units} a month (and makes half as much again as now), and can grow to ${r(base * B.PLANT_MAX_GROWTH)}.${prod === 'food' ? ' Enough to feed its town and send plenty down the line.' : ''}`, lvl === 1 ? 'Upgrade' : 'Rebuild as large works');
+      })()}
+      <div class="row">${this.moveButton(ind)}<button class="btn danger" data-act="demolish-industry" data-id="${ind.id}">Demolish</button></div>`;
   }
 
   /** A theatre or arena: its crowds, its takings, and the stations and trains that bring them. */
@@ -963,7 +1104,7 @@ export class Controller {
     const link = (s: { id: number; name: string }) => `<span class="clickable" data-act="select-station" data-id="${s.id}">${escapeHtml(s.name)}</span>`;
     return `<h3>${ty.icon} ${ty.name}</h3>
       <p class="tone-${st.tone}"><b>${st.label}</b>${town ? ` &middot; ${escapeHtml(town.name)}` : ''}</p>
-      <dl><dt>Seats</dt><dd>${r(ind.rate)} a month${ind.level === 2 ? ' <small class="good">upgraded</small>' : ''} &middot; ${fmtMoney(ve.ticket)} a ticket</dd>
+      <dl><dt>Seats</dt><dd>${r(ind.rate)} a month${this.levelTag(ind)} &middot; ${fmtMoney(ve.ticket)} a ticket</dd>
       <dt>Visitors</dt><dd>${last ? `${r(last.made)} last month` : '&ndash;'} <small class="muted">${r(ind.month.made)} so far this month</small></dd>
       ${last?.arrived !== undefined ? `<dt>Off the trains</dt><dd>${r(last.arrived)} last month <small class="muted">${r(last.shows ?? 0)} came for the show, ${r(Math.max(0, last.made - (last.shows ?? 0)))} more went</small></dd>` : ''}
       <dt>Full</dt><dd>${fill}%<span class="gauge"><i style="width:${fill}%" class="${fill >= 80 ? 'full' : ''}"></i></span></dd>
@@ -972,17 +1113,80 @@ export class Controller {
       <dt>Last month</dt><dd>${ind.lastIncome === undefined ? '<span class="muted">first month</span>' : `${profit >= 0 ? '' : '&minus;'}${fmtMoney(Math.abs(profit))} <small class="muted">${fmtMoney(ind.lastIncome ?? 0)} in tickets &middot; ${fmtMoney(ind.lastCosts ?? 0)} out</small>`}</dd></dl>
       ${last && ind.use < 0.4 && sts.length ? `<p class="small tone-warn">Its seats fill with travellers off your trains: run more trains here, or lines from bigger towns.</p>` : ''}
       <p class="muted small">${ty.blurb} About ${Math.round(ve.share * 100)}% of travellers getting off here take in a show. Travellers on your trains are ${Math.round(ve.draw * 100)}% more likely to choose ${town ? escapeHtml(town.name) : 'its town'}, and stations with a train running here see ${Math.round(ve.trips * 100)}% more travellers, bound for the show. The fares are the railway's; the tickets are the ${ty.name.toLowerCase()}'s.</p>
-      ${ind.level === 2 ? '' : this.upgradeHtml(ind, `Twice the size: ${r(ind.rate * B.PLANT_UPGRADE_FACTOR)} seats a month, and twice the pull on travellers.`)}
-      <div class="row"><button class="btn danger" data-act="demolish-industry" data-id="${ind.id}">Demolish</button></div>`;
+      ${(ind.level ?? 1) >= B.maxLevel(ind.kind) ? '' : this.upgradeHtml(ind, `Twice the size: ${r(ind.rate * B.PLANT_UPGRADE_FACTOR)} seats a month, and twice the pull on travellers.`)}
+      <div class="row">${this.moveButton(ind)}<button class="btn danger" data-act="demolish-industry" data-id="${ind.id}">Demolish</button></div>`;
+  }
+
+  /** "upgraded" or "large works" beside its size. */
+  private levelTag(ind: Industry): string {
+    const n = B.LEVEL_NAME[(ind.level ?? 1) - 1];
+    return n ? ` <small class="good">${n}</small>` : '';
+  }
+
+  /** A police station: the crime in its town, and what it costs. */
+  private civicHtml(ind: Industry): string {
+    const g = this.game, ty = typeOf(ind);
+    const town = ind.town !== undefined ? g.world.towns[ind.town - 1] : undefined;
+    const c = town ? g.crimeCauses(town) : null;
+    return `<h3>${ty.icon} ${ty.name}</h3>
+      <p>${town ? escapeHtml(town.name) : ''}</p>
+      <dl>${town && c ? `<dt>Crime</dt><dd>${this.crimeLabel(town)}</dd>
+        <dt>Without it</dt><dd>${Math.round((c.target / (1 - B.CRIME_POLICE)) * 100)}% <small class="muted">it would head for</small></dd>` : ''}
+      <dt>Constables</dt><dd>~${Math.round(g.jobsAt(ind))} <small class="muted">jobs in town</small></dd>
+      <dt>Running costs</dt><dd>${fmtMoney(upkeepOf(ind))}/mo</dd></dl>
+      <p class="muted small">${ty.blurb} Crime grows where newcomers go hungry or workers stand idle: feeding and employing the town works best, and the police halve what is left.</p>
+      <div class="row">${this.moveButton(ind)}<button class="btn danger" data-act="demolish-industry" data-id="${ind.id}">Demolish</button></div>`;
+  }
+
+  /** How bad a town's crime is, and what it costs you, for its panel. */
+  private crimeLabel(t: Town): string {
+    const g = this.game, cr = t.crime ?? 0, c = g.crimeCauses(t);
+    const word = g.crimeLabel(cr);
+    const tone = cr < 0.1 ? 'good' : cr < 0.25 ? 'warn' : 'err';
+    const cost = (t.lostLast ?? 0) >= 1 ? ` <small class="muted">cost you ${fmtMoney(t.lostLast!)} last month</small>` : '';
+    const trend = c.target > cr + 0.03 ? ' &uarr;' : c.target < cr - 0.03 ? ' &darr;' : '';
+    return `<span class="${tone}">${word} (${Math.round(cr * 100)}%)${trend}</span>${cost}${c.police ? ' <small class="muted">👮 policed</small>' : ''}`;
+  }
+
+  /** The Move button: pick it up and put it down somewhere else. */
+  private moveButton(ind: Industry): string {
+    const cost = this.game.moveCost(ind);
+    return `<button class="btn" data-act="move-industry" data-id="${ind.id}" ${cost > this.game.money ? 'disabled' : ''} title="Pick it up and put it somewhere else: its stock, record${(ind.level ?? 1) > 1 ? ', upgrade' : ''} and size go with it">Move &middot; ${fmtMoney(cost)}</button>`;
+  }
+
+  /** Hovering where a farm, mine or plant being moved would go: its footprint, the cost, and what changes. */
+  private moveHover(p: { x: number; z: number }, rot: number, x: number, y: number) {
+    const g = this.game, ind = this.moving && g.industries.get(this.moving.id);
+    if (!ind) { this.moving = null; return; }
+    const up = this.moving!.upgrade, ty = typeOf(ind), where = g.moveSite(ind, p.x, p.z, rot, up);
+    const toLevel = (ind.level ?? 1) + (up ? 1 : 0);
+    this.gv.showFootprint({ kind: ind.kind, x: p.x, z: p.z, rot, ok: where.ok, scale: B.levelScale(toLevel) });
+    const verb = up ? 'Move and upgrade' : 'Move';
+    if (!where.ok) { this.hud.tooltip(`${verb} ${ty.name.toLowerCase()}: ${escapeHtml(where.why ?? 'cannot go here')}<br><span class="muted">[ ] to turn &middot; Esc to cancel</span>`, x, y, true); return; }
+    const lines = [`${verb} ${ty.name.toLowerCase()} here: <b>${fmtMoney(where.cost!)}</b> <span class="muted">&middot; [ ] to turn &middot; Esc to cancel</span>`];
+    const r = (n: number) => Math.round(n).toLocaleString('en-US');
+    if (isFarm(ind)) lines.push(`About <b>${r(where.rate!)} ${B.CARGO[ty.makes!].units}</b> a month here <span class="muted">(${r(ind.rate)} where it stands)</span>`);
+    else if (where.town) lines.push(`In <b>${escapeHtml(where.town.name)}</b>${noCargo(ind) ? '' : ` &middot; takes up to ${r(where.rate!)} ${B.CARGO[ty.takes!].units} a month`}`);
+    if (!noCargo(ind)) {
+      const fake = { ...ind, x: p.x, z: p.z, level: toLevel };
+      const st = [...g.stations.values()].find((s) => g.serves(s, fake));
+      lines.push(st ? `Trains ${isFarm(ind) ? 'collect' : 'deliver'} at ${escapeHtml(st.name)}` : `<span class="err">No station reaches here</span>: put a freight stop beside it`);
+    }
+    this.hud.tooltip(lines.join('<br>'), x, y);
   }
 
   /** The upgrade offer for a farm, mine or plant: what it gains, its cost, and why not if it can't. */
-  private upgradeHtml(ind: Industry, gain: string): string {
-    const why = this.game.upgradeBlocked(ind), ty = typeOf(ind);
+  private upgradeHtml(ind: Industry, gain: string, label = 'Upgrade'): string {
+    const why = this.game.upgradeBlocked(ind), price = this.game.upgradePrice(ind), lvl = ind.level ?? 1;
     const block = why && !/money/.test(why) ? why : null;
-    return `<h4>Upgrade</h4><p class="small">${gain} Running costs ${fmtMoney(upkeepOf(ind) * B.PLANT_UPGRADE_UPKEEP)}/mo.</p>
-      <div class="row"><button class="btn" data-act="upgrade-industry" data-id="${ind.id}" ${why ? `disabled title="${escapeHtml(why)}"` : ''}>Upgrade &middot; ${fmtMoney(ty.cost)}</button></div>
-      ${block ? `<p class="muted small">${escapeHtml(block)}</p>` : ''}`;
+    // No room where it stands: offer to move it somewhere with room, and upgrade it there.
+    const room = !!block && block.startsWith('No room');
+    const both = price + this.game.moveCost(ind);
+    const upkeep = typeOf(ind).upkeep * B.levelUpkeep(lvl + 1) + (ind.lift ? Math.round(ind.lift.len * B.LIFT_UPKEEP) : 0);
+    return `<h4>${label}</h4><p class="small">${gain} Running costs ${fmtMoney(upkeep)}/mo.</p>
+      <div class="row"><button class="btn" data-act="upgrade-industry" data-id="${ind.id}" ${why ? `disabled title="${escapeHtml(why)}"` : ''}>${label} &middot; ${fmtMoney(price)}</button>
+      ${room ? `<button class="btn" data-act="move-upgrade" data-id="${ind.id}" ${both > this.game.money ? 'disabled' : ''}>Move &amp; upgrade &middot; ${fmtMoney(both)}</button>` : ''}</div>
+      ${block ? `<p class="muted small">${escapeHtml(block)}${room ? '. Move it somewhere with room and upgrade it there in one go.' : ''}</p>` : ''}`;
   }
 
   /**
@@ -991,7 +1195,7 @@ export class Controller {
    */
   private demandHtml(t: Town): string {
     const g = this.game, r = (n: number) => Math.round(n).toLocaleString('en-US');
-    const rows = MARKETS.map((good) => {
+    const rows = this.markets().map((good) => {
       const want = g.townWant(t, good), ratio = g.supplyRatio(t, good), f = B.priceFactor(ratio);
       const had = g.townHas(t, good) + (t.extra?.[good] ?? 0);
       const c = B.CARGO[good], pct = Math.round(ratio * 100);
@@ -1010,6 +1214,26 @@ export class Controller {
     return `<h4>Demand <small class="muted">supplied, and the price now</small></h4>
       <table class="demand">${rows}</table>${reliefNote}
       <p class="muted small">Supplied against what the town wants a month (the mark is 100%). Short of a good, it pays up to ${Math.round(B.PRICE_SCARCE * 100)}% more; past 100% it's a glut, and the price falls, to as little as ${Math.round(B.PRICE_FLOOR * 100)}%. A town that can't feed itself pays up to ${Math.round(B.FOOD_RELIEF * 100)}% more again for food that comes by train.</p>`;
+  }
+
+  /** Freight waiting on the route that no stop on it takes: why the cars for it stay empty, and what would fix it. */
+  private strandedHtml(t: Train): string {
+    const g = this.game, year = g.year();
+    const name = (sid: number) => escapeHtml(g.stations.get(sid)?.name ?? '?');
+    const items = g.stranded(t).map((x) => {
+      const c = B.CARGO[x.cargo];
+      const who = x.takers.map((ty) => `${a(ty.name.toLowerCase())}${ty.year && ty.year > year ? ` (from ${ty.year})` : ''}`);
+      const fix = who.length
+        ? `It goes to ${this.orList(who)}: add a stop that serves one${x.takers.every((ty) => ty.year && ty.year > year) ? ' once they come' : ''}.`
+        : x.stores ? 'Add a stop in a town that buys it.' : '';
+      // You have a plant for it, but out of this route's reach: say which, and how far.
+      const p = x.plants.sort((a1, b1) => a1.dist - b1.dist)[0];
+      const plantFix = p
+        ? `Your ${typeOf(p.ind).name.toLowerCase()}${p.ind.town !== undefined ? ` in ${escapeHtml(g.world.towns[p.ind.town - 1]?.name ?? '')}` : ''} is ${p.dist.toFixed(0)} mi from ${p.station !== undefined ? name(p.station) : 'the route'}, beyond the ${B.FREIGHT_REACH.toFixed(0)} mi a station reaches for freight (a little past its white ring): build a freight stop beside it and add that stop to this route.`
+        : fix;
+      return `<li>${c.icon} <b>No stop on this route takes ${c.name.toLowerCase()}</b>, so it isn't loaded at ${this.orList(x.at.map(name))}. ${plantFix}</li>`;
+    });
+    return items.length ? `<ul class="empties stranded">${items.join('')}</ul>` : '';
   }
 
   /**
@@ -1052,7 +1276,7 @@ export class Controller {
     if (by.size < 2) return '';
     const rows = [...by].map(([k, l]) => ({ k, ...l, profit: l.fares - l.upkeep })).sort((a, b) => b.profit - a.profit);
     const max = Math.max(1, ...rows.map((r) => Math.abs(r.profit)));
-    const label = (k: string) => (k === 'empty' ? '◌ Empty boxcars and gondolas' : k === 'pax' ? `${B.PAX_ICON} Passengers` : `${B.CARGO[k as B.Cargo]?.icon ?? ''} ${B.CARGO[k as B.Cargo]?.name ?? k}`);
+    const label = (k: string) => (k === 'empty' ? '◌ Empty boxcars, hoppers and gondolas' : k === 'pax' ? `${B.PAX_ICON} Passengers` : `${B.CARGO[k as B.Cargo]?.icon ?? ''} ${B.CARGO[k as B.Cargo]?.name ?? k}`);
     return `<h4>Profit by load <small class="muted">past 12 months</small></h4>
       <table class="by-load">${rows.map((r) => `<tr><td>${label(r.k)}<small>${fmtMoney(Math.round(r.fares))} in &middot; ${fmtMoney(Math.round(r.upkeep))} out</small></td>
         <td class="num ${r.profit < 0 ? 'neg' : 'pos'}">${r.profit < 0 ? '&minus;' : ''}${fmtMoney(Math.abs(Math.round(r.profit)))}<span class="bar"><i class="${r.profit < 0 ? 'neg' : ''}" style="width:${(Math.abs(r.profit) / max) * 100}%"></i></span></td></tr>`).join('')}</table>
@@ -1083,9 +1307,10 @@ export class Controller {
         : ct.carries
         ? this.orList((Object.entries(ct.carries) as [B.Cargo, number][]).map(([k, v]) => `${v} ${B.CARGO[k].units} of ${B.CARGO[k].name.toLowerCase()}`)) + ', one at a time'
         : `${ct.capacity} ${ct.unit}`;
-      return `<li class="opt static"><div><b>${B.carIcon(ct.id)} ${ct.name}</b><small>${holds} &middot; ${fmtMoney(ct.cost)} each</small></div>
+      const locked = !!ct.year && this.game.year() < ct.year;
+      return `<li class="opt static ${locked ? 'locked' : ''}"><div><b>${B.carIcon(ct.id)} ${ct.name}${locked ? ` <em class="soon">from ${ct.year}</em>` : ''}</b><small>${holds} &middot; ${fmtMoney(ct.cost)} each</small></div>
         <span class="stepper"><button class="mini" data-act="car-minus" data-id="${i}" ${n === 0 ? 'disabled' : ''}>&minus;</button><b>${n}</b>
-        <button class="mini" data-act="car-plus" data-id="${i}" ${total >= maxCars || (ct.service && n >= 1) ? 'disabled' : ''} ${ct.service && n >= 1 ? 'title="One is enough"' : ''}>+</button></span></li>`;
+        <button class="mini" data-act="car-plus" data-id="${i}" ${total >= maxCars || (ct.service && n >= 1) || locked ? 'disabled' : ''} ${ct.service && n >= 1 ? 'title="One is enough"' : ''}>+</button></span></li>`;
     }).join('');
     const eng = B.engineById(this.draftEngine);
     const list = this.draftList();
@@ -1099,7 +1324,7 @@ export class Controller {
         ...B.CAR_TYPES.filter((ct) => ct.cargo).map((ct) => { const n = list.filter((c) => c === ct.id).length; return n ? `${n * ct.capacity} ${B.CARGO[ct.cargo!].units} of ${B.CARGO[ct.cargo!].name.toLowerCase()}` : ''; }),
         ...B.CAR_TYPES.filter((ct) => ct.carries).map((ct) => { const n = list.filter((c) => c === ct.id).length; return n ? `${n} ${ct.name.toLowerCase()}${n > 1 ? 's' : ''} (${this.orList(Object.keys(ct.carries!).map((k) => B.CARGO[k as B.Cargo].name.toLowerCase()))})` : ''; }),
       ].filter(Boolean).join(', ') || 'nothing'} &middot; upkeep ${fmtMoney(upkeep)}/mo.</p>
-      <p class="muted small">Freight cars load at stations near your farms and unload at the next stop on the route with a plant that takes it. Boxcars and gondolas carry any one of several cargoes, a little less of each than the cars built for it: whatever's waiting, the best-paying first, so they can carry one thing out and another back.</p>`;
+      <p class="muted small">Freight cars load at stations near your farms and unload at the next stop on the route with a plant that takes it. Boxcars and gondolas carry any one of several cargoes, a little less of each than the cars built for it, and hoppers take coal or iron ore: whatever's waiting, the best-paying first, so they can carry one thing out and another back.</p>`;
   }
 
   /** Show the route being edited, or the selected train's route, on the map. */
@@ -1282,29 +1507,43 @@ export class Controller {
       return `<h3>Build</h3><ul class="list picks">${opts}</ul>
         <p class="muted small">Click on your track to build. Stations and stops can't sit on a junction.</p>`;
     }
+    if ((this.tool === 'commodities' || this.tool === 'industry') && this.moving) {
+      const ind = this.game.industries.get(this.moving.id);
+      if (ind) {
+        const ty = typeOf(ind), up = this.moving.upgrade;
+        return `<h3>${up ? 'Move &amp; upgrade' : 'Move'}: ${ty.icon} ${ty.name}</h3>
+          <p>Click where it should go. <kbd>[</kbd> <kbd>]</kbd> turn it; <kbd>Esc</kbd> cancels.</p>
+          <p class="muted small">Its stock, its record${(ind.level ?? 1) > 1 ? ', its upgrade' : ''} and ${isFarm(ind) ? 'its workers go with it; what it makes depends on the land where it lands' : 'any growth go with it; it must stay in a town'}. ${up ? `It is rebuilt at the upgraded size, so the new spot needs room for that.` : ''} A station serves plants within ${B.FREIGHT_REACH.toFixed(0)} mi of it, a little past its white ring: a freight stop beside it does too.</p>
+          <div class="row"><button class="btn" data-act="cancel-move">Cancel</button></div>`;
+      }
+    }
     if (this.tool === 'commodities' || this.tool === 'industry') {
       const year = this.game.year();
       const row = (it: B.IndustryType) => {
-        const i = B.INDUSTRIES.indexOf(it), c = it.venue ? null : B.CARGO[(it.makes ?? it.takes)!];
+        const i = B.INDUSTRIES.indexOf(it), c = it.venue || it.civic ? null : B.CARGO[(it.makes ?? it.takes)!];
         const locked = !!it.year && year < it.year;
-        const what = it.venue
+        const what = it.civic ? 'halves crime in its town'
+          : it.venue
           ? `${it.rate.toLocaleString('en-US')} seats a month &middot; ${fmtMoney(it.venue.ticket)} a ticket`
           : it.makes
-            ? `up to ${Math.round(it.rate)} ${c!.units} a month ${it.id === 'fishery' ? 'by open water' : 'on the best land'}`
+            ? `up to ${Math.round(it.rate)} ${c!.units} a month ${it.id === 'fishery' ? 'by open water' : it.id === 'oilwell' ? 'on a rich oil field' : it.nearTown ? 'at the edge of a town, on good land' : 'on the best land'}`
             : `takes ${Math.round(it.rate)} ${c!.units} a month at first, more as it grows`;
         return `<li class="opt ${this.industryKind === it.id ? 'on' : ''} ${locked ? 'locked' : ''}" data-act="pick-industry" data-id="${i}"><div><b>${it.icon} ${it.name}${locked ? ` <em class="soon">from ${it.year}</em>` : ''}</b><small>${fmtMoney(it.cost)} &middot; ${fmtMoney(it.upkeep)}/mo &middot; ${what}</small><small>${it.blurb}</small></div></li>`;
       };
       if (this.tool === 'commodities') return `<h3>Commodities</h3>
-        <p class="muted">Raw materials from the country. Farms and fisheries feed a town's mill or packing plant; a coal mine feeds a gasworks${year >= B.industryById('power').year! ? ' or power station' : ''}; a logging camp feeds a furniture factory. Fish, coal and timber also sell straight to the stores in any town.</p>
+        <p class="muted">Raw materials from the country. Farms and fisheries feed a town's mill, packing plant${year >= B.industryById('cannery').year! ? ' or cannery' : ''}; a dairy farm feeds a creamery; a market garden at a town's edge feeds that town straight from its carts, and trains take the rest of its produce to other towns; a coal mine feeds a gasworks${year >= B.industryById('power').year! ? ' or power station' : ''}; a logging camp feeds a furniture factory${year >= B.industryById('ironmine').year! ? '; an iron mine feeds a steel mill' : ''}${year >= B.industryById('oilwell').year! ? '; an oil well feeds a refinery, and a gasworks or power station can burn its crude' : ''}. Fish, produce, coal and timber also sell straight to the stores in any town.</p>
         <ul class="list picks">${B.INDUSTRIES.filter((it) => it.makes).map(row).join('')}</ul>
         <p class="muted small">Without the railway, wagons carry ${Math.round(B.ROAD_SHARE * 100)}% or less of what it makes to a plant within ${B.ROAD_RANGE} mi. Put a freight stop beside it and run a train with the right cars to a town: it takes everything.</p>`;
       return `<h3>Industry</h3>
-        <p class="muted">Plants in town turn raw materials into what towns need. Towns grow when they are fed, and faster when they are lit.</p>
-        <ul class="list picks">${B.INDUSTRIES.filter((it) => !it.makes && !it.venue).map(row).join('')}</ul>
+        <p class="muted">Plants in town turn raw materials into what towns need. Towns grow when they are fed, faster when they are lit, and busy plants bring in workers.</p>
+        <ul class="list picks">${B.INDUSTRIES.filter((it) => !it.makes && !it.venue && !it.civic).map(row).join('')}</ul>
         <p class="muted small">Local suppliers bring a plant a little; a station nearby and trains from your farms, mines and camps bring far more, and a busy plant expands. Food and furniture a town can't use go by ${B.carFor('food').name.toLowerCase()} or ${B.carFor('furniture').name.toLowerCase()} to other towns down the line.</p>
         <h4>Entertainment</h4>
         <p class="muted small">A theatre or arena takes no freight: it brings people into its town by train. More of the travellers on your lines ride there, stations with a train to it see more travellers, and visitors buy tickets.</p>
-        <ul class="list picks">${B.INDUSTRIES.filter((it) => it.venue).map(row).join('')}</ul>`;
+        <ul class="list picks">${B.INDUSTRIES.filter((it) => it.venue).map(row).join('')}</ul>
+        <h4>Public works</h4>
+        <p class="muted small">Crime grows in a town whose newcomers go hungry or whose workers stand idle, and it takes a share of what you earn there (fares, freight and goods) and slows its plants. Feed and employ the town first; a police station halves what is left.</p>
+        <ul class="list picks">${B.INDUSTRIES.filter((it) => it.civic).map(row).join('')}</ul>`;
     }
     if (this.tool === 'survey') return this.surveyPanel();
     if (this.tool === 'track') {
@@ -1433,6 +1672,7 @@ export class Controller {
         <dt>Engine</dt><dd>${B.engineById(t.engine).name}</dd>
         <dt>Cars</dt><dd>${this.carsLabel(t.consist)}</dd>
         <dt>Upkeep</dt><dd>${fmtMoney(g.trainUpkeep(t))}/mo</dd></dl>
+        ${this.strandedHtml(t)}
         ${this.loadFactorHtml(t)}
         ${this.byLoadHtml(t)}
         ${t.pending ? `<p class="muted">Refit ordered for the next station: ${B.engineById(t.pending.engine).name}, ${this.carsLabel(t.pending.consist)}</p>` : ''}
@@ -1468,9 +1708,9 @@ export class Controller {
       const st = g.stations.get(sel.id);
       if (!st) return null;
       if (st.freight) return close + this.freightStopHtml(st);
-      const towns = st.towns.map((id) => g.world.towns[id - 1]).map((t) => `<li>${escapeHtml(t.name)} <small>${t.pop.toLocaleString('en-US')}</small></li>`).join('');
+      const towns = st.towns.map((id) => g.world.towns[id - 1]).map((t) => `<li class="clickable" data-act="focus-town" data-id="${t.id}" title="Show ${escapeHtml(t.name)} on the map">📍 ${escapeHtml(t.name)} <small>${t.pop.toLocaleString('en-US')}</small></li>`).join('');
       const trains = [...g.trains.values()].filter((t) => t.stops.includes(st.id))
-        .map((t) => `<li class="clickable" data-act="select-train" data-id="${t.id}">${escapeHtml(t.name)}</li>`).join('');
+        .map((t) => this.stoppingHtml(t, st)).join('');
       return `${close}<h3>${escapeHtml(st.name)}</h3>
         <dl><dt>Waiting</dt><dd>${Math.floor(st.waiting)} / ${Math.floor(g.stationCap(st))} passengers</dd>
         <dt>New travellers</dt><dd>~${(g.stationRate(st) * 30).toFixed(0)} a month</dd>
@@ -1478,7 +1718,7 @@ export class Controller {
           const dest = g.stations.get(+to), v = dest ? g.venuesAt(dest) : [];
           return `<dt>To the show</dt><dd>${Math.floor(n)} for ${v.map((i) => typeOf(i).name.toLowerCase()).join(' and ') || 'a show'} in ${escapeHtml(dest?.name ?? '?')}</dd>`;
         }).join('')}
-        ${st.towns.length ? `<dt>Prices here</dt><dd class="prices">${MARKETS.map((good) => {
+        ${st.towns.length ? `<dt>Prices here</dt><dd class="prices">${this.markets().map((good) => {
           const towns = st.towns.map((id) => g.world.towns[id - 1]).filter(Boolean);
           const best = Math.max(...towns.map((tw) => g.railPrice(tw, good)));
           const f = best / Game.basePrice(good);
@@ -1509,27 +1749,24 @@ export class Controller {
       const t = g.world.towns[sel.id - 1];
       const by = [...g.stations.values()].filter((s) => s.towns.includes(t.id))
         .map((s) => `<li class="clickable" data-act="select-station" data-id="${s.id}">${escapeHtml(s.name)}</li>`).join('');
-      const o = g.orders.find((x) => x.town === t.id);
-      const order = o ? (() => {
-        const c = B.CARGO[o.good], f = Math.min(1, o.got / o.want);
-        const by = new Date(Date.UTC(B.START_YEAR, 0, 1) + o.due * 86_400_000).toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
-        return `<div class="order-box"><b>📋 Order: ${Math.round(o.want)} ${c.units} of ${c.name.toLowerCase()}</b> by ${by}
-          <span class="gauge"><i style="width:${(f * 100).toFixed(0)}%" class="${f >= 1 ? 'full' : ''}"></i></span>
-          <small>${Math.round(o.got)} delivered &middot; bonus <b>${fmtMoney(o.bonus)}</b> when filled. Anything your trains unload in ${escapeHtml(t.name)} counts${o.good === 'food' ? ' (fish too)' : ''}.</small></div>`;
-      })() : '';
-      return `${close}<h3>${escapeHtml(t.name)}</h3>
-        ${order}
+      return `${close}<h3>${escapeHtml(t.name)} <button class="btn small show-on-map" data-act="focus-town" data-id="${t.id}" title="Centre the map on ${escapeHtml(t.name)}">📍 Show on map</button></h3>
+        ${(() => {
+          const adv = g.townAdvice(t);
+          return adv.length ? `<div class="advice-box"><h4>How it could grow</h4><ul>${adv.map((a) => `<li>It ${escapeHtml(a.problem)}: <b>${escapeHtml(a.fix)}</b>.</li>`).join('')}</ul></div>` : '';
+        })()}
         <h4>Population</h4>
         ${popChartHtml(t.history ?? [t.pop], t.base ?? t.pop, this.chartHover)}
         <dl><dt>Passengers/month</dt><dd>~${Math.round(t.pop * B.PAX_PER_POP_PER_DAY * 30)} (when served)</dd>
         <dt>Food</dt><dd>${this.fedLabel(t.fed)}</dd>
-        <dt>Energy</dt><dd>${this.energyLabel(t)}</dd></dl>
+        <dt>Energy</dt><dd>${this.energyLabel(t)}</dd>
+        <dt>Jobs</dt><dd>${this.jobsLabel(t)}</dd>
+        <dt>Crime</dt><dd>${this.crimeLabel(t)}</dd></dl>
         ${this.demandHtml(t)}
         ${(() => {
           const inds = [...g.industries.values()].filter((i) => i.town === t.id);
           return inds.length
             ? `<ul class="list plain">${inds.map((i) => `<li class="clickable" data-act="select-industry" data-id="${i.id}">${typeOf(i).icon} ${typeOf(i).name} <small>${status(i).label}</small></li>`).join('')}</ul>`
-            : '<p class="muted small">No plants yet. A well-fed, well-lit town grows: build a mill, packing plant or gasworks here with Industry (I).</p>';
+            : '<p class="muted small">No plants yet. A well-fed, well-lit town grows, and plants bring in workers: build a mill, packing plant or gasworks here with Industry (I).</p>';
         })()}
         <h4>Rail service</h4><ul class="list plain">${by || '<li class="muted">None yet. Build a station nearby to carry its passengers.</li>'}</ul>`;
     }
