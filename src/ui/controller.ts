@@ -2,7 +2,7 @@ import { consistViewHtml, consistStripHtml } from './consistView';
 import { popChartHtml, chartIndexAt } from './popChart';
 import * as THREE from 'three';
 import { Game, type Station, type Train } from '../game/game';
-import { MARKETS, type Town } from '../world/worldgen';
+import { MARKETS, GROWTH_GOODS, type Market, type Town } from '../world/worldgen';
 import type { GameView } from '../render/gameView';
 import { Hud, TRACK_TOOLS, escapeHtml, type Tool } from './hud';
 import { GRADE_DISPLAY, bridgeLength, type Endpoint, type Plan } from '../game/track';
@@ -425,7 +425,7 @@ export class Controller {
       }
       const cargo = B.CARGO[(ty.makes ?? ty.takes)!];
       if (farm) {
-        lines.push(`About <b>${where.rate} ${cargo.units}</b> a month &middot; ${this.industryKind === 'fishery' ? 'water' : 'land'} ${Math.round(where.suit! * 100)}%${where.bonus ? ` &middot; +${Math.round(where.bonus * 100)}% from the ${cargo.name.toLowerCase()} site` : ''}`);
+        lines.push(`About <b>${where.rate} ${cargo.units}</b> a month &middot; ${this.industryKind === 'fishery' ? 'water' : 'land'} ${Math.round(where.suit! * 100)}%${where.bonus ? ` &middot; +${Math.round(where.bonus * 100)}% from the ${B.CARGO[B.siteOf(ty.makes!)].name.toLowerCase()} site` : ''}`);
         const fake = { kind: this.industryKind, x: p.x, z: p.z } as Industry;
         const buyer = game.roadBuyer(fake);
         const plants = B.INDUSTRIES.filter((it) => it.takes === ty.makes || it.alsoTakes?.[ty.makes!] !== undefined).map((it) => it.name.toLowerCase());
@@ -1060,7 +1060,11 @@ export class Controller {
         : `It burns only what ${where} uses: ${prod === 'gas' ? `gas can meet up to ${Math.round(B.GAS_SHARE * 100)}% of a town's energy (a power station, from ${B.industryById('power').year}, can meet all of it)` : 'power can meet all of a town\'s energy, and a gasworks makes up any shortfall'}. A lit town grows faster, and wants more as it grows.`;
     return `<h3>${ty.icon} ${ty.name}</h3>
       <p class="tone-${st.tone}"><b>${st.label}</b>${town ? ` &middot; ${escapeHtml(town.name)}` : ''}</p>
-      <dl><dt>Capacity</dt><dd>${r(ind.rate)} ${c.units} a month${this.levelTag(ind)}${ind.rate > baseRate(ind) + 0.5 ? ` <small class="good">grown from ${r(baseRate(ind))}</small>` : ''}${sides.map((sc) => `<br><small class="muted">a ${B.CARGO[sc].unit} of ${B.CARGO[sc].name.toLowerCase()} counts as ${ty.alsoTakes![sc]} ${ty.alsoTakes![sc] === 1 ? c.unit : c.units} of ${c.name.toLowerCase()}</small>`).join('')}</dd>
+      <dl><dt>Takes</dt><dd>${[ty.takes!, ...sides].map((k) => {
+        const makers = B.INDUSTRIES.filter((it) => it.makes === k);
+        return `${B.CARGO[k].icon} ${B.CARGO[k].name} <small class="muted">from ${makers.map((it) => `${it.name.toLowerCase()}s ${it.icon}`).join(' or ')}<br>by ${B.carsFor(k).map((ct) => ct.name.toLowerCase()).join(' or ')}</small>`;
+      }).join('<br>')}</dd>
+      <dt>Capacity</dt><dd>${r(ind.rate)} ${c.units} a month${this.levelTag(ind)}${ind.rate > baseRate(ind) + 0.5 ? ` <small class="good">grown from ${r(baseRate(ind))}</small>` : ''}${sides.map((sc) => `<br><small class="muted">a ${B.CARGO[sc].unit} of ${B.CARGO[sc].name.toLowerCase()} counts as ${ty.alsoTakes![sc]} ${ty.alsoTakes![sc] === 1 ? c.unit : c.units} of ${c.name.toLowerCase()}</small>`).join('')}</dd>
       <dt>${energy ? 'Meeting demand' : 'Busy'}</dt><dd>${busy}%<span class="gauge"><i style="width:${busy}%" class="${busy >= B.PLANT_BUSY * 100 ? 'full' : ''}"></i></span></dd>
       <dt>${P.name} made</dt><dd>${last ? `${r(last.made * per)} ${P.units} a month` : '&ndash;'}${products}</dd>
       <dt>In store</dt><dd>${r(ind.stock)} ${c.units}${sides.map((sc) => ` &middot; ${r(ind.extra?.[sc] ?? 0)} ${B.CARGO[sc].units} of ${B.CARGO[sc].name.toLowerCase()}`).join('')}</dd>
@@ -1195,7 +1199,7 @@ export class Controller {
    */
   private demandHtml(t: Town): string {
     const g = this.game, r = (n: number) => Math.round(n).toLocaleString('en-US');
-    const rows = this.markets().map((good) => {
+    const row = (good: Market) => {
       const want = g.townWant(t, good), ratio = g.supplyRatio(t, good), f = B.priceFactor(ratio);
       const had = g.townHas(t, good) + (t.extra?.[good] ?? 0);
       const c = B.CARGO[good], pct = Math.round(ratio * 100);
@@ -1206,7 +1210,9 @@ export class Controller {
         <td class="num">${pct}%</td>
         <td class="gauge2"><span><i style="width:${Math.min(100, pct / 2)}%"></i><b></b></span></td>
         <td class="num">${fmtMoney(Math.round(Game.basePrice(good) * f))}<small class="${change > 0 ? 'up' : change < 0 ? 'down' : ''}">${change > 0 ? '+' : change < 0 ? '&minus;' : '±'}${Math.abs(change)}%</small></td></tr>`;
-    }).join('');
+    };
+    const ms = this.markets(), grow = ms.filter((m) => GROWTH_GOODS.includes(m)), shops = ms.filter((m) => !GROWTH_GOODS.includes(m));
+    const rows = `<tr class="group"><th colspan="4">Helps it grow</th></tr>${grow.map(row).join('')}<tr class="group"><th colspan="4">Sold in its shops <small>no effect on growth</small></th></tr>${shops.map(row).join('')}`;
     const relief = g.foodRelief(t), home = Math.round(g.homeFed(t) * 100);
     const reliefNote = relief >= 0.01
       ? `<p class="small relief">🧺 Food brought by train earns <b>+${Math.round(relief * 100)}%</b> here: the town's own plants made ${home ? `only ${home}%` : 'none'} of the food it ate last month.</p>`
@@ -1348,7 +1354,7 @@ export class Controller {
     const g = this.game, sel = this.selection;
     let deps: import('../world/land').Deposit[] = [];
     if (this.tool === 'inspect' && sel?.kind === 'deposit') deps = g.knownDeposits().filter((d) => d.id === sel.id);
-    else if (this.tool === 'commodities') { const makes = B.industryById(this.rawKind).makes; deps = g.knownDeposits().filter((d) => d.kind === makes); }
+    else if (this.tool === 'commodities') { const makes = B.industryById(this.rawKind).makes; deps = makes ? g.knownDeposits().filter((d) => d.kind === B.siteOf(makes)) : []; }
     this.gv.showDepositFields(deps);
     this.gv.markDeposit(this.tool === 'inspect' && sel?.kind === 'deposit' ? sel.id : null);
   }
@@ -1591,13 +1597,13 @@ export class Controller {
       const r = RESOURCES[d.kind];
       const rich = d.richness > 1.15 ? 'Rich' : d.richness < 0.8 ? 'Poor' : 'Fair';
       const best = Math.round(B.DEPOSIT_BONUS * d.richness * 100);
-      const works = B.INDUSTRIES.filter((it) => it.makes === d.kind);
+      const works = B.INDUSTRIES.filter((it) => it.makes && B.siteOf(it.makes) === d.kind && (!it.year || g.year() >= it.year));
       const ground = d.kind === 'fish' ? 'open water' : landInfo(LAND[r.land as keyof typeof LAND]).name.toLowerCase();
       return `${close}<h3>${r.icon} ${r.name}</h3>
         <dl><dt>Quality</dt><dd>${rich}</dd>
         <dt>Bonus</dt><dd>+${best}% output on the dark orange</dd></dl>
         <p>It helps alike anywhere on its ${ground} (dark orange), then less and less off its edge (gold, then pale), and not at all past ${B.DEPOSIT_FALLOFF} mi.
-        ${d.kind === 'fish' ? 'Build a fishery on the shore beside the shaded water.' : `Build ${works.length ? `a ${works[0].name.toLowerCase()}` : 'here'} inside the shading, then a freight stop beside it.`}</p>
+        ${d.kind === 'fish' ? 'Build a fishery on the shore beside the shaded water.' : `Build ${works.length ? works.map((it) => `a ${it.name.toLowerCase()}`).join(' or ') : 'here'} inside the shading, then a freight stop beside it.`}</p>
         ${works.length ? `<div class="row">${works.map((it) => `<button class="btn" data-act="build-at-deposit" data-id="${B.INDUSTRIES.indexOf(it)}">Build a ${it.name.toLowerCase()}</button>`).join('')}</div>`
           : '<p class="muted small">Nothing works this yet: industries for it will come.</p>'}
         <p class="muted small">How much a site helps also depends on the land (or water) around: hover while placing to see the expected output.</p>`;

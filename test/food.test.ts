@@ -1,8 +1,9 @@
 import { describe, it, expect } from 'vitest';
+import { spotBonus } from '../src/game/industry';
 import { Game } from '../src/game/game';
 import { generateWorld, type Town } from '../src/world/worldgen';
 import * as B from '../src/game/balance';
-import { findTownSite } from '../src/dev/farmDemo';
+import { findTownSite, findFarmSetup } from '../src/dev/farmDemo';
 import { buildDemo } from '../src/dev/demo';
 import { serialize, restore } from '../src/game/save';
 import { seedRandom, VALLEY } from './helpers';
@@ -223,5 +224,28 @@ describe('what a town needs, on its map label', () => {
       mill.history.push({ made: 0, rail: 0, road: 0, local: 0 }); mill.use = 0;
       expect(g.townNeeds(t).map((n) => n.key)).toContain('ore');
     }
+  });
+
+  it('leaves out goods a town only buys in its shops, short of them or not', () => {
+    seedRandom(5);
+    const g = new Game(generateWorld(VALLEY), 'T', 'fortune');
+    g.money += 2e6;
+    const s = findFarmSetup(g, 'logging', new Set(), 'furniture', 0.3);
+    g.buildIndustry('logging', s.farm.x, s.farm.z);
+    const t = g.world.towns.find((x) => g.townWant(x, 'timber') > 0)!;
+    t.supply = { ...(t.supply ?? {}), timber: 0 };
+    expect(g.suppliable(t).some((x) => x.good === 'timber')).toBe(true);
+    expect(g.supplyRatio(t, 'timber')).toBeLessThan(0.3);
+    expect(g.townNeeds(t).map((n) => n.key)).not.toContain('timber');
+  });
+});
+
+describe('dairy farms', () => {
+  it('do better on a livestock site, as a ranch does', () => {
+    const g = new Game(generateWorld(VALLEY), 'T', 'fortune');
+    const d = g.world.deposits.find((x) => x.kind === 'livestock')!;
+    expect(d).toBeDefined();
+    expect(spotBonus(g.world, 'dairy', d.x, d.z)).toBeGreaterThan(0);
+    expect(spotBonus(g.world, 'dairy', d.x, d.z)).toBeCloseTo(spotBonus(g.world, 'ranch', d.x, d.z), 5);
   });
 });

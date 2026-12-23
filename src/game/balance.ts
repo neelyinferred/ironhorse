@@ -338,7 +338,7 @@ export const INDUSTRIES: IndustryType[] = [
   { id: 'marketgarden', name: 'Market garden', icon: '🥬', cost: 28_000, upkeep: 500, makes: 'produce', rate: 120 / RAW_SCALE, size: 2.4, nearTown: 4,
     land: { bottomland: 1.15, plains: 1, pasture: 0.7, scrub: 0.3 }, blurb: 'Rows of cabbages, beans and potatoes, an orchard and a glasshouse at the edge of a town. Carts take some of each harvest straight to its market (it helps feed the town with no train at all); trains carry the rest to other towns\' stores, or to a cannery.' },
   { id: 'dairy', name: 'Dairy farm', icon: '🐮', cost: 38_000, upkeep: 650, makes: 'milk', rate: 110 / RAW_SCALE,
-    land: { pasture: 1.1, bottomland: 0.8, plains: 0.6, marsh: 0.3 }, blurb: 'A white milking barn, a dairy house and a herd grazing lush pasture. Food cars take the milk churns to a creamery in town.' },
+    land: { pasture: 1.1, bottomland: 0.8, plains: 0.6, marsh: 0.3 }, blurb: 'A white milking barn, a dairy house and a herd grazing lush pasture. Food cars take the milk churns to a creamery in town. A livestock site helps it as it does a ranch.' },
   { id: 'coalmine', name: 'Coal mine', icon: '⛏️', cost: 50_000, upkeep: 900, makes: 'coal', rate: 160 / RAW_SCALE, size: 2,
     land: { coal: 1, rock: 0.3 }, blurb: 'A pithead with its winding tower, an engine house and the spoil heap. Sunk in dark coal country, best by a known seam.' },
   { id: 'logging', name: 'Logging camp', icon: '🪓', cost: 30_000, upkeep: 600, makes: 'timber', rate: 150 / RAW_SCALE,
@@ -352,7 +352,7 @@ export const INDUSTRIES: IndustryType[] = [
   { id: 'packer', name: 'Meat packing plant', icon: '🥩', cost: 80_000, upkeep: 1_400, takes: 'livestock', alsoTakes: { fish: 0.5 }, rate: 85 / RAW_SCALE, product: 'food', yield: 2 * RAW_SCALE, products: { livestock: 'Meat', fish: 'Tinned fish' },
     blurb: 'Turns cattle (and fish) into meat and tinned fish for the town. Built in a town.' },
   { id: 'creamery', name: 'Creamery', icon: '🧀', cost: 60_000, upkeep: 1_000, takes: 'milk', rate: 110 / RAW_SCALE, product: 'food', yield: 1.2 * RAW_SCALE, products: { milk: 'Butter and cheese' },
-    blurb: 'Churns butter and presses cheese from the milk the dairy farms send in. Built in a town.' },
+    blurb: 'Churns butter and presses cheese from milk: it takes the churns a dairy farm sends in food cars, not cattle from a ranch. Built in a town.' },
   { id: 'cannery', name: 'Cannery', icon: '🥫', cost: 90_000, upkeep: 1_400, takes: 'produce', alsoTakes: { fish: 1, livestock: 1.5, milk: 0.8 }, rate: 120 / RAW_SCALE, product: 'food', yield: 1.6 * RAW_SCALE, year: 1870,
     products: { produce: 'Tinned vegetables and fruit', fish: 'Tinned fish', livestock: 'Corned beef', milk: 'Condensed milk' },
     blurb: 'Steam retorts seal vegetables, fruit, fish, beef and milk into tins. It takes nearly anything a farm sends and gets more food from it than any other plant. Built in a town.' },
@@ -414,6 +414,8 @@ export const foodPer = (c: Cargo) => STORE_FOOD[c]?.food ?? 1;
 export const GARDEN_LOCAL = 0.4;
 /** A raw-material site of the right kind nearby: up to this much more (times its richness). */
 export const DEPOSIT_BONUS = 0.5;
+/** Which kind of site helps the farm that makes this: dairy herds graze the same rich pasture as beef cattle. */
+export const siteOf = (c: Cargo): Cargo => (c === 'milk' ? 'livestock' : c);
 /**
  * A site is the whole stretch of its own ground (coal country, plains, rock...) joined to where it
  * was found, and helps alike anywhere on it. Where that ground runs on and on (forest, pasture,

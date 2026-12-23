@@ -3208,7 +3208,8 @@ export class Game {
   /**
    * What a town needs most, for the icons under its name on the map (most pressing first, a few
    * at most): food, the police, light, work for idle hands, the raw material its idle plants
-   * want, and goods you make that it has gone short of.
+   * want, and steel to build with if you make it. Only what holds the town back: goods it would
+   * merely buy (timber, coal, furniture) are in its Demand table instead.
    */
   townNeeds(t: Town, max = 5): TownNeed[] {
     const out: TownNeed[] = [];
@@ -3228,12 +3229,9 @@ export class Game {
     }
     const e = t.energy, lit = e ? e.gas + e.power + (e.lamp ?? 0) : 0;
     if (t.history && t.history.length > 1 && lit < 0.2 && !plants.some((i) => B.isEnergy(typeOf(i).product))) out.push({ key: 'energy', icon: '💡', text: 'In the dark: a gasworks, a power station, or lamp oil by train', urgent: false });
-    // Goods you make elsewhere that it has gone short of.
-    for (const { good } of this.suppliable(t)) {
-      if (good === 'food' || out.some((n) => n.key === good)) continue;
-      const want = this.townWant(t, good);
-      if (want <= 0 || this.supplyRatio(t, good) >= 0.3) continue;
-      out.push({ key: good, icon: B.CARGO[good].icon, text: `Short of ${B.CARGO[good].name.toLowerCase()}: you make it elsewhere, and it pays up to ${Math.round(B.PRICE_SCARCE * 100)}% more here`, urgent: false });
+    // Steel builds towns: short of it while you make it.
+    if (!out.some((n) => n.key === 'steel') && this.townWant(t, 'steel') > 0 && this.supplyRatio(t, 'steel') < 0.3 && this.suppliable(t).some((s) => s.good === 'steel')) {
+      out.push({ key: 'steel', icon: B.CARGO.steel.icon, text: 'Short of steel to build with: it grows faster when it gets what it wants', urgent: false });
     }
     return out.slice(0, max);
   }

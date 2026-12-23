@@ -252,7 +252,7 @@ export function landFit(world: World, kind: B.IndustryKind, x: number, z: number
 /** A raw-material site's help at one spot, for what this kind makes: the best of them there. */
 export function spotBonus(world: World, kind: B.IndustryKind, x: number, z: number): number {
   const makes = B.industryById(kind).makes;
-  return makes ? depositBonus(world, makes, x, z) : 0;
+  return makes ? depositBonus(world, B.siteOf(makes), x, z) : 0;
 }
 
 /** Raw-material sites' help across the footprint: the more of it on a site's ground, the more. */

@@ -613,3 +613,6 @@ button.sort:focus-visible { outline: 2px solid var(--brass); outline-offset: 1px
 .town-label span.needs .ico { width: 13px; height: 13px; }
 .town-anchor { height: 0; }
 .town-anchor > .town-label { transform: translate(0, -100%); }
+.demand tr.group th { text-align: left; font-weight: 600; font-size: 11px; color: #6b5a3a; padding: 6px 3px 1px; border-bottom: 1px solid #e3d6b6; }
+.demand tr.group:first-child th { padding-top: 0; }
+.demand tr.group th small { font-weight: 400; margin-left: 4px; }

@@ -79,6 +79,8 @@ export type TownGood = 'gas' | 'power' | 'coal' | 'timber' | 'furniture' | 'lamp
 /** Goods a town buys at a price that slides with how well supplied it is. */
 export type Market = 'food' | 'coal' | 'timber' | 'furniture' | 'lampoil' | 'steel';
 export const MARKETS: Market[] = ['food', 'coal', 'timber', 'furniture', 'lampoil', 'steel'];
+/** Goods that make a town grow (food feeds it, lamp oil lights it, steel builds it); the rest just sell in its shops. */
+export const GROWTH_GOODS: Market[] = ['food', 'lampoil', 'steel'];
 
 export interface Tree {
   x: number;
