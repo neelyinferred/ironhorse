@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { RAIL_SCALE as RS } from '../game/balance';
 import type { HeightField } from '../world/heightmap';
 import { STEP } from '../game/track';
 import { bandGeometry, yawForX } from './geom';
@@ -63,7 +64,7 @@ function piers(from: number, to: number, target: number): number[] {
  */
 export function buildBridge(type: string, pts: THREE.Vector3[], from: number, to: number, hm: HeightField, double: boolean): THREE.Group {
   const g = new THREE.Group();
-  const hw = double ? 0.62 : 0.32; // half deck width
+  const hw = (double ? 0.62 : 0.32) * RS; // half deck width
   const side = (i: number) => {
     const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
     return new THREE.Vector3(-(b.z - a.z), 0, b.x - a.x).normalize();
@@ -85,19 +86,19 @@ export function buildBridge(type: string, pts: THREE.Vector3[], from: number, to
       const spread = hw * 0.75 + h * 0.12;
       const Lt = at(i, -hw * 0.75, top), Rt = at(i, hw * 0.75, top);
       const Lb = at(i, -spread, bot), Rb = at(i, spread, bot);
-      beams.add(Lb, Lt, 0.06); beams.add(Rb, Rt, 0.06);
-      beams.add(at(i, -hw - 0.06, top - 0.02), at(i, hw + 0.06, top - 0.02), 0.07);
+      beams.add(Lb, Lt, 0.06 * RS); beams.add(Rb, Rt, 0.06 * RS);
+      beams.add(at(i, -hw - 0.06 * RS, top - 0.02), at(i, hw + 0.06 * RS, top - 0.02), 0.07 * RS);
       if (h > 0.9) {
         const lerp = (a: THREE.Vector3, b: THREE.Vector3, t: number) => a.clone().lerp(b, t);
         for (let k = 0; k < h - 0.5; k += 1.2) {
           const t0 = k / h, t1 = Math.min(1, (k + 1.2) / h);
-          beams.add(lerp(Lb, Lt, t0), lerp(Rb, Rt, t1), 0.035);
-          beams.add(lerp(Rb, Rt, t0), lerp(Lb, Lt, t1), 0.035);
+          beams.add(lerp(Lb, Lt, t0), lerp(Rb, Rt, t1), 0.035 * RS);
+          beams.add(lerp(Rb, Rt, t0), lerp(Lb, Lt, t1), 0.035 * RS);
         }
       }
     }
     for (let k = 0; k + 1 < bents.length; k++) {
-      for (const o of [-hw * 0.5, hw * 0.5]) beams.add(at(bents[k], o, deck(bents[k]) - 0.05), at(bents[k + 1], o, deck(bents[k + 1]) - 0.05), 0.06);
+      for (const o of [-hw * 0.5, hw * 0.5]) beams.add(at(bents[k], o, deck(bents[k]) - 0.05), at(bents[k + 1], o, deck(bents[k + 1]) - 0.05), 0.06 * RS);
     }
     const m = beams.mesh(MATS.wood); if (m) g.add(m);
     return g;
@@ -108,7 +109,7 @@ export function buildBridge(type: string, pts: THREE.Vector3[], from: number, to
     const ps = piers(from, to, 2);
     for (const i of ps) {
       const spring = deck(i) - 0.2;
-      blocks.pier(pts[i], side(i), base(i), spring + 0.05, hw * 2 + 0.1, 0.42);
+      blocks.pier(pts[i], side(i), base(i), spring + 0.05, hw * 2 + 0.1 * RS, 0.42 * RS);
     }
     const pos: number[] = [];
     const quad = (a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, d: THREE.Vector3) => pos.push(a.x, a.y, a.z, c.x, c.y, c.z, b.x, b.y, b.z, b.x, b.y, b.z, c.x, c.y, c.z, d.x, d.y, d.z);
@@ -137,7 +138,7 @@ export function buildBridge(type: string, pts: THREE.Vector3[], from: number, to
     }
     const slice = pts.slice(from, to + 1);
     const parapet = new THREE.Mesh(bandGeometry(slice, [
-      { offset: -hw - 0.02, width: 0.08, y: -0.07, height: 0.2 }, { offset: hw + 0.02, width: 0.08, y: -0.07, height: 0.2 },
+      { offset: -hw - 0.02 * RS, width: 0.08 * RS, y: -0.07, height: 0.07 + 0.13 * RS }, { offset: hw + 0.02 * RS, width: 0.08 * RS, y: -0.07, height: 0.07 + 0.13 * RS },
     ]), MATS.stone);
     parapet.castShadow = true;
     g.add(parapet);
@@ -148,8 +149,8 @@ export function buildBridge(type: string, pts: THREE.Vector3[], from: number, to
   if (type === 'truss') {
     // Pratt trusses on both sides, one per ~4 unit span, on stone piers.
     const ps = piers(from, to, 2.6);
-    for (const i of ps) blocks.pier(pts[i], side(i), base(i), deck(i) - 0.05, hw * 2 + 0.2, 0.35);
-    const H = 0.6, off = hw + 0.06;
+    for (const i of ps) blocks.pier(pts[i], side(i), base(i), deck(i) - 0.05, hw * 2 + 0.2 * RS, 0.35 * RS);
+    const H = 0.6 * RS, off = hw + 0.06 * RS;
     for (let m = 0; m + 1 < ps.length; m++) {
       const k0 = ps[m], k1 = ps[m + 1];
       const mid = (k0 + k1) / 2;
@@ -159,21 +160,21 @@ export function buildBridge(type: string, pts: THREE.Vector3[], from: number, to
       for (const s of [-1, 1]) {
         const B = (j: number) => at(j, s * off, deck(j));
         const T = (j: number) => at(j, s * off, deck(j) + H);
-        for (let q = 0; q + 1 < panel.length; q++) beams.add(B(panel[q]), B(panel[q + 1]), 0.05);
+        for (let q = 0; q + 1 < panel.length; q++) beams.add(B(panel[q]), B(panel[q + 1]), 0.05 * RS);
         const inner = panel.slice(1, -1);
-        if (inner.length < 2) { beams.add(B(k0), B(k1), 0.05); continue; }
-        for (let q = 0; q + 1 < inner.length; q++) beams.add(T(inner[q]), T(inner[q + 1]), 0.06);
-        beams.add(B(k0), T(inner[0]), 0.06);
-        beams.add(B(k1), T(inner[inner.length - 1]), 0.06);
-        for (const j of inner) beams.add(B(j), T(j), 0.035);
+        if (inner.length < 2) { beams.add(B(k0), B(k1), 0.05 * RS); continue; }
+        for (let q = 0; q + 1 < inner.length; q++) beams.add(T(inner[q]), T(inner[q + 1]), 0.06 * RS);
+        beams.add(B(k0), T(inner[0]), 0.06 * RS);
+        beams.add(B(k1), T(inner[inner.length - 1]), 0.06 * RS);
+        for (const j of inner) beams.add(B(j), T(j), 0.035 * RS);
         for (let q = 0; q + 1 < inner.length; q++) {
           const a = inner[q], b = inner[q + 1];
-          if (b <= mid) beams.add(T(a), B(b), 0.03); else beams.add(T(b), B(a), 0.03);
+          if (b <= mid) beams.add(T(a), B(b), 0.03 * RS); else beams.add(T(b), B(a), 0.03 * RS);
         }
       }
       for (let q = 2; q < panel.length - 2; q += 2) {
         const j = panel[q];
-        beams.add(at(j, -off, deck(j) + H), at(j, off, deck(j) + H), 0.035);
+        beams.add(at(j, -off, deck(j) + H), at(j, off, deck(j) + H), 0.035 * RS);
       }
     }
     const m1 = beams.mesh(MATS.iron); if (m1) g.add(m1);
@@ -183,8 +184,8 @@ export function buildBridge(type: string, pts: THREE.Vector3[], from: number, to
 
   // steelarch: through-arches rising over the deck, deck hung from them.
   const ps = piers(from, to, 5);
-  for (const i of ps) blocks.pier(pts[i], side(i), base(i), deck(i) - 0.05, hw * 2 + 0.3, 0.5);
-  const off = hw + 0.08;
+  for (const i of ps) blocks.pier(pts[i], side(i), base(i), deck(i) - 0.05, hw * 2 + 0.3 * RS, 0.5 * RS);
+  const off = hw + 0.08 * RS;
   for (let m = 0; m + 1 < ps.length; m++) {
     const k0 = ps[m], k1 = ps[m + 1];
     const spanLen = (k1 - k0) * STEP;
@@ -195,14 +196,14 @@ export function buildBridge(type: string, pts: THREE.Vector3[], from: number, to
     if (steps[steps.length - 1] !== k1) steps.push(k1);
     for (const s of [-1, 1]) {
       for (let q = 0; q + 1 < steps.length; q++) {
-        beams.add(at(steps[q], s * off, ribY(steps[q])), at(steps[q + 1], s * off, ribY(steps[q + 1])), 0.1, 0.12);
-        beams.add(at(steps[q], s * off, deck(steps[q])), at(steps[q + 1], s * off, deck(steps[q + 1])), 0.06);
+        beams.add(at(steps[q], s * off, ribY(steps[q])), at(steps[q + 1], s * off, ribY(steps[q + 1])), 0.1 * RS, 0.12 * RS);
+        beams.add(at(steps[q], s * off, deck(steps[q])), at(steps[q + 1], s * off, deck(steps[q + 1])), 0.06 * RS);
       }
-      for (const j of steps.slice(1, -1)) if (ribY(j) - deck(j) > 0.15) beams.add(at(j, s * off, deck(j)), at(j, s * off, ribY(j)), 0.022);
+      for (const j of steps.slice(1, -1)) if (ribY(j) - deck(j) > 0.15) beams.add(at(j, s * off, deck(j)), at(j, s * off, ribY(j)), 0.022 * RS);
     }
     for (let q = 2; q < steps.length - 2; q += 2) {
       const j = steps[q];
-      if (ribY(j) - deck(j) > 0.6) beams.add(at(j, -off, ribY(j)), at(j, off, ribY(j)), 0.05);
+      if (ribY(j) - deck(j) > 0.6) beams.add(at(j, -off, ribY(j)), at(j, off, ribY(j)), 0.05 * RS);
     }
   }
   const m1 = beams.mesh(MATS.steel); if (m1) g.add(m1);

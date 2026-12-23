@@ -6,6 +6,7 @@ import { smoothstep } from '../core/util';
 import * as B from '../game/balance';
 import { buildEngine, buildCoach, buildDiner, buildCattleCar, buildGrainCar, buildFoodCar, buildFishCar, type Spinner, type Rod, buildCoalCar, buildLogCar, buildBoxcar, buildGondola, buildTankCar } from './rollingStock';
 import { carLoads } from '../game/cars';
+import { RAIL_TOP } from './trackView';
 
 /** Freight cars by id (anything else is a passenger coach). */
 const CAR_BUILDERS: Record<string, (len: number, wheels: Spinner[]) => { obj: THREE.Group; setLoad: (f: number, what?: string | null) => void }> = {
@@ -28,6 +29,8 @@ function swapFade(days: number): { start: number; end: number } {
   return { start: s, end: e };
 }
 
+/** A vehicle's origin over the track's path: its wheels (0.025 below the origin as drawn) on the rail tops. */
+const WHEEL_Y = RAIL_TOP - 0.025 * B.RAIL_SCALE;
 const p = new THREE.Vector3(), ahead = new THREE.Vector3(), ta = new THREE.Vector3(), tb = new THREE.Vector3();
 type Leg = NonNullable<Train['leg']>;
 
@@ -46,16 +49,17 @@ export class TrainView {
 
   constructor(train: Train) {
     this.group.userData.trainId = train.id;
-    const k = B.engineById(train.engine).scale;
-    const len = B.LOCO_LEN * k, tlen = B.TENDER_LEN * k;
-    const built = buildEngine(train.engine, train.livery, len, tlen);
+    // Models are built at their drawn size (RAIL_SCALE 1) and shrunk to the railway's scale.
+    const k = B.engineById(train.engine).scale, RS = B.RAIL_SCALE;
+    const len = B.LOCO_LEN * k, tlen = B.TENDER_LEN * k, carLen = B.CAR_LEN / RS;
+    const built = buildEngine(train.engine, train.livery, len / RS, tlen / RS);
     this.stack.copy(built.stack);
     this.spinners = built.wheels; this.rods = built.rods;
     const parts: [THREE.Group, number][] = [[built.loco, len], [built.tender, tlen]];
     for (const [idx, c] of train.consist.entries()) {
       const ct = B.carById(c);
-      const built = CAR_BUILDERS[ct.id]?.(B.CAR_LEN, this.spinners) ?? null;
-      const car = built ? built.obj : ct.service ? buildDiner(train.livery, B.CAR_LEN, this.spinners) : buildCoach(train.livery, B.CAR_LEN, this.spinners);
+      const built = CAR_BUILDERS[ct.id]?.(carLen, this.spinners) ?? null;
+      const car = built ? built.obj : ct.service ? buildDiner(train.livery, carLen, this.spinners) : buildCoach(train.livery, carLen, this.spinners);
       const root = new THREE.Group();
       root.position.y = 0.95;
       // Thin posts tie the floating gauge to its car.
@@ -72,6 +76,7 @@ export class TrainView {
     }
     let off = 0;
     for (const [obj, len] of parts) {
+      obj.scale.setScalar(RS);
       this.vehicles.push({ obj, half: len / 2, offset: off + len / 2 });
       off += len + B.GAP;
       obj.traverse((o) => (o.userData.trainId = train.id));
@@ -87,7 +92,7 @@ export class TrainView {
     // Turn the wheels by the distance travelled; side rods ride round on the crank pins.
     const moved = this.lastLeg === leg && this.lastD !== null ? train.d - this.lastD : 0;
     this.lastLeg = leg; this.lastD = train.d;
-    this.angle = (this.angle + moved) % (Math.PI * 2000);
+    this.angle = (this.angle + moved / B.RAIL_SCALE) % (Math.PI * 2000); // wheels drawn at full size, shrunk
     for (const w of this.spinners) w.obj.rotation.x = this.angle / w.r;
     for (const r of this.rods) {
       const a = this.angle / r.y;
@@ -116,8 +121,8 @@ export class TrainView {
       this.place(train, s + v.half * 0.7, ahead);
       this.place(train, s - v.half * 0.7, p);
       v.obj.position.copy(p).lerp(ahead, 0.5);
-      v.obj.position.y += 0.08;
-      if (ahead.distanceToSquared(p) > 1e-6) v.obj.lookAt(ahead.x, ahead.y + 0.08, ahead.z);
+      v.obj.position.y += WHEEL_Y;
+      if (ahead.distanceToSquared(p) > 1e-6) v.obj.lookAt(ahead.x, ahead.y + WHEEL_Y, ahead.z);
     }
     // Turning back: the engine is changed end for end while it stands.
     if (train.state !== 'running' && train.turn && train.at.station !== null) this.turnEngine(train);
@@ -160,8 +165,8 @@ export class TrainView {
       this.at(leg, c + h, track(c + h), ahead);
       this.at(leg, c - h, track(c - h), p);
       v.obj.position.copy(p).lerp(ahead, 0.5);
-      v.obj.position.y += 0.08;
-      if (ahead.distanceToSquared(p) > 1e-6) v.obj.lookAt(ahead.x, ahead.y + 0.08, ahead.z);
+      v.obj.position.y += WHEEL_Y;
+      if (ahead.distanceToSquared(p) > 1e-6) v.obj.lookAt(ahead.x, ahead.y + WHEEL_Y, ahead.z);
     }
   }
 

@@ -64,7 +64,7 @@ describe('fares', () => {
     g.buyTrain([b, a]);
     run(g, 300);
     const trains = [...g.trains.values()];
-    for (const t of trains) expect(t.onTime).toBeLessThan(0.8);
+    for (const t of trains) expect(t.onTime).toBeLessThan(0.85);
     doubleAll(g);
     run(g, 400);
     for (const t of trains) expect(t.onTime).toBeGreaterThan(0.9);

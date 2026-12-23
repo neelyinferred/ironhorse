@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { RAIL_SCALE as RS } from '../game/balance';
 import type { Game } from '../game/game';
 
 const POST = new THREE.MeshStandardMaterial({ color: 0x2b2f2c, roughness: 0.6, metalness: 0.3 });
@@ -36,9 +37,9 @@ export class SignalView {
       // on the right. Double track: right of the track it guards, outside the pair.
       const lane = s.kind === 'auto' ? !!s.double : s.kind !== 'single';
       const side = st && !lane && s.kind !== 'auto' ? new THREE.Vector2(-st.dir.y, st.dir.x) : new THREE.Vector2(-s.dir.y, s.dir.x);
-      const out = lane ? 0.82 : 0.48;
+      const out = (lane ? 0.82 : 0.48) * RS;
       const g = new THREE.Group();
-      g.position.set(s.pos.x + side.x * out, s.pos.y - 0.05, s.pos.z + side.y * out);
+      g.position.set(s.pos.x + side.x * out, s.pos.y - 0.05 * RS, s.pos.z + side.y * out);
       // Face trains approaching from the node (lamps on local +Z).
       g.rotation.y = Math.atan2(-s.dir.x, -s.dir.y);
       const add = (geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number) => {
@@ -56,7 +57,7 @@ export class SignalView {
       add(hoodGeo, HEAD, 0, 0.99, 0.05);
       add(hoodGeo, HEAD, 0, 0.87, 0.05);
       red.castShadow = green.castShadow = false;
-      g.scale.setScalar(1.15);
+      g.scale.setScalar(1.15 * RS);
       this.group.add(g);
       this.sigs.set(s.key, { group: g, red, green, key: s.key });
     }

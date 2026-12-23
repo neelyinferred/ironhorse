@@ -35,7 +35,7 @@ export class View {
     this.scene.background = new THREE.Color(sky);
     this.scene.fog = new THREE.Fog(sky, 260, 560);
 
-    this.camera = new THREE.PerspectiveCamera(40, container.clientWidth / container.clientHeight, 0.3, 1500);
+    this.camera = new THREE.PerspectiveCamera(40, container.clientWidth / container.clientHeight, 0.15, 1500);
     this.camera.position.set(c - 15, 70, c + 85);
 
     this.controls = new MapControls(this.camera, this.renderer.domElement);
@@ -43,7 +43,7 @@ export class View {
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.12;
     this.controls.screenSpacePanning = false;
-    this.controls.minDistance = 5;
+    this.controls.minDistance = 2; // close enough to see a car's detail at the railway's scale
     this.controls.maxDistance = 240;
     this.controls.maxPolarAngle = 1.3;
     this.controls.zoomToCursor = true;

@@ -5,13 +5,21 @@ import type { HeightField } from '../world/heightmap';
 import { SEA } from '../world/heightmap';
 import { bandGeometry, yawForX, VERTS_PER_BAND_SEGMENT, type Band } from './geom';
 import { buildBridge } from './bridgeView';
+import { RAIL_SCALE as RS } from '../game/balance';
 
+// Ballast keeps its depth (it beds the track into the ground); widths, ties and rails go by RAIL_SCALE.
 const ballastBand = (double: boolean): Band[] =>
-  [{ offset: 0, width: double ? 1.1 : 0.5, bottomWidth: double ? 1.4 : 0.78, y: -0.06, height: 0.1 }];
+  [{ offset: 0, width: (double ? 1.1 : 0.5) * RS, bottomWidth: (double ? 1.4 : 0.78) * RS, y: -0.06, height: 0.1 }];
+const TIE_TOP = 0.03 + 0.03 * RS; // ties sit on the ballast top, rails on the ties
+const RAIL_BASE = TIE_TOP + 0.01;
+/** The top of the rails above the track's path, where the wheels run. */
+export const RAIL_TOP = RAIL_BASE + 0.035 * RS;
 const railBands = (center: number): Band[] => [
-  { offset: center - 0.11, width: 0.035, y: 0.07, height: 0.035 },
-  { offset: center + 0.11, width: 0.035, y: 0.07, height: 0.035 },
+  { offset: center - 0.11 * RS, width: 0.035 * RS, y: RAIL_BASE, height: 0.035 * RS },
+  { offset: center + 0.11 * RS, width: 0.035 * RS, y: RAIL_BASE, height: 0.035 * RS },
 ];
+/** Ties per track point: points are STEP apart, so smaller track wants them closer. */
+const TIES_PER = RS < 0.8 ? 2 : 1;
 
 interface Lane { rails: THREE.Mesh; ties: THREE.InstancedMesh }
 interface Build {
@@ -31,7 +39,7 @@ export class TrackView {
   private ballastMat = new THREE.MeshStandardMaterial({ color: 0x8b8072, roughness: 1 });
   private railMat = new THREE.MeshStandardMaterial({ color: 0x77716b, roughness: 0.45, metalness: 0.6 });
   private tieMat = new THREE.MeshStandardMaterial({ color: 0x5a4030, roughness: 0.9 });
-  private tieGeo = new THREE.BoxGeometry(0.46, 0.03, 0.08);
+  private tieGeo = new THREE.BoxGeometry(0.46 * RS, 0.03 * RS, 0.08 * RS);
   private preview: THREE.Mesh | null = null;
   private previewMats = {
     ok: new THREE.MeshBasicMaterial({ color: 0x6fe06f, transparent: true, opacity: 0.55, depthWrite: false }),
@@ -51,16 +59,20 @@ export class TrackView {
 
   /** Ties for one track, `center` units sideways from the path. */
   private ties(pts: THREE.Vector3[], center: number): THREE.InstancedMesh {
-    const ties = new THREE.InstancedMesh(this.tieGeo, this.tieMat, pts.length);
-    const o = new THREE.Object3D();
+    const ties = new THREE.InstancedMesh(this.tieGeo, this.tieMat, pts.length * TIES_PER);
+    const o = new THREE.Object3D(), q = new THREE.Vector3();
     pts.forEach((p, i) => {
       const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
       const dx = b.x - a.x, dz = b.z - a.z, l = Math.hypot(dx, dz) || 1;
       const sx = -dz / l, sz = dx / l;
-      o.position.set(p.x + sx * center, p.y + 0.045, p.z + sz * center);
-      o.rotation.set(0, yawForX(sx, sz), 0);
-      o.updateMatrix();
-      ties.setMatrixAt(i, o.matrix);
+      for (let k = 0; k < TIES_PER; k++) {
+        // The extra ties sit between this point and the next (the last point's stack on it).
+        q.copy(p).lerp(pts[Math.min(pts.length - 1, i + 1)], k / TIES_PER);
+        o.position.set(q.x + sx * center, q.y + TIE_TOP - 0.015 * RS, q.z + sz * center);
+        o.rotation.set(0, yawForX(sx, sz), 0);
+        o.updateMatrix();
+        ties.setMatrixAt(i * TIES_PER + k, o.matrix);
+      }
     });
     ties.receiveShadow = true;
     // Bound every tie now: three.js caches this sphere the first time it culls, and the
@@ -147,6 +159,7 @@ export class TrackView {
     g.add(face, coping, mouth, mound);
     g.position.set(p.x, p.y, p.z);
     g.rotation.y = ang;
+    g.scale.setScalar(RS);
     return g;
   }
 
@@ -158,7 +171,7 @@ export class TrackView {
     // Ballast leads, ties follow, rails come last.
     if (b.ballast) b.ballast.geometry.setDrawRange(0, at(f) * VERTS_PER_BAND_SEGMENT);
     for (const l of b.lanes) {
-      l.ties.count = at(f - lag);
+      l.ties.count = at(f - lag) * TIES_PER;
       l.rails.geometry.setDrawRange(0, at(f - 2 * lag) * VERTS_PER_BAND_SEGMENT * 2);
     }
     for (const br of b.bridges) br.group.visible = at(f) >= br.from;
@@ -204,7 +217,7 @@ export class TrackView {
     for (const pts of paths) {
       if (pts.length < 3) continue;
       const g = new THREE.Group();
-      const ballast = new THREE.Mesh(bandGeometry(pts, [{ offset: 0, width: 0.46, bottomWidth: 0.7, y: -0.065, height: 0.1 }]), this.ballastMat);
+      const ballast = new THREE.Mesh(bandGeometry(pts, [{ offset: 0, width: 0.46 * RS, bottomWidth: 0.7 * RS, y: -0.065, height: 0.1 }]), this.ballastMat);
       ballast.receiveShadow = true;
       const lane = this.lane(pts, 0);
       g.add(ballast, lane.rails, lane.ties);
@@ -223,7 +236,7 @@ export class TrackView {
     if (this.preview) { this.group.remove(this.preview); this.preview.geometry.dispose(); this.preview = null; }
     this.clearNotes();
     if (!pts || pts.length < 2) return;
-    this.preview = new THREE.Mesh(bandGeometry(pts, [{ offset: 0, width: 0.55, y: 0.02, height: 0.1 }]), ok ? this.previewMats.ok : this.previewMats.bad);
+    this.preview = new THREE.Mesh(bandGeometry(pts, [{ offset: 0, width: 0.55 * RS, y: 0.02, height: 0.1 }]), ok ? this.previewMats.ok : this.previewMats.bad);
     this.preview.renderOrder = 2;
     this.group.add(this.preview);
     if (!plan) return;
@@ -242,7 +255,7 @@ export class TrackView {
     if (secs.length > 1) for (const s of secs) note('cost', `${money(s.cost)} <small>${s.what.toLowerCase()}</small>`, mid(s.from, s.to), 0.15);
     // Steep stretches show amber, with their grade above them.
     for (const r of plan.steep ?? []) {
-      const band = new THREE.Mesh(bandGeometry(pts.slice(r.from, r.to + 1), [{ offset: 0, width: 0.26, y: 0.035, height: 0.11 }]), this.steepMat);
+      const band = new THREE.Mesh(bandGeometry(pts.slice(r.from, r.to + 1), [{ offset: 0, width: 0.26 * RS, y: 0.035, height: 0.11 }]), this.steepMat);
       band.renderOrder = 3;
       this.notes.add(band);
       const pct = r.slope * GRADE_DISPLAY;
@@ -260,7 +273,7 @@ export class TrackView {
   showHighlight(e: TEdge | null, ok = false, range?: { from: number; to: number }) {
     if (this.highlight) { this.group.remove(this.highlight); this.highlight.geometry.dispose(); this.highlight = null; }
     if (!e) return;
-    const w = e.double ? 1.25 : 0.7;
+    const w = (e.double ? 1.25 : 0.7) * RS;
     const pts = range ? e.pts.slice(range.from, range.to + 1) : e.pts;
     this.highlight = new THREE.Mesh(bandGeometry(pts, [{ offset: 0, width: w, y: 0.03, height: 0.12 }]), ok ? this.previewMats.ok : this.previewMats.bad);
     this.highlight.renderOrder = 2;

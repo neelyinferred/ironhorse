@@ -7,8 +7,12 @@ describe('deadlocks', () => {
     const g = demoGame(1, { money: 1e8 });
     doubleAll(g);
     const st = [...g.stations.keys()];
-    g.buyTrain([st[1], st[0]]); g.buyTrain([st[0], st[1]]); g.buyTrain([st[1], st[0]]);
-    while (g.day < 30) g.tick(0.25);
+    // More trains than two short double-track stations can pass: bought as platforms free up.
+    let i = 0;
+    while (g.day < 40) {
+      if (g.trains.size < 6) g.buyTrain(i++ % 2 ? [st[0], st[1]] : [st[1], st[0]]);
+      g.tick(0.25);
+    }
     const stuck = [...g.trains.values()].filter((t) => t.deadlock);
     expect(stuck.length).toBeGreaterThan(1);
     const earned = () => [...g.trains.values()].reduce((a, t) => a + t.earnings, 0);

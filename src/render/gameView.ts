@@ -30,6 +30,9 @@ import { fmtMoney } from '../core/util';
 /** Everything 3D for a running game, kept in sync with game events. */
 const PAX_PER_WALKER = 2;
 
+/** How far trees and houses keep back from the middle of new track (narrower track, nearer). */
+const TRACK_CLEAR = { trees: 0.6 * B.RAIL_SCALE + 0.2, double: 0.9 * B.RAIL_SCALE + 0.25, houses: 0.55 * B.RAIL_SCALE + 0.15 };
+
 export class GameView {
   view: View;
   track: TrackView;
@@ -98,8 +101,8 @@ export class GameView {
     // Construction crew: dust at the head of new track, clearing trees as it goes.
     let kick = 0;
     this.track.onWork = (pts, head, side) => {
-      this.forest.clearNear(pts, 0.6);
-      this.houses.clearNear(pts, 0.55);
+      this.forest.clearNear(pts, TRACK_CLEAR.trees);
+      this.houses.clearNear(pts, TRACK_CLEAR.houses);
       kick += pts.length;
       while (kick >= 2) { kick -= 2; this.fx.dustKick(head, side); }
     };
@@ -135,7 +138,7 @@ export class GameView {
         case 'edgeAdded':
           this.track.addEdge(e.edge, e.built ? 'full' : 'none');
           // Restored, or a piece of split track (its construction may have been cut short): clear it now.
-          if (!e.built) { const open = openPts(e.edge); this.forest.clearNear(open, e.edge.graded ? BED_HALF + 0.6 : e.edge.double ? 0.9 : 0.6); this.houses.clearNear(open, e.edge.graded ? BED_HALF + 0.4 : 0.55); }
+          if (!e.built) { const open = openPts(e.edge); this.forest.clearNear(open, e.edge.graded ? BED_HALF + 0.6 : e.edge.double ? TRACK_CLEAR.double : TRACK_CLEAR.trees); this.houses.clearNear(open, e.edge.graded ? BED_HALF + 0.4 : TRACK_CLEAR.houses); }
           if (e.built) this.fx.dustBurst(e.edge.pts[0], 0.4, 6, 0.7);
           break;
         case 'edgeUpgraded': {
@@ -181,7 +184,7 @@ export class GameView {
           const side = new THREE.Vector3(-s.dir.y, 0, s.dir.x), along = new THREE.Vector3(s.dir.x, 0, s.dir.y);
           const pts: THREE.Vector3[] = [];
           for (let a = -1.3; a <= 1.3; a += 0.4) for (let b = 0.3; b <= 1.9; b += 0.4) {
-            pts.push(new THREE.Vector3(s.x, s.y, s.z).addScaledVector(along, a).addScaledVector(side, b));
+            pts.push(new THREE.Vector3(s.x, s.y, s.z).addScaledVector(along, a * B.RAIL_SCALE).addScaledVector(side, b * B.RAIL_SCALE));
           }
           this.forest.clearNear(pts, 0.5); this.houses.clearNear(pts, 0.5);
           if (!e.instant) this.fx.dustBurst(sv.center(), 1.3, 45, 1.1);
@@ -584,7 +587,7 @@ export class GameView {
   private rebuildSidings() {
     const g = this.game, paths: THREE.Vector3[][] = [], crossings: THREE.Vector3[][] = [];
     const a = B.XO_START, b = B.XO_END;
-    const clear = (pts: THREE.Vector3[]) => { this.forest.clearNear(pts, 0.5); this.houses.clearNear(pts, 0.45); };
+    const clear = (pts: THREE.Vector3[]) => { this.forest.clearNear(pts, 0.5 * B.RAIL_SCALE + 0.2); this.houses.clearNear(pts, 0.45 * B.RAIL_SCALE + 0.15); };
     for (const st of g.stations.values()) {
       const node = g.net.nodes.get(st.nodeId);
       if (!node || !node.edges.length) continue;
@@ -652,8 +655,20 @@ export class GameView {
       paths.push(pts);
       clear(pts);
     }
+    // Where double track runs into single: the two tracks curve together on the single line just
+    // past the junction (trains ease across the same way: see TrackNet's legs).
+    for (const n of g.net.nodes.values()) {
+      if (n.stationId !== undefined || n.edges.length !== 2) continue;
+      const es = n.edges.map((id) => g.net.edges.get(id));
+      const single = es.find((e) => e && !e.double), dbl = es.find((e) => e?.double);
+      if (!single || !dbl) continue;
+      const line = this.walkLine(n.id, single.id, B.XO_END + 0.1);
+      const start = { p: new THREE.Vector3(n.x, n.y, n.z), u: 0, t: line[0]?.t ?? new THREE.Vector2(1, 0) };
+      // Rails only, on the single track's own ties (laid ties would pile up on them).
+      for (const o of [-LANE, LANE]) crossings.push(this.offsetAlong([start, ...line], 0, B.XO_END, (u) => o * (1 - smoothstep(0, B.XO_END, u))));
+    }
     // Crossovers the player laid: a scissors either side of the node.
-    const R = 0.9;
+    const R = 0.9 * B.RAIL_SCALE;
     for (const n of g.net.nodes.values()) {
       if (!n.crossover || !g.blocks.isCrossover(n.id)) continue;
       const [e0, e1] = n.edges;
@@ -706,6 +721,7 @@ export class GameView {
           brace.rotation.x = 0.55;
           stop.add(post, brace);
         }
+        stop.scale.setScalar(B.RAIL_SCALE);
         stop.traverse((m) => { if (m instanceof THREE.Mesh) { m.castShadow = true; m.receiveShadow = true; } });
         this.stubGroup.add(stop);
       }

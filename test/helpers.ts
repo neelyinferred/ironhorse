@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { generateWorld } from '../src/world/worldgen';
 import type { MapConfig } from '../src/world/regions';
+import { RAIL_SCALE } from '../src/game/balance';
 import { Game } from '../src/game/game';
 import { buildDemo } from '../src/dev/demo';
 import { TrainView } from '../src/render/trainView';
@@ -109,7 +110,7 @@ export function signalConflicts(g: Game): number {
   return n;
 }
 
-export function runChecked(g: Game, days: number, dt = 0.1, gap = 0.45) {
+export function runChecked(g: Game, days: number, dt = 0.1, gap = 0.45 * RAIL_SCALE) {
   const views = new Views();
   let collisions = 0, blockConflicts = 0;
   const first: string[] = [];

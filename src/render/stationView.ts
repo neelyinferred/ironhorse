@@ -3,6 +3,7 @@ import { CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
 import type { Station, StopKind } from '../game/game';
 import { hipRoof, yawForX } from './geom';
 import { figureGeometry, PEOPLE_COLORS } from './fx';
+import { RAIL_SCALE as RS } from '../game/balance';
 
 const CROWD_MAX = 16;
 export const PAX_PER_FIGURE = 6;
@@ -68,9 +69,9 @@ export class StationView {
   /** A point on the platform edge level with the given world position. */
   platformPoint(near: THREE.Vector3, out: THREE.Vector3): THREE.Vector3 {
     const s = this.station;
-    const along = THREE.MathUtils.clamp((near.x - s.x) * s.dir.x + (near.z - s.z) * s.dir.y, -1.05, 1.05);
-    const side = this.shift + 0.45 + Math.random() * 0.15;
-    return out.set(s.x + s.dir.x * along - s.dir.y * side, s.y + 0.1, s.z + s.dir.y * along + s.dir.x * side);
+    const along = THREE.MathUtils.clamp((near.x - s.x) * s.dir.x + (near.z - s.z) * s.dir.y, -1.05 * RS, 1.05 * RS);
+    const side = this.shift + (0.45 + Math.random() * 0.15) * RS;
+    return out.set(s.x + s.dir.x * along - s.dir.y * side, s.y + 0.1 * RS, s.z + s.dir.y * along + s.dir.x * side);
   }
 
   /** `shift`: how far the platform stands back from the centre line (double track needs room). */
@@ -81,6 +82,7 @@ export class StationView {
     // Local +X runs along the track; the depot sits on the +Z side.
     this.inner.rotation.y = yawForX(s.dir.x, s.dir.y);
     this.inner.position.set(-s.dir.y * shift, 0, s.dir.x * shift);
+    this.inner.scale.setScalar(RS); // drawn at full size, shrunk to the railway's scale
     this.group.add(this.inner);
 
     const box = (w: number, h: number, d: number, m: THREE.Material, x: number, y: number, z: number) => this.add(new THREE.BoxGeometry(w, h, d), m, x, y, z);
@@ -92,12 +94,12 @@ export class StationView {
     div.textContent = s.name;
     this.label = new CSS2DObject(div);
     const up = s.freight ? (this.kind === 'grain' || this.kind === 'both' ? 2.5 : this.kind === 'coal' || this.kind === 'timber' ? 1.9 : 1.3) : 2.5;
-    this.label.position.set(-s.dir.y * 1.15, up, s.dir.x * 1.15); // above the tallest part
+    this.label.position.set(-s.dir.y * 1.15 * RS, up * RS, s.dir.x * 1.15 * RS); // above the tallest part
     this.group.add(this.label);
 
     if (animate) {
       this.anim = { kind: 'build', t: 0 };
-      this.inner.scale.set(1, 0.001, 1);
+      this.inner.scale.set(RS, 0.001, RS);
       div.style.opacity = '0';
     }
   }
@@ -177,10 +179,10 @@ export class StationView {
     // built up from track level with a dirt fill.
     let lift = 0;
     if (this.ground) for (let a = -1.3; a <= 1.31; a += 0.65) for (const b of [0.9, 1.4, 1.95]) {
-      const off = b + this.shift;
-      lift = Math.max(lift, this.ground(s.x + s.dir.x * a - s.dir.y * off, s.z + s.dir.y * a + s.dir.x * off) - s.y);
+      const off = b * RS + this.shift;
+      lift = Math.max(lift, this.ground(s.x + s.dir.x * a * RS - s.dir.y * off, s.z + s.dir.y * a * RS + s.dir.x * off) - s.y);
     }
-    lift = Math.min(2.5, Math.max(0, lift - 0.05));
+    lift = Math.min(2.5, Math.max(0, lift - 0.05)) / RS; // in the yard's own (full-size) units
     box(2.8, 0.6 + lift, 1.3, M.dirt, 0, -0.24 + lift / 2, 1.38);
     const yardFrom = this.inner.children.length;
 
@@ -368,13 +370,13 @@ export class StationView {
     if (this.anim.kind === 'build') {
       const delay = 0.25, dur = 0.9;
       const p = Math.max(0, Math.min(1, (this.anim.t - delay) / dur));
-      this.inner.scale.set(1, Math.max(0.001, easeOutBack(p)), 1);
+      this.inner.scale.set(RS, Math.max(0.001, easeOutBack(p)) * RS, RS);
       this.label.element.style.opacity = String(Math.max(0, Math.min(1, (this.anim.t - delay - dur * 0.6) / 0.4)));
       if (p >= 1) { this.anim = null; this.label.element.style.opacity = ''; }
       return false;
     }
     const p = Math.min(1, this.anim.t / 0.55);
-    this.inner.scale.set(1 + p * 0.08, Math.max(0.001, 1 - p * p), 1 + p * 0.08);
+    this.inner.scale.set((1 + p * 0.08) * RS, Math.max(0.001, 1 - p * p) * RS, (1 + p * 0.08) * RS);
     return p >= 1;
   }
 

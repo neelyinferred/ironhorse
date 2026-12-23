@@ -154,10 +154,15 @@ export function carGroups(consist: string[]): { id: string; n: number }[] {
 export const carFor = (cargo: Cargo) => carsFor(cargo)[0];
 export const carById = (id: string) => CAR_TYPES.find((c) => c.id === id) ?? CAR_TYPES[0];
 
-export const LOCO_LEN = 1.0;
-export const TENDER_LEN = 0.6;
-export const CAR_LEN = 0.9;
-export const GAP = 0.08;
+/**
+ * The size of everything on the railway (engines, cars, track gauge, double-track spacing,
+ * station layouts, signals, bridges) against the map. Trains and track were first drawn at 1.
+ */
+export const RAIL_SCALE = 0.6;
+export const LOCO_LEN = 1.0 * RAIL_SCALE;
+export const TENDER_LEN = 0.6 * RAIL_SCALE;
+export const CAR_LEN = 0.9 * RAIL_SCALE;
+export const GAP = 0.08 * RAIL_SCALE;
 export function trainLength(cars: number, engineId = 'light') {
   const k = engineById(engineId).scale;
   return (LOCO_LEN + TENDER_LEN) * k + GAP + cars * (GAP + CAR_LEN);
@@ -169,8 +174,8 @@ export function engineGroupLen(engineId = 'light') {
 }
 // End-of-line stations: each track runs on a short way past the station point to a buffer stop.
 // A train turning back has its engine changed end for end.
-export const STUB_STRAIGHT = 2.35; // room for a train to pull up an engine's length past the station point
-export const STUB_LEN = STUB_STRAIGHT + 0.3; // where the buffer stops stand
+export const STUB_STRAIGHT = 2.35 * RAIL_SCALE; // room for a train to pull up an engine's length past the station point
+export const STUB_LEN = STUB_STRAIGHT + 0.3 * RAIL_SCALE; // where the buffer stops stand
 export const SWAP_DAYS = 1.5; // the engine uncouples and couples on again at the far end
 
 /** Station sidings are sized for a train of this many cars behind a mid-size engine. */
@@ -179,8 +184,8 @@ export const SIDING_LEN = trainLength(SIDING_CARS, 'mogul');
 /** Platforms fit the longest train calling at them, and are never shorter than the default train. */
 export const PLATFORM_MIN = trainLength(3, 'light');
 /** Where trains swerve onto a station's loop or across its crossovers: this far beyond the platform end. */
-export const XO_START = 0.15;
-export const XO_END = 1.9;
+export const XO_START = 0.15 * RAIL_SCALE;
+export const XO_END = 1.9 * RAIL_SCALE;
 /** Stations closer than this would share passengers and have no room for platforms and crossovers between them. */
 export const MIN_STATION_GAP = 2 * CATCHMENT;
 

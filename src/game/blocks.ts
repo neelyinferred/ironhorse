@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { Leg, TEdge, TrackNet } from './track';
+import { RAIL_SCALE as RS } from './balance';
 
 /**
  * Track is divided into blocks: stretches between stations, junctions, crossovers and
@@ -148,16 +149,16 @@ export class BlockSystem {
           const e = this.net.edges.get(eid)!;
           const section = this.secKey(e, e.a === nid ? 0 : this.secCount(e) - 1, e.a === nid, b.double);
           if (!b.double) {
-            const { p, dir } = at(e, nid, station ? 1.6 : 0.8);
+            const { p, dir } = at(e, nid, (station ? 1.6 : 0.8) * RS);
             this.signals.push({ key: `${b.id}:${nid}:${eid}`, block: b.id, node: nid, pos: p, dir, kind: 'single', section });
             continue;
           }
           // Leaving a station on double track: beyond its crossovers. Elsewhere: at the node.
           const throatAt = station ? this.throatAt(this.hasStation(nid)!) : 0;
-          const { p, dir } = at(e, nid, station ? throatAt + 0.4 : this.isCrossover(nid) ? 1.3 : 0.35);
+          const { p, dir } = at(e, nid, station ? throatAt + 0.4 * RS : (this.isCrossover(nid) ? 1.3 : 0.35) * RS);
           this.signals.push({ key: `L${b.id}:${nid}:${eid}`, block: b.id, node: nid, pos: p, dir, kind: 'lane', section });
           if (station) {
-            const h = at(e, nid, throatAt + 0.7);
+            const h = at(e, nid, throatAt + 0.7 * RS);
             this.signals.push({
               key: `H${b.id}:${nid}:${eid}`, block: b.id, node: nid, pos: h.p, dir: h.dir.clone().negate(),
               kind: 'home', throat: throatKey(nid, b.id),

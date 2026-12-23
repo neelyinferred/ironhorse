@@ -52,7 +52,7 @@ export interface LoopPartner {
 }
 
 /** Loops this close (along the track) would overlap, so they are joined instead. */
-export const LOOP_MERGE = 2 * (B.SIDING_LEN + 2.7);
+export const LOOP_MERGE = 2 * (B.SIDING_LEN + 2.7 * B.RAIL_SCALE);
 
 export interface Rider { to: number; n: number; ride: number; from?: number; stops?: number; show?: boolean } // from: where they boarded; stops: made on the way; show: going to a theatre or arena
 
@@ -541,11 +541,11 @@ export class Game {
   stationKeepOut(): { x: number; z: number; r: number; what: string }[] {
     const out: { x: number; z: number; r: number; what: string }[] = [];
     for (const st of this.stations.values()) {
-      out.push({ x: st.x, z: st.z, r: 2.2, what: st.name });
+      out.push({ x: st.x, z: st.z, r: 2.2 * B.RAIL_SCALE, what: st.name });
       const node = this.net.nodes.get(st.nodeId);
       if (node && node.edges.length === 1) {
         const away = this.net.leavingDir(node.id, this.net.edges.get(node.edges[0])!);
-        out.push({ x: st.x - away.x * B.STUB_LEN, z: st.z - away.y * B.STUB_LEN, r: 1.6, what: `${st.name}'s end of the line` });
+        out.push({ x: st.x - away.x * B.STUB_LEN, z: st.z - away.y * B.STUB_LEN, r: 1.6 * B.RAIL_SCALE, what: `${st.name}'s end of the line` });
       }
     }
     return out;
@@ -1681,10 +1681,10 @@ export class Game {
   crossoverProblem(x: number, z: number, edge: TEdge | null): string | null {
     if (!edge?.double) return 'Crossovers go on double track';
     for (const st of this.stations.values()) {
-      if (Math.hypot(st.x - x, st.z - z) < this.platformLen(st.id) + B.XO_END + 1.5) return 'Too close to a station (it has its own crossovers)';
+      if (Math.hypot(st.x - x, st.z - z) < this.platformLen(st.id) + B.XO_END + 1.5 * B.RAIL_SCALE) return 'Too close to a station (it has its own crossovers)';
     }
     for (const n of this.net.nodes.values()) {
-      if (n.crossover && Math.hypot(n.x - x, n.z - z) < 3) return 'Too close to another crossover';
+      if (n.crossover && Math.hypot(n.x - x, n.z - z) < 3 * B.RAIL_SCALE) return 'Too close to another crossover';
       if (n.edges.length > 2 && Math.hypot(n.x - x, n.z - z) < 1.5) return 'Too close to a junction';
     }
     return null;
@@ -2079,7 +2079,7 @@ export class Game {
 
   /** How far a station's passing siding sits from the main line. */
   /** Distance from the main line to a single-track station's passing loop. */
-  sidingOffset(_st: Station): number { return 0.65; }
+  sidingOffset(_st: Station): number { return 0.65 * B.RAIL_SCALE; }
 
   /**
    * A station on double track (on either side) uses the two running tracks as its two standing
@@ -2135,7 +2135,7 @@ export class Game {
       return { x: sx * o, z: sz * o };
     }
     if (slot === 0) return null;
-    const off = this.sidingOffset(st) + (slot - 1) * 0.5;
+    const off = this.sidingOffset(st) + (slot - 1) * 0.5 * B.RAIL_SCALE;
     return { x: sx * off, z: sz * off };
   }
 

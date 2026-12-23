@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { RAIL_SCALE } from '../game/balance';
 import { CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
@@ -68,6 +69,8 @@ export class Puffs {
 }
 
 const rnd = (a: number, b: number) => a + Math.random() * (b - a);
+/** Engines' smoke and steam go with the railway's scale. */
+const RS = RAIL_SCALE;
 
 export class Effects {
   smoke = new Puffs(0xeeeeee, 0.8, 700, { wind: 0.25, drag: 0.8, gravity: 0 });
@@ -80,7 +83,7 @@ export class Effects {
 
   /** Steady chimney smoke. */
   chimney(at: THREE.Vector3, strength: number) {
-    this.smoke.emit(at, new THREE.Vector3(rnd(-0.07, 0.07), rnd(0.5, 0.7), rnd(-0.07, 0.07)), 0.07 + 0.05 * strength, rnd(1.6, 2.4));
+    this.smoke.emit(at, new THREE.Vector3(rnd(-0.07, 0.07), rnd(0.5, 0.7), rnd(-0.07, 0.07)).multiplyScalar(RS), (0.07 + 0.05 * strength) * RS, rnd(1.6, 2.4));
   }
 
   /** A billowing ring of dust, e.g. when something is built or knocked down. */
@@ -104,8 +107,8 @@ export class Effects {
   steamBurst(at: THREE.Vector3, count: number) {
     for (let i = 0; i < count; i++) {
       const a = Math.random() * Math.PI * 2;
-      const v = new THREE.Vector3(Math.cos(a) * rnd(0.5, 1.4), rnd(0.2, 1.2), Math.sin(a) * rnd(0.5, 1.4));
-      this.smoke.emit(at.clone().add(new THREE.Vector3(0, rnd(0, 0.3), 0)), v, rnd(0.12, 0.2), rnd(1.2, 2.0), 3);
+      const v = new THREE.Vector3(Math.cos(a) * rnd(0.5, 1.4), rnd(0.2, 1.2), Math.sin(a) * rnd(0.5, 1.4)).multiplyScalar(RS);
+      this.smoke.emit(at.clone().add(new THREE.Vector3(0, rnd(0, 0.3) * RS, 0)), v, rnd(0.12, 0.2) * RS, rnd(1.2, 2.0), 3);
     }
   }
 

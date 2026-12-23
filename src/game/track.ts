@@ -158,7 +158,7 @@ export interface Leg {
   limit: number[]; // per point: speed limit (Infinity = none), from bridges
 }
 
-export const LANE = 0.3; // half the spacing between the two tracks of double track
+export const LANE = 0.3 * B.RAIL_SCALE; // half the spacing between the two tracks of double track
 
 function pathLength(pts: THREE.Vector3[]) {
   let l = 0;
@@ -713,14 +713,18 @@ export class TrackNet {
       limit.push(...(first ? caps : caps.slice(1)));
       for (let i = 0; i < add.length; i++) lane.push(edge.double ? LANE : 0);
     }
-    // Ease between single and double track.
-    for (let pass = 0; pass < 4; pass++) {
-      lane = lane.map((_, i) => {
-        let s = 0, c = 0;
-        for (let j = Math.max(0, i - 3); j <= Math.min(lane.length - 1, i + 3); j++) { s += lane[j]; c++; }
-        return s / c;
-      });
-    }
+    // Between single and double track: the two lanes come together on the single track, just past
+    // the junction (as at a turnout), so a train waiting on double track stands clear on its own lane.
+    const merge = Math.max(1, Math.round(B.XO_END / STEP));
+    const full = lane.map((x) => x > 0);
+    lane = lane.map((x, i) => {
+      if (x > 0) return x;
+      let near = Infinity;
+      for (let j = Math.max(0, i - merge); j <= Math.min(lane.length - 1, i + merge); j++) if (full[j]) near = Math.min(near, Math.abs(j - i));
+      if (near === Infinity) return 0;
+      const u = near / merge;
+      return LANE * (1 - u * u * (3 - 2 * u));
+    });
     const cum = [0];
     for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + pts[i].distanceTo(pts[i - 1]));
     return {
