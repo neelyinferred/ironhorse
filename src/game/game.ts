@@ -13,7 +13,7 @@ const r2 = (v: number) => Math.round(v * 100) / 100;
 import { carLoads } from './cars';
 import { carveEdge } from './grading';
 import { surveyRoutes, replay, sturdier, tripDays, type SurveyRoute, type SurveyStep, type Obstacle } from './survey';
-import { site, depositStrength, typeOf, isFarm, cargoOf, handles, inputPer, towardWater, emptyMonth, addMonth, roadShare, baseRate, upkeepOf, scaleOf, isVenue, isCivic, noCargo, builtCost, venueOf, type Industry, type Site } from './industry';
+import { site, depositStrength, typeOf, type Tram, isFarm, cargoOf, handles, inputPer, towardWater, emptyMonth, addMonth, roadShare, baseRate, upkeepOf, scaleOf, isVenue, isCivic, noCargo, builtCost, venueOf, type Industry, type Site } from './industry';
 import { yearPaper, type Paper } from './news';
 
 export interface Station {
@@ -183,6 +183,8 @@ export interface Train {
   pull?: number;
   /** Turning back at this station: how the engine gets to the other end. */
   turn?: TurnPlan | null;
+  /** Backing up to the station it last left: the engine pushes from behind (set off forward again, it needs no turning). */
+  pushing?: boolean;
 }
 
 /** A survey party's work: routes between two points, revealed when the party reports. */
@@ -534,6 +536,12 @@ export class Game {
     if (where.lift) ind.lift = where.lift; else delete ind.lift;
     if (upgrade) ind.level = (ind.level ?? 1) + 1;
     ind.rate = where.rate!;
+    const tramTo = ind.tram && this.stations.get(ind.tram.stationId);
+    if (ind.tram) {
+      const plan = tramTo ? this.tramPlan(ind, tramTo) : null;
+      if (plan && !('why' in plan)) ind.tram = { ...plan, cost: ind.tram.cost };
+      else { this.refund(ind.tram.cost * B.REFUND); delete ind.tram; this.message(`Its tramway was too long to move with it and came down`, 'info'); }
+    }
     this.emit({ type: 'industryRemoved', id });
     this.emit({ type: 'industryAdded', industry: ind });
     const town = where.town && where.town.id !== was ? ` to ${where.town.name}` : '';
@@ -642,8 +650,76 @@ export class Game {
     this.industries.delete(id);
     const named = this.books.industries?.[id];
     if (named) named.gone = true;
-    this.refund((builtCost(ind) + (ind.lift?.cost ?? 0)) * B.REFUND);
+    this.refund((builtCost(ind) + (ind.lift?.cost ?? 0) + (ind.tram?.cost ?? 0)) * B.REFUND);
     this.emit({ type: 'industryRemoved', id });
+  }
+
+  /**
+   * Where a mine's aerial tramway could run: a freight stop within TRAM_MAX, its loading terminal
+   * beside the track on the mine's side, and what the cable costs (longer and steeper costs more).
+   */
+  tramPlan(ind: Industry, st: Station): { why: string } | Tram {
+    if (!typeOf(ind).tram) return { why: 'Only mines build tramways' };
+    if (!st.freight) return { why: 'A tramway runs to a freight stop' };
+    // The terminal stands off the track on the side facing the mine.
+    const px = -st.dir.y, pz = st.dir.x, side = (ind.x - st.x) * px + (ind.z - st.z) * pz >= 0 ? 1 : -1;
+    const x = st.x + px * side * B.TRAM_TERMINAL, z = st.z + pz * side * B.TRAM_TERMINAL;
+    const half = B.sizeOf(ind.kind) * scaleOf(ind);
+    const len = Math.max(0.5, Math.hypot(ind.x - x, ind.z - z) - half - 0.15);
+    if (len > B.TRAM_MAX) return { why: `${st.name} is too far: a tramway reaches ${B.TRAM_MAX} mi` };
+    const drop = this.world.hm.get(ind.x, ind.z) - this.world.hm.get(x, z);
+    return { stationId: st.id, x, z, len: Math.round(len * 100) / 100, drop: Math.round(drop * 100) / 100, cost: B.tramCost(len, drop) };
+  }
+
+  /** Freight stops a mine could string a tramway to (nearest first), with the plan for each. */
+  tramOptions(ind: Industry): { st: Station; plan: Tram }[] {
+    if (!typeOf(ind).tram) return [];
+    const out: { st: Station; plan: Tram }[] = [];
+    for (const st of this.stations.values()) {
+      if (!st.freight || ind.tram?.stationId === st.id) continue;
+      const plan = this.tramPlan(ind, st);
+      if (!('why' in plan)) out.push({ st, plan });
+    }
+    return out.sort((a, b) => a.plan.len - b.plan.len);
+  }
+
+  /** String a mine's aerial tramway down to a freight stop (replacing any it had). */
+  buildTram(id: number, stationId: number): boolean {
+    const ind = this.industries.get(id), st = this.stations.get(stationId);
+    if (!ind || !st) return false;
+    const plan = this.tramPlan(ind, st);
+    if ('why' in plan) { this.message(plan.why, 'bad'); return false; }
+    if (plan.cost > this.money) { this.message(`Not enough money (${fmtMoney(plan.cost)} needed)`, 'bad'); return false; }
+    this.spend(plan.cost, 'industries');
+    if (ind.tram) this.refund(ind.tram.cost * B.REFUND);
+    ind.tram = plan;
+    this.emit({ type: 'industryRemoved', id });
+    this.emit({ type: 'industryAdded', industry: ind });
+    this.message(`Aerial tramway built: ${typeOf(ind).name.toLowerCase()} to ${st.name}, ${plan.len.toFixed(1)} mi`, 'good');
+    return true;
+  }
+
+  /** Take a mine's tramway down (some of its cost back). */
+  removeTram(id: number, why?: string) {
+    const ind = this.industries.get(id);
+    if (!ind?.tram) return;
+    this.refund(ind.tram.cost * B.REFUND);
+    delete ind.tram;
+    this.emit({ type: 'industryRemoved', id });
+    this.emit({ type: 'industryAdded', industry: ind });
+    if (why) this.message(why, 'info');
+  }
+
+  /** A freight stop moved or went: the tramways down to it follow it, or come down. */
+  private tramsFollow(st: Station, gone: boolean) {
+    for (const ind of this.industries.values()) {
+      if (ind.tram?.stationId !== st.id) continue;
+      const plan = gone ? null : this.tramPlan(ind, st);
+      if (!plan || 'why' in plan) { this.removeTram(ind.id, `The ${typeOf(ind).name.toLowerCase()}'s tramway to ${st.name} came down`); continue; }
+      ind.tram = { ...plan, cost: ind.tram.cost };
+      this.emit({ type: 'industryRemoved', id: ind.id });
+      this.emit({ type: 'industryAdded', industry: ind });
+    }
   }
 
   /**
@@ -687,9 +763,10 @@ export class Game {
    * Whether a station handles an industry's freight. A station reaches out a long way, as farms
    * cart their crop to it; a freight stop serves only the land right by it.
    */
-  serves(st: { x: number; z: number; freight?: boolean }, ind: { kind: B.IndustryKind; x: number; z: number; level?: number; id?: number }): boolean {
+  serves(st: { x: number; z: number; freight?: boolean; id?: number }, ind: { kind: B.IndustryKind; x: number; z: number; level?: number; id?: number; tram?: Tram }): boolean {
     const d = Math.hypot(ind.x - st.x, ind.z - st.z);
     if (!st.freight) return d <= B.FREIGHT_REACH;
+    if (ind.tram && 'id' in st && ind.tram.stationId === st.id) return true; // its tramway runs down to it
     const half = B.sizeOf(ind.kind) * scaleOf(ind);
     if (d <= half + B.STOP_REACH) return true;
     return this.besideServed(st, ind, half, d) !== null;
@@ -1958,6 +2035,7 @@ export class Game {
     this.spend(ok.cost, 'stations');
     this.emit({ type: 'stationRemoved', id });
     this.emit({ type: 'stationAdded', station: st });
+    this.tramsFollow(st, false);
     this.netChanged();
     if (!this.industriesAt(st).length) this.message(`${st.name} no longer reaches a farm or plant: none within ${B.STOP_REACH} mi`, 'info');
     return true;
@@ -1992,6 +2070,7 @@ export class Game {
     const bs = this.books.stations[id];
     if (bs) bs.gone = true;
     this.emit({ type: 'stationRemoved', id });
+    this.tramsFollow(st, true);
     for (const t of this.trains.values()) {
       if (t.at.station === id) t.at.station = null;
       if (!t.stops.includes(id)) continue;
@@ -2552,6 +2631,78 @@ export class Game {
     }
   }
 
+  /**
+   * Could this train back up to the station it last left? It must be out on the line, and the
+   * track it stands on and the stretch behind it must be free of other trains. Returns why not,
+   * or the station, the reversed leg and where its new front would be.
+   */
+  private reversePlan(t: Train): { why: string } | { st: Station; leg: Leg; d: number } {
+    if (t.state !== 'running' || !t.leg || t.target === null) return { why: `${t.name} isn't out on the line` };
+    const st = t.at.station !== null ? this.stations.get(t.at.station) : undefined;
+    if (!st || st.id === t.target) return { why: `${t.name} has no station behind it to back up to` };
+    const leg = t.leg;
+    // The edges it has come along, up to the one its front is on, the other way round.
+    let k = 0;
+    while (k + 1 < leg.starts.length && leg.starts[k + 1] <= t.d) k++;
+    const route: { edge: TEdge; forward: boolean }[] = [];
+    for (let i = k; i >= 0; i--) {
+      const e = this.net.edges.get(leg.edges[i]);
+      if (!e) return { why: 'The track behind it has changed' };
+      route.push({ edge: e, forward: !leg.dirs[i] });
+    }
+    const back = this.net.buildLeg(route);
+    const end = back.pts[back.pts.length - 1];
+    if (Math.hypot(end.x - st.x, end.z - st.z) > 0.05) return { why: 'The track behind it has changed' };
+    const L = this.trainLen(t);
+    const d = Math.min(back.len, back.len - (t.d - L)); // its tail is its new front
+    return { st, leg: back, d };
+  }
+
+  /**
+   * Back a train up to the station it last left, its engine pushing (a way out of a deadlock).
+   * It goes on from there to its next stop as usual, once the way is clear.
+   */
+  reverseTrain(id: number): boolean {
+    const t = this.trains.get(id);
+    if (!t) return false;
+    const plan = this.reversePlan(t);
+    if ('why' in plan) { this.message(plan.why, 'bad'); return false; }
+    const L = this.trainLen(t);
+    // Try it: give up what it holds, take the reversed leg, and see if the track behind is ours.
+    const keys = ['leg', 'd', 'runs', 'runIdx', 'gates', 'gateIdx', 'holds', 'held', 'secs', 'secIdx', 'secHeld'] as const;
+    const saved = Object.fromEntries(keys.map((k) => [k, t[k]])) as Pick<Train, typeof keys[number]>;
+    this.blocks.releaseAll(t.id);
+    t.leg = plan.leg; t.d = plan.d; t.held = []; t.holds = []; t.secHeld = [];
+    t.runs = this.blocks.runs(plan.leg); t.runIdx = 0;
+    t.secs = this.blocks.sections(plan.leg); t.secIdx = 0;
+    t.gates = this.gatesFor(t, plan.leg); t.gateIdx = 0;
+    const by = new Set(this.sectionsBusy(t, plan.d - L - 0.05, plan.d + 0.3));
+    for (const r of t.runs) {
+      if (r.sStart > plan.d + 0.5) break;
+      if (!this.blocks.canReserve(t.id, r)) for (const o of this.blocks.blockers(t.id, r)) by.add(o);
+    }
+    by.delete(t.id);
+    if (by.size) {
+      Object.assign(t, saved);
+      this.netChanged(); // everything it held, held again
+      const names = [...by].map((o) => this.trains.get(o)?.name).filter(Boolean);
+      this.message(`${t.name} can't back up: ${names.join(', ') || 'another train'} ${names.length > 1 ? 'are' : 'is'} on the track behind it`, 'bad');
+      return false;
+    }
+    const n = t.stops.length;
+    const prev = t.stops[(t.targetIdx - 1 + n) % n] === plan.st.id ? (t.targetIdx - 1 + n) % n : Math.max(0, t.stops.indexOf(plan.st.id));
+    t.target = plan.st.id; t.targetIdx = prev; t.next = prev;
+    t.endSlot = null; t.endOff = null; t.startOff = null; t.waitOff = null;
+    t.xoStart = undefined; t.xoEnd = this.platformLen(plan.st.id); t.mergedLeg = false;
+    t.turn = null; t.pull = 0; t.pushing = true;
+    t.stopAt = null; t.waitSince = null; t.warned = false; t.blockedBy = undefined; t.deadlock = null;
+    t.v = 0; t.tripStart = null;
+    t.status = `Backing up to ${plan.st.name}`;
+    this.netChanged(); // claims made again for its new way
+    this.message(`${t.name} is backing up to ${plan.st.name}`, 'info');
+    return true;
+  }
+
   private depart(t: Train) {
     t.readyAt ??= this.day; // the clock runs from here: time held at the station counts as late
     if (t.stops.length < 2) { t.state = 'blocked'; t.timer = 1e9; t.status = 'Needs at least two stops'; return; }
@@ -2615,7 +2766,7 @@ export class Game {
       if (t.startOff && !this.stationDouble(to) && !this.slotsUsed(to.id, t.id).has(1)) { t.endSlot = 1; t.endOff = this.slotOffset(to.id, 1); }
       else t.mergedLeg = false;
     }
-    t.turn = null;
+    t.turn = null; t.pushing = false;
     t.pull = this.turnsBackAt(t, to, leg) ? B.engineGroupLen(t.engine) + B.GAP : 0;
     this.claimSections(t, t.d + 0.2); // the sections it stands on (checked free above)
     t.v = 0; t.state = 'running'; t.status = `To ${to.name}`;
@@ -2663,7 +2814,7 @@ export class Game {
     const accel = B.ACCEL * clamp(1.3 - load * 0.6, 0.6, 1.3);
     const brake = Math.sqrt(2 * B.DECEL * Math.max(0, stopPoint - d)) + (signal ? 0 : 0.15);
     const limit = legSpeedCap(leg, d, L, B.DECEL, v); // bridges
-    const target = Math.min(B.topSpeed(t.engine, t.cars) * gradeFactor, brake, limit);
+    const target = Math.min(B.topSpeed(t.engine, t.cars) * gradeFactor * (t.pushing ? B.PUSH_SPEED : 1), brake, limit);
     return v < target ? Math.min(target, v + accel * dt) : Math.max(target, v - B.DECEL * 1.5 * dt);
   }
 
@@ -2753,7 +2904,7 @@ export class Game {
     }
     t.state = 'loading';
     t.status = at ? `Unloading at ${at.name}` : 'Stopped';
-    t.turn = at ? this.planTurn(t, at) : null;
+    t.turn = at && !t.pushing ? this.planTurn(t, at) : null; // backed in: the engine is already at the far end
   }
 
   /**

@@ -438,7 +438,7 @@ export class Controller {
         if (!(ty.nearTown && !buyer)) lines.push(buyer ? `Wagons take ${Math.round(B.ROAD_SHARE * 100 - (B.ROAD_SHARE - B.ROAD_SHARE_FAR) * 100 * buyer.dist / B.ROAD_RANGE)}% to the ${typeOf(buyer.plant).name.toLowerCase()} in ${escapeHtml(g2town(game, buyer.plant))}, ${buyer.dist.toFixed(0)} mi` : `<span class="err">No ${plants.join(' or ')} within ${B.ROAD_RANGE} mi by road</span>`);
         const st = [...game.stations.values()].find((s) => game.serves(s, fake));
         const via = st && game.nextDoor(st, fake);
-        lines.push(st ? `Trains can collect at ${escapeHtml(st.name)}${via ? `, next door to your ${typeOf(via).name.toLowerCase()}` : ''}` : `<i>No station in reach: for trains, put a freight stop by the fields, or right next to a farm or mine that has one</i>`);
+        lines.push(st ? `Trains can collect at ${escapeHtml(st.name)}${via ? `, next door to your ${typeOf(via).name.toLowerCase()}` : ''}` : ty.tram ? `<i>No station in reach: put a freight stop by it, or string an aerial tramway down to one up to ${B.TRAM_MAX} mi away</i>` : `<i>No station in reach: for trains, put a freight stop by the fields, or right next to a farm or mine that has one</i>`);
       } else {
         lines.push(`In <b>${escapeHtml(where.town!.name)}</b> &middot; takes up to ${Math.round(where.rate!)} ${cargo.units} a month`);
         const farms = [...game.industries.values()].filter((f) => isFarm(f) && (cargoOf(f) === ty.takes || ty.alsoTakes?.[cargoOf(f)] !== undefined) && Math.hypot(f.x - p.x, f.z - p.z) <= B.ROAD_RANGE).length;
@@ -839,6 +839,9 @@ export class Controller {
         this.hoverDirty = true;
         break;
       }
+      case 'reverse-train': game.reverseTrain(id); break;
+      case 'build-tram': game.buildTram(id, Number(btn.dataset.st)); break;
+      case 'remove-tram': game.removeTram(id); break;
       case 'toggle-info': { const k = btn.dataset.key!; if (!this.infoOpen.delete(k)) this.infoOpen.add(k); break; }
       case 'pick-industry': this.moving = null; if (B.INDUSTRIES[id].makes) this.rawKind = B.INDUSTRIES[id].id; else this.townKind = B.INDUSTRIES[id].id; break;
       case 'select-industry': this.selection = { kind: 'industry', id }; break;
@@ -978,6 +981,30 @@ export class Controller {
     return `<li class="clickable" data-act="select-train" data-id="${t.id}"><span>${escapeHtml(t.name)}${icons}</span></li>`;
   }
 
+  /** Stopped out on the line (held at a signal, or deadlocked): back it up to the station it last left. */
+  private reverseHtml(t: Train): string {
+    if (t.state !== 'running' || t.waitSince === null || t.pushing || t.at.station === null || t.at.station === t.target) return '';
+    const st = this.game.stations.get(t.at.station);
+    if (!st) return '';
+    return `<div class="row"><button class="btn" data-act="reverse-train" data-id="${t.id}" title="The engine pushes it back the way it came; it carries on to its next stop once the way is clear">&#8630; Back up to ${escapeHtml(st.name)}</button></div>`;
+  }
+
+  /** A mine's aerial tramway: the one it has, or the freight stops it could string one down to. */
+  private tramHtml(ind: Industry): string {
+    if (!typeOf(ind).tram) return '';
+    const g = this.game, c = B.CARGO[cargoOf(ind)].name.toLowerCase();
+    const to = ind.tram && g.stations.get(ind.tram.stationId);
+    const opts = g.tramOptions(ind).slice(0, 3);
+    const btns = opts.map((o) => `<button class="btn" data-act="build-tram" data-id="${ind.id}" data-st="${o.st.id}" ${o.plan.cost > g.money ? 'disabled' : ''}>${ind.tram ? 'Move it to' : 'Tramway to'} ${escapeHtml(o.st.name)} &middot; ${o.plan.len.toFixed(1)} mi &middot; ${fmtMoney(o.plan.cost)}</button>`).join('');
+    if (to) return `<h4>Aerial tramway</h4>
+      <p class="small">Buckets carry the ${c} ${ind.tram!.len.toFixed(1)} mi ${ind.tram!.drop >= 0 ? 'down' : 'across'} to <span class="clickable" data-act="select-station" data-id="${to.id}">${escapeHtml(to.name)}</span>, where it loads as if the mine stood by the track. <span class="muted">${fmtMoney(Math.round(ind.tram!.len * B.TRAM_UPKEEP))} a month.</span></p>
+      <div class="row wrap">${btns}<button class="btn danger" data-act="remove-tram" data-id="${ind.id}">Take it down</button></div>`;
+    const now = g.stationsFor(ind);
+    return `<h4>Aerial tramway</h4>
+      <p class="small muted">${now.length ? `It already loads at ${now.map((x) => escapeHtml(x.name)).join(', ')}. ` : 'No track can climb up here? '}String a cable of ore buckets down to a freight stop up to ${B.TRAM_MAX} mi away${opts.length ? '' : ': none in reach yet, so build one on a line below first'}. ${fmtMoney(Math.round(B.TRAM_UPKEEP))} a month a mile.</p>
+      ${opts.length ? `<div class="row wrap">${btns}</div>` : ''}`;
+  }
+
   /** A fed farm's neighbours (a hog farm by a grain farm or a dairy), or what it is missing. */
   private feedNote(ind: { kind: B.IndustryKind; x: number; z: number; level?: number; id?: number }): string {
     const feed = B.industryById(ind.kind).feed;
@@ -1061,6 +1088,7 @@ export class Controller {
         ${money}</dl>
         ${fl.tabs}<h4>Where ${fl.whose} ${c.name.toLowerCase()} went</h4>${split}
         <p class="muted small">${ty.blurb} What a train doesn't collect and wagons can't take is stored, then sold off locally for ${Math.round(B.LOCAL_SALE * 100)}% of its worth.</p>
+        ${this.tramHtml(ind)}
         ${(ind.level ?? 1) >= B.maxLevel(ind.kind) ? '' : this.upgradeHtml(ind, `Twice the size: it ${verb.toLowerCase()} ${r(ind.rate * B.PLANT_UPGRADE_FACTOR)} ${c.units} a month, and stores twice as much.`)}
         <div class="row">${this.moveButton(ind)}<button class="btn danger" data-act="demolish-industry" data-id="${ind.id}">Demolish</button></div>`;
     }
@@ -1721,6 +1749,7 @@ export class Controller {
       return `${close}<h3><span class="swatch" style="background:#${t.livery.toString(16).padStart(6, '0')}"></span>${escapeHtml(t.name)}</h3>
         <p><b>${escapeHtml(t.status)}</b></p>
         ${t.deadlock ? `<p class="deadlock-note"><b>Deadlocked</b> with ${t.deadlock.filter((id) => id !== t.id).map((id) => escapeHtml(g.trains.get(id)?.name ?? '')).join(', ')}. These trains are each waiting for track or a platform another one holds, so none can move. Add a platform track at a busy station, sell one of them, or change a route to send one somewhere else.</p>` : ''}
+        ${this.reverseHtml(t)}
         ${t.consist.length ? consistViewHtml(g, t) : ''}
         <dl><dt>Speed</dt><dd>${mph} mph</dd>
         ${t.capacity ? `<dt>Passengers</dt><dd>${Math.floor(t.pax)} / ${t.capacity}<span class="gauge"><i style="width:${(fill * 100).toFixed(0)}%" class="${fill >= 1 ? 'full' : ''}"></i></span></dd>` : ''}

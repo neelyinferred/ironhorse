@@ -41,6 +41,8 @@ export class TrainView {
   private spinners: Spinner[] = [];
   private rods: Rod[] = [];
   private lastD: number | null = null;
+  /** Its engine was pushing on the last leg (so setting off the other way, nothing changes ends). */
+  private wasPushing = false;
   private lastLeg: Train['leg'] = null;
   private angle = 0;
   /** One per car, in the order they run behind the engine; idx: the car's place in the train's consist. */
@@ -115,14 +117,18 @@ export class TrainView {
       b.fill.visible = f > 0.002;
       b.fill.material = f >= 0.999 ? BAR_FULL : BAR_PART;
     });
+    // Backing up, the engine pushes from the far end: everything measured from the other end, facing back.
+    const push = !!train.pushing, last = this.vehicles[this.vehicles.length - 1], total = last.offset + last.half;
+    this.wasPushing = push;
     for (const v of this.vehicles) {
-      const s = train.d - v.offset;
+      const s = train.d - (push ? total - v.offset : v.offset);
       // Orient each vehicle along the chord between its two trucks.
       this.place(train, s + v.half * 0.7, ahead);
       this.place(train, s - v.half * 0.7, p);
       v.obj.position.copy(p).lerp(ahead, 0.5);
       v.obj.position.y += WHEEL_Y;
-      if (ahead.distanceToSquared(p) > 1e-6) v.obj.lookAt(ahead.x, ahead.y + WHEEL_Y, ahead.z);
+      const to = push ? p : ahead;
+      if (ahead.distanceToSquared(p) > 1e-6) v.obj.lookAt(to.x, to.y + WHEEL_Y, to.z);
     }
     // Turning back: the engine is changed end for end while it stands.
     if (train.state !== 'running' && train.turn && train.at.station !== null) this.turnEngine(train);
@@ -136,6 +142,7 @@ export class TrainView {
     const e = old.pts[old.pts.length - 1], s0 = leg.pts[0];
     if (Math.hypot(e.x - s0.x, e.z - s0.z) > 0.01) return;
     const a = this.normal(old, old.len), b = this.normal(leg, 0);
+    if (this.wasPushing) return; // backed in with the engine at the far end: it pulls straight out
     if (a.x * b.x + a.y * b.y < 0) this.reverseCars(); // the cars stood still; the engine is now at the other end
     else this.back = old; // carrying on: the last cars are still on the track it came in on
   }

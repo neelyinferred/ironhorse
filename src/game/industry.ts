@@ -60,6 +60,8 @@ export interface Industry {
   costs: number;
   /** A fishery up the hill from its wharf: the funicular between, its length along the wharf's line and how high it climbs. */
   lift?: { len: number; rise: number; cost: number };
+  /** A mine's aerial tramway down to a freight stop: the stop, the loading terminal beside its track, the length and drop. */
+  tram?: Tram;
   /** Last month's. */
   lastIncome?: number;
   lastCosts?: number;
@@ -124,7 +126,8 @@ export function status(ind: Industry): { label: string; tone: 'bad' | 'warn' | '
 /** A plant's base size: what it takes a month when new, doubled once upgraded. */
 export const baseRate = (i: Industry) => typeOf(i).rate * B.levelOutput(i.level);
 /** Its running costs a month. */
-export const upkeepOf = (i: Industry) => typeOf(i).upkeep * B.levelUpkeep(i.level) + (i.lift ? Math.round(i.lift.len * B.LIFT_UPKEEP) : 0);
+export interface Tram { stationId: number; x: number; z: number; len: number; drop: number; cost: number }
+export const upkeepOf = (i: Industry) => typeOf(i).upkeep * B.levelUpkeep(i.level) + (i.lift ? Math.round(i.lift.len * B.LIFT_UPKEEP) : 0) + (i.tram ? Math.round(i.tram.len * B.TRAM_UPKEEP) : 0);
 /** How big its buildings stand (1, or bigger once upgraded). */
 export const scaleOf = (i: { level?: number }) => B.levelScale(i.level);
 /** How big its model is drawn: its level's size, and in a town TOWN_SCALE of that (models are made at full size). */
@@ -166,7 +169,8 @@ export function site(world: World, kind: B.IndustryKind, x: number, z: number, o
   }
   if (wet) return { ok: false, why: 'Needs dry ground' };
   const rough = kind === 'coalmine' || kind === 'logging'; // hill country
-  if (steep / 9 > (rough ? 0.6 : farm ? 0.45 : 0.4)) return { ok: false, why: 'Too steep here' };
+  // An iron mine is driven into the mountainside: it goes where nothing else can stand.
+  if (steep / 9 > (kind === 'ironmine' ? 1.1 : rough ? 0.6 : farm ? 0.45 : 0.4)) return { ok: false, why: 'Too steep here' };
   for (const o of others) {
     const r = B.sizeOf(o.kind) * scaleOf(o) + half + 0.8;
     if (Math.hypot(o.x - x, o.z - z) < r) return { ok: false, why: `Too close to the ${typeOf(o).name.toLowerCase()}` };

@@ -70,6 +70,8 @@ export const MIN_DWELL_DAYS = 1.5; // shortest stop at a station
 export const UNLOAD_PER_CAR_DAY = 30; // passengers stepping off, per car per day
 export const BOARD_PER_CAR_DAY = 20; // passengers boarding, per car per day
 export const DISPLAY_MPH = 12; // units/day -> displayed mph
+/** A train backing up, its engine pushing, goes at this share of its usual speed. */
+export const PUSH_SPEED = 0.35;
 
 export interface EngineType {
   id: string;
@@ -327,6 +329,8 @@ export interface IndustryType {
   yield?: number;
   /** Farms fed by a neighbour: this much more output with one of these within FEED_RANGE (wagons cart the feed over). */
   feed?: Partial<Record<IndustryKind, number>>;
+  /** Mines that can string an aerial tramway down to a freight stop (up to TRAM_MAX). */
+  tram?: boolean;
   /** Farms: how well each kind of land suits them (land key -> 0..1.2). */
   land?: Record<string, number>;
   /** Venues (no cargo): how they bring in travellers. `rate` is then seats a month. */
@@ -351,14 +355,14 @@ export const INDUSTRIES: IndustryType[] = [
     land: { bottomland: 1.15, plains: 1, pasture: 0.7, scrub: 0.3 }, blurb: 'Rows of cabbages, beans and potatoes, an orchard and a glasshouse at the edge of a town. Carts take some of each harvest straight to its market (it helps feed the town with no train at all); trains carry the rest to other towns\' stores, or to a cannery.' },
   { id: 'dairy', name: 'Dairy farm', icon: '🐮', cost: 38_000, upkeep: 650, makes: 'milk', rate: 110 / RAW_SCALE,
     land: { pasture: 1.1, bottomland: 0.8, plains: 0.6, marsh: 0.3 }, blurb: 'A white milking barn, a dairy house and a herd grazing lush pasture. Food cars take the milk churns to a creamery in town. A livestock site helps it as it does a ranch.' },
-  { id: 'coalmine', name: 'Coal mine', icon: '⛏️', cost: 50_000, upkeep: 900, makes: 'coal', rate: 160 / RAW_SCALE, size: 2,
-    land: { coal: 1, rock: 0.3 }, blurb: 'A pithead with its winding tower, an engine house and the spoil heap. Sunk in dark coal country, best by a known seam.' },
+  { id: 'coalmine', name: 'Coal mine', icon: '⛏️', cost: 50_000, upkeep: 900, makes: 'coal', rate: 160 / RAW_SCALE, size: 2, tram: true,
+    land: { coal: 1, rock: 0.3 }, blurb: 'A pithead with its winding tower, an engine house and the spoil heap. Sunk in dark coal country, best by a known seam; an aerial tramway can carry the coal down to a freight stop.' },
   { id: 'logging', name: 'Logging camp', icon: '🪓', cost: 30_000, upkeep: 600, makes: 'timber', rate: 150 / RAW_SCALE,
     land: { forest: 1, bottomland: 0.2, pasture: 0.1 }, blurb: 'A bunkhouse, a saw shed and log decks in a clearing. Built in thick forest. Towns burn a little timber, and a furniture factory takes far more.' },
   { id: 'oilwell', name: 'Oil well', icon: ICONS.derrick, cost: 55_000, upkeep: 900, makes: 'oil', rate: 120 / RAW_SCALE, year: 1859, size: 2,
     land: { scrub: 1 }, blurb: 'Timber derricks, a steam pump and a row of storage tanks. Drilled on a known oil field in dry scrubland (new fields are found as the years go by). Tank cars take the crude to a refinery, or to burn at a gasworks or power station.' },
-  { id: 'ironmine', name: 'Iron mine', icon: ICONS.orecart, cost: 50_000, upkeep: 900, makes: 'ore', rate: 140 / RAW_SCALE, year: 1856, size: 2,
-    land: { rock: 1, coal: 0.2 }, blurb: 'Terraced open workings cut into the hillside, a crusher house and heaps of red ore. Dug in rocky highland, best by a known lode. Hoppers or gondolas take the ore to a steel mill.' },
+  { id: 'ironmine', name: 'Iron mine', icon: ICONS.orecart, cost: 50_000, upkeep: 900, makes: 'ore', rate: 140 / RAW_SCALE, year: 1856, size: 1.3, tram: true,
+    land: { rock: 1, coal: 0.2 }, blurb: 'An adit driven into the mountainside, a crusher house and heaps of red ore. Dug in rocky highland, even on steep slopes, best by a known lode. Too high for the track? String an aerial tramway down to a freight stop. Hoppers or gondolas take the ore to a steel mill.' },
   { id: 'mill', name: 'Flour mill & bakery', icon: '🍞', cost: 70_000, upkeep: 1_200, takes: 'grain', rate: 150 / RAW_SCALE, product: 'food', yield: 1 * RAW_SCALE, products: { grain: 'Bread and flour' },
     blurb: 'Grinds grain and bakes bread for the town. Built in a town.' },
   { id: 'packer', name: 'Meat packing plant', icon: '🥩', cost: 80_000, upkeep: 1_400, takes: 'livestock', alsoTakes: { hogs: 0.6, fish: 0.5 }, rate: 85 / RAW_SCALE, product: 'food', yield: 2 * RAW_SCALE, products: { livestock: 'Meat', hogs: 'Pork and bacon', fish: 'Tinned fish' },
@@ -406,6 +410,12 @@ export const LIFT_BASE = 8_000;
 export const LIFT_PER_UNIT = 2_500;
 export const LIFT_PER_RISE = 4_000;
 export const LIFT_UPKEEP = 40;
+/** A mine's aerial tramway: buckets on a cable down to a freight stop up to this far away (miles). */
+export const TRAM_MAX = 8;
+export const TRAM_UPKEEP = 40; // a month, per mile
+/** How far off the track, beside a freight stop, a tramway's loading terminal stands. */
+export const TRAM_TERMINAL = 0.9;
+export const tramCost = (len: number, drop: number) => Math.round((6_000 + 3_000 * len + 1_500 * Math.abs(drop)) / 500) * 500;
 /** What a funicular this long, climbing this high, costs to build. */
 export const liftCost = (len: number, rise: number) => Math.round((LIFT_BASE + LIFT_PER_UNIT * len + LIFT_PER_RISE * Math.max(0, rise)) / 500) * 500;
 export const FISH_GOOD_WATER = 0.45;

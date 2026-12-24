@@ -849,56 +849,172 @@ function refinery(hm: HeightField, ind: Industry, g: THREE.Group) {
 const ORE = 0x8a3b24, ORE_DARK = 0x5e2817, IRON_GREY = 0x4a4d50;
 
 /**
- * An iron mine: open workings stepped into the hillside (rusty terraces, darker as they go down),
- * a crusher house on stilts with its chute, heaps of red ore and a line of tubs.
+ * A mine's aerial tramway: towers carrying two cables from a terminal at the mine down to a
+ * loading bin beside its freight stop, buckets running down full on one and back empty on the
+ * other. Drawn in world directions (the group is turned back from the mine's own facing).
+ */
+function tramway(hm: HeightField, ind: Industry, anims: Anim[]): THREE.Group {
+  const tram = ind.tram!, tg = new THREE.Group();
+  tg.rotation.y = -ind.rot;
+  const H = 0.5; // tower height
+  const ground = (x: number, z: number) => Math.max(hm.get(ind.x + x, ind.z + z), 0);
+  // Ends: the mine's terminal toward the stop, and the bin beside the track.
+  const bx = tram.x - ind.x, bz = tram.z - ind.z, L = Math.hypot(bx, bz) || 1, ux = bx / L, uz = bz / L;
+  const half = B.sizeOf(ind.kind) * modelScale(ind);
+  const ax = ux * (half + 0.15), az = uz * (half + 0.15); // just past the mine's own buildings
+  // Towers: both ends, then one wherever the cable would come too near the ground, or a span runs long.
+  const top = (t: number) => { const x = ax + (bx - ax) * t, z = az + (bz - az) * t; return new THREE.Vector3(x, ground(x, z) + H, z); };
+  const ts = [0, 1];
+  for (let pass = 0; pass < 40; pass++) {
+    let worst = 0, at = -1, idx = -1;
+    for (let i = 0; i + 1 < ts.length; i++) {
+      const p0 = top(ts[i]), p1 = top(ts[i + 1]), span = Math.hypot(p1.x - p0.x, p1.z - p0.z);
+      if (span > 1.8) { worst = Infinity; at = (ts[i] + ts[i + 1]) / 2; idx = i; break; }
+      for (let k = 1; k < 10; k++) {
+        const f = k / 10, t = ts[i] + (ts[i + 1] - ts[i]) * f, x = ax + (bx - ax) * t, z = az + (bz - az) * t;
+        const sag = 0.12 * 4 * f * (1 - f) * (span / 1.8);
+        const clear = p0.y + (p1.y - p0.y) * f - sag - ground(x, z);
+        if (0.2 - clear > worst) { worst = 0.2 - clear; at = t; idx = i; }
+      }
+    }
+    if (at < 0) break;
+    ts.splice(idx + 1, 0, at);
+  }
+  const tops = ts.map(top);
+  const px = -uz, pz = ux, OFF = 0.07; // the two cables either side
+  const wood = mat(TIMBER_DARK);
+  tops.forEach((p, i) => {
+    const end = i === 0 || i === tops.length - 1;
+    if (end) return;
+    const yb = p.y - H;
+    // An A-frame tower across the line, with its crossarm.
+    for (const s of [-1, 1]) strut(tg, new THREE.Vector3(p.x + px * s * 0.12, yb - 0.05, p.z + pz * s * 0.12), new THREE.Vector3(p.x + px * s * 0.04, p.y, p.z + pz * s * 0.04), 0.018, TIMBER_DARK);
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.025, 0.03), wood);
+    arm.position.set(p.x, p.y, p.z); arm.rotation.y = Math.atan2(-pz, px); arm.castShadow = true; tg.add(arm);
+  });
+  // Terminals: a timber shed at the mine, a bin of ore on legs at the stop.
+  const t0 = tops[0], t1 = tops[tops.length - 1], face = Math.atan2(ux, uz);
+  const shed = new THREE.Group();
+  box(shed, 0.34, 0.36, 0.3, WOODC, 0, -H + 0.02, 0);
+  gable(shed, 0.34, 0.3, 0.36, 0.12, ROOF, 0, -H + 0.02, 0);
+  shed.position.copy(t0); shed.rotation.y = face; tg.add(shed);
+  const bin = new THREE.Group();
+  for (const [a, b] of [[-0.15, -0.12], [0.15, -0.12], [0.15, 0.12], [-0.15, 0.12]]) strut(bin, new THREE.Vector3(a, -H, b), new THREE.Vector3(a, -0.12, b), 0.022, TIMBER_DARK);
+  box(bin, 0.38, 0.22, 0.32, TIMBER, 0, -0.14, 0);
+  box(bin, 0.32, 0.04, 0.26, ORE, 0, 0.06, 0);
+  box(bin, 0.1, 0.03, 0.3, TIMBER_DARK, 0, -0.3, 0.25); // the chute down to the cars
+  bin.position.copy(t1); bin.rotation.y = face; tg.add(bin);
+  // The cables, sagging a little between towers.
+  const cable = (s: number) => {
+    const pts: THREE.Vector3[] = [];
+    for (let i = 0; i + 1 < tops.length; i++) {
+      const p0 = tops[i], p1 = tops[i + 1], span = Math.hypot(p1.x - p0.x, p1.z - p0.z);
+      for (let k = 0; k < 8; k++) {
+        const f = k / 8;
+        pts.push(new THREE.Vector3(p0.x + (p1.x - p0.x) * f + px * s * OFF, p0.y + (p1.y - p0.y) * f - 0.12 * 4 * f * (1 - f) * (span / 1.8), p0.z + (p1.z - p0.z) * f + pz * s * OFF));
+      }
+    }
+    const last = tops[tops.length - 1];
+    pts.push(new THREE.Vector3(last.x + px * s * OFF, last.y, last.z + pz * s * OFF));
+    const geo = new THREE.BufferGeometry().setFromPoints(pts);
+    tg.add(new THREE.Line(geo, new THREE.LineBasicMaterial({ color: 0x2a2724 })));
+    return pts;
+  };
+  const down = cable(1), back = cable(-1);
+  // Buckets: one every so often, full going down, empty coming back.
+  const along = (pts: THREE.Vector3[]) => { const d = [0]; for (let i = 1; i < pts.length; i++) d.push(d[i - 1] + pts[i].distanceTo(pts[i - 1])); return d; };
+  const dd = along(down), db = along(back), len = dd[dd.length - 1];
+  const n = Math.max(3, Math.round(len * 2.5));
+  const buckets: { g: THREE.Group; pts: THREE.Vector3[]; d: number[]; off: number }[] = [];
+  for (const [pts, d, full] of [[down, dd, true], [back, db, false]] as const) {
+    for (let i = 0; i < n; i++) {
+      const b = new THREE.Group();
+      box(b, 0.008, 0.05, 0.008, 0x2a2724, 0, -0.05, 0); // the hanger
+      box(b, 0.06, 0.05, 0.07, IRON_GREY, 0, -0.1, 0);
+      if (full) box(b, 0.05, 0.015, 0.06, ORE, 0, -0.052, 0);
+      tg.add(b);
+      buckets.push({ g: b, pts: pts as THREE.Vector3[], d: d as number[], off: (i / n) * len });
+    }
+  }
+  const tmp = new THREE.Vector3();
+  const run = (t: number) => {
+    for (const b of buckets) {
+      let s = (b.off + t * 0.12) % len;
+      if (b.pts === back) s = len - s;
+      let k = 0;
+      while (k < b.d.length - 2 && b.d[k + 1] < s) k++;
+      const f = (s - b.d[k]) / Math.max(1e-6, b.d[k + 1] - b.d[k]);
+      tmp.lerpVectors(b.pts[k], b.pts[k + 1], f);
+      b.g.position.copy(tmp);
+    }
+  };
+  run(0); // strung along the cable from the start, even while paused
+  anims.push(run);
+  return tg;
+}
+
+/**
+ * An iron mine driven into the mountainside: a timber-framed adit in a cut rock face on the uphill
+ * side, a line of tubs running down to a crusher house on stilts, heaps of red ore and grey spoil.
+ * It turns to face downhill wherever it stands.
  */
 function ironMine(hm: HeightField, ind: Industry, g: THREE.Group, rand: () => number, anims: Anim[]) {
   const half = B.sizeOf(ind.kind);
-  // Bare rock round about, the pit's terraces in rings of red earth toward one side.
-  const rock = new THREE.Color(0x8f877a), red = new THREE.Color(ORE), deep = new THREE.Color(ORE_DARK), out = new THREE.Color();
-  const px = -0.35, pz = -0.3;
-  g.add(drape(hm, ind, half, (u, v) => {
-    const d = Math.hypot(u - px, v - pz);
-    return out.copy(rock).lerp(red, Math.min(1, Math.max(0, 0.55 - d) * 3));
-  }));
   const at = (u: number, v: number) => groundAt(hm, ind, u, v);
-  // The workings: benches of red ore stepping up into the hillside, each tier set back from the one below.
-  const wx = px * half, wz = pz * half, wy = at(wx, wz) - 0.05;
-  for (let k = 0; k < 3; k++) {
-    const w = 1.5 - k * 0.38, d = 1.2 - k * 0.3;
-    box(g, w, 0.22, d, k % 2 ? ORE_DARK : ORE, wx - k * 0.12, wy + k * 0.22, wz - k * 0.1);
-    box(g, w + 0.01, 0.03, d + 0.01, 0x9a5a3e, wx - k * 0.12, wy + k * 0.22 + 0.2, wz - k * 0.1); // the bench's worn top
+  // Downhill, in the mine's own frame (any way at all on the flat).
+  let du = at(-0.5, 0) - at(0.5, 0), dv = at(0, -0.5) - at(0, 0.5);
+  const dl = Math.hypot(du, dv);
+  if (dl < 1e-3) { du = 0; dv = 1; } else { du /= dl; dv /= dl; }
+  const ang = Math.atan2(du, dv), ca = Math.cos(ang), sa = Math.sin(ang);
+  // (a, b) in the facing frame, +b downhill: where that is in the mine's frame, and the ground there.
+  const uv = (a: number, b: number): [number, number] => [a * ca + b * sa, -a * sa + b * ca];
+  const y = (a: number, b: number) => at(...uv(a, b));
+  const m = new THREE.Group();
+  m.rotation.y = ang;
+  g.add(m);
+  // Bare rock, red where the ore comes out.
+  const rock = new THREE.Color(0x8f877a), red = new THREE.Color(ORE), out = new THREE.Color();
+  const [pu, pv] = uv(0, -0.7);
+  g.add(drape(hm, ind, half, (u, v) => {
+    const d = Math.hypot(u * half - pu, v * half - pv);
+    return out.copy(rock).lerp(red, Math.min(1, Math.max(0, 0.9 - d) * 1.5)).offsetHSL(0, 0, Math.sin(u * 13 + v * 9) * 0.02);
+  }));
+  // The rock face, cut back into the hill, and the adit in it.
+  const fy = y(0, -0.75);
+  heap(m, 0.6, 0.5, 0x7d756a, 0, y(0, -0.95) - 0.05, -0.95);
+  box(m, 0.9, 0.42, 0.18, 0x6f675d, 0, fy - 0.05, -0.72);
+  box(m, 0.22, 0.26, 0.05, 0x14110f, 0, fy, -0.62); // the dark mouth
+  for (const s2 of [-1, 1]) box(m, 0.04, 0.3, 0.05, TIMBER_DARK, s2 * 0.13, fy, -0.6);
+  box(m, 0.34, 0.05, 0.06, TIMBER_DARK, 0, fy + 0.29, -0.6);
+  // Tub track out of the adit, down to the crusher.
+  const track: THREE.Vector3[] = [];
+  for (let k = 0; k <= 8; k++) { const b = -0.58 + k * 0.1; track.push(new THREE.Vector3(0, y(0, b) + 0.01, b)); }
+  for (let k = 0; k < 8; k++) {
+    const p0 = track[k], p1 = track[k + 1];
+    const seg = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.012, p0.distanceTo(p1) + 0.005), mat(0x55504a));
+    seg.position.copy(p0).add(p1).multiplyScalar(0.5); seg.lookAt(p1); m.add(seg);
   }
-  // A ramp up the face, and a tub on the lowest bench.
-  const ramp = box(g, 0.18, 0.03, 0.75, 0x6e4a32, wx + 0.55, wy + 0.18, wz + 0.25);
-  ramp.rotation.x = -0.45;
-  // Crusher house on stilts, a chute down to the tubs, and its engine stack.
-  const cx = 0.95, cz = 0.55, cy = at(cx, cz);
-  for (const [a, b] of [[-0.25, -0.2], [0.25, -0.2], [0.25, 0.2], [-0.25, 0.2]]) strut(g, new THREE.Vector3(cx + a, cy, cz + b), new THREE.Vector3(cx + a, cy + 0.45, cz + b), 0.035, TIMBER_DARK);
-  box(g, 0.62, 0.38, 0.5, WOODC, cx, cy + 0.45, cz);
-  gable(g, 0.62, 0.5, 0.38, 0.16, ROOF, cx, cy + 0.45, cz);
-  strut(g, new THREE.Vector3(cx - 0.3, cy + 0.5, cz), new THREE.Vector3(cx - 0.7, cy + 0.12, cz - 0.05), 0.05, TIMBER);
-  chimney(g, 0.05, 0.75, cx + 0.32, cy, cz - 0.3, 0x3a3d40);
-  // Ore heaps and spoil.
-  heap(g, 0.48, 0.38, ORE, 0.15, at(0.15, 1.05), 1.05);
-  heap(g, 0.32, 0.26, ORE_DARK, -0.95, at(-0.95, 1.1), 1.1);
-  heap(g, 0.6, 0.5, 0x6e6a62, 1.2, at(1.2, -1.15), -1.15);
-  // Tubs of ore on a short track; one runs up and down it.
-  box(g, 1.3, 0.015, 0.1, 0x55504a, 0.05, at(0.05, 0.2), 0.2);
-  for (let i = 0; i < 2; i++) {
-    const u = -0.45 + i * 0.3;
-    box(g, 0.2, 0.12, 0.14, IRON_GREY, u, at(u, 0.2) + 0.03, 0.2);
-    box(g, 0.16, 0.04, 0.1, ORE, u, at(u, 0.2) + 0.13, 0.2);
-  }
+  // Crusher house on stilts below, its chute and its engine stack.
+  const cx = 0.05, cz = 0.45, cy = y(cx, cz);
+  for (const [a, b] of [[-0.2, -0.15], [0.2, -0.15], [0.2, 0.15], [-0.2, 0.15]]) strut(m, new THREE.Vector3(cx + a, cy - 0.05, cz + b), new THREE.Vector3(cx + a, cy + 0.32, cz + b), 0.03, TIMBER_DARK);
+  box(m, 0.5, 0.3, 0.4, WOODC, cx, cy + 0.32, cz);
+  gable(m, 0.5, 0.4, 0.3, 0.13, ROOF, cx, cy + 0.32, cz);
+  strut(m, new THREE.Vector3(cx + 0.25, cy + 0.36, cz + 0.05), new THREE.Vector3(cx + 0.55, cy + 0.08, cz + 0.2), 0.04, TIMBER);
+  chimney(m, 0.04, 0.6, cx - 0.32, cy, cz - 0.1, 0x3a3d40);
+  // Ore below the chute, spoil off to one side.
+  heap(m, 0.34, 0.26, ORE, 0.62, y(0.62, 0.3), 0.3);
+  heap(m, 0.3, 0.24, ORE_DARK, 0.5, y(0.5, 0.75), 0.75);
+  heap(m, 0.42, 0.3, 0x6e6a62, -0.7, y(-0.7, 0.2), 0.2);
+  // A tub runs out of the adit and down to the crusher.
   const tub = new THREE.Group();
-  box(tub, 0.2, 0.12, 0.14, IRON_GREY, 0, 0.03, 0);
-  box(tub, 0.16, 0.04, 0.1, ORE, 0, 0.13, 0);
+  box(tub, 0.12, 0.08, 0.16, IRON_GREY, 0, 0.02, 0);
+  box(tub, 0.1, 0.03, 0.12, ORE, 0, 0.09, 0);
   tub.traverse((o) => (o.castShadow = true));
-  g.add(tub);
+  m.add(tub);
   const phase = rand() * 10;
   anims.push((t) => {
-    const u = 0.15 + (0.5 - 0.5 * Math.cos((t + phase) * 0.6)) * 0.5;
-    tub.position.set(u, at(u, 0.2), 0.2);
+    const f = (0.5 - 0.5 * Math.cos((t + phase) * 0.5)) * 7.99, k = Math.floor(f), r = f - k;
+    tub.position.lerpVectors(track[k], track[k + 1], r);
   });
 }
 
@@ -1273,7 +1389,8 @@ export class IndustryView {
     const s = modelScale(ind);
     if (s !== 1) body.scale.setScalar(s);
     g.add(body);
-    body.traverse((o) => (o.userData.industryId = ind.id));
+    if (ind.tram) g.add(tramway(hm, ind, anims));
+    g.traverse((o) => (o.userData.industryId = ind.id));
 
     this.badge = document.createElement('div');
     const label = new CSS2DObject(this.badge);
