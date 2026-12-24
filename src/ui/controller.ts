@@ -56,6 +56,8 @@ export class Controller {
   /** The name typed for the train being bought, or edited. */
   private draftName = '';
   private draftCounts: Record<string, number> = {};
+  /** Descriptions opened in the build panels (an industry's id, or a section's key). */
+  private infoOpen = new Set<string>();
   /** What the Commodities and Industry tools build: the last picked in each. */
   private rawKind: B.IndustryKind = 'grainfarm';
   /** How a farm, mine, camp or plant being placed is turned ([ and ] turn it). */
@@ -428,8 +430,8 @@ export class Controller {
       }
       const cargo = B.CARGO[(ty.makes ?? ty.takes)!];
       if (farm) {
-        lines.push(`About <b>${where.rate} ${cargo.units}</b> a month &middot; ${this.industryKind === 'fishery' ? 'water' : 'land'} ${Math.round(where.suit! * 100)}%${where.bonus ? ` &middot; +${Math.round(where.bonus * 100)}% from the ${B.CARGO[B.siteOf(ty.makes!)].name.toLowerCase()} site` : ''}`);
         const fake = { kind: this.industryKind, x: p.x, z: p.z } as Industry;
+        lines.push(`About <b>${Math.round(where.rate! * (1 + game.feedBonus(fake).bonus))} ${cargo.units}</b> a month &middot; ${this.industryKind === 'fishery' ? 'water' : 'land'} ${Math.round(where.suit! * 100)}%${where.bonus ? ` &middot; +${Math.round(where.bonus * 100)}% from the ${B.CARGO[B.siteOf(ty.makes!)].name.toLowerCase()} site` : ''}${this.feedNote(fake)}`);
         const buyer = game.roadBuyer(fake);
         const plants = B.INDUSTRIES.filter((it) => it.takes === ty.makes || it.alsoTakes?.[ty.makes!] !== undefined).map((it) => it.name.toLowerCase());
         if (ty.nearTown && where.town) lines.push(`Carts take up to ${Math.round(B.GARDEN_LOCAL * 100)}% to market in <b>${escapeHtml(where.town.name)}</b> (as much as it still wants to eat)`);
@@ -837,6 +839,7 @@ export class Controller {
         this.hoverDirty = true;
         break;
       }
+      case 'toggle-info': { const k = btn.dataset.key!; if (!this.infoOpen.delete(k)) this.infoOpen.add(k); break; }
       case 'pick-industry': this.moving = null; if (B.INDUSTRIES[id].makes) this.rawKind = B.INDUSTRIES[id].id; else this.townKind = B.INDUSTRIES[id].id; break;
       case 'select-industry': this.selection = { kind: 'industry', id }; break;
       case 'flow-span': this.flowSpan = btn.dataset.span as 'month' | 'year' | 'all'; break;
@@ -975,6 +978,17 @@ export class Controller {
     return `<li class="clickable" data-act="select-train" data-id="${t.id}"><span>${escapeHtml(t.name)}${icons}</span></li>`;
   }
 
+  /** A fed farm's neighbours (a hog farm by a grain farm or a dairy), or what it is missing. */
+  private feedNote(ind: { kind: B.IndustryKind; x: number; z: number; level?: number; id?: number }): string {
+    const feed = B.industryById(ind.kind).feed;
+    if (!feed) return '';
+    const fb = this.game.feedBonus(ind);
+    const have = fb.from.map((o) => `+${Math.round(feed[o.kind]! * 100)}% fed from the ${typeOf(o).name.toLowerCase()}`);
+    const miss = (Object.keys(feed) as B.IndustryKind[]).filter((k) => !fb.from.some((o) => o.kind === k))
+      .map((k) => `a ${B.industryById(k).name.toLowerCase()} within ${B.FEED_RANGE} mi would add ${Math.round(feed[k]! * 100)}%`);
+    return `<br><small>${[...have.map((h) => `<span class="good">${h}</span>`), ...miss.map((m) => `<span class="muted">${m}</span>`)].join(' &middot; ')}</small>`;
+  }
+
   /** A freight stop: what it loads, and the trains that call. */
   private freightStopHtml(st: Station): string {
     const g = this.game;
@@ -1028,7 +1042,7 @@ export class Controller {
     const money = `<dt>Last month</dt><dd>${ind.lastIncome === undefined ? '<span class="muted">first month</span>' : `${profit >= 0 ? '' : '&minus;'}${fmtMoney(Math.abs(profit))} <small class="muted">${fmtMoney(ind.lastIncome ?? 0)} in &middot; ${fmtMoney(ind.lastCosts ?? 0)} out</small>`}</dd>`;
     if (isFarm(ind)) {
       const buyer = g.roadBuyer(ind);
-      const verb = ({ coalmine: 'Digs', logging: 'Cuts', fishery: 'Lands', ranch: 'Raises', oilwell: 'Pumps', ironmine: 'Digs', dairy: 'Produces' } as Record<string, string>)[ind.kind] ?? 'Grows';
+      const verb = ({ coalmine: 'Digs', logging: 'Cuts', fishery: 'Lands', ranch: 'Raises', hogfarm: 'Raises', oilwell: 'Pumps', ironmine: 'Digs', dairy: 'Produces' } as Record<string, string>)[ind.kind] ?? 'Grows';
       const fl = this.flowHtml(ind), f = fl.rec;
       const split = f ? (() => {
         const tot = Math.max(1, f.rail + f.road + f.local);
@@ -1037,7 +1051,7 @@ export class Controller {
       })() : fl.none;
       return `<h3>${ty.icon} ${ty.name}</h3>
         <p class="tone-${st.tone}"><b>${st.label}</b></p>
-        <dl><dt>${verb}</dt><dd>${r(ind.rate)} ${c.units} a month${this.levelTag(ind)}</dd>
+        <dl><dt>${verb}</dt><dd>${r(g.farmRate(ind))} ${c.units} a month${this.levelTag(ind)}${this.feedNote(ind)}</dd>
         <dt>Waiting for a train</dt><dd>${r(ind.stock)} ${c.units} <small class="muted">(stores ${r(ind.rate * B.FARM_STORE_MONTHS)})</small></dd>
         <dt>Workers</dt><dd>~${r(g.jobsAt(ind))} <small class="muted">living in ${escapeHtml(g.nearestTown(ind.x, ind.z)?.name ?? 'the nearest town')}</small></dd>
         <dt>Station</dt><dd>${served}</dd>
@@ -1558,30 +1572,37 @@ export class Controller {
     }
     if (this.tool === 'commodities' || this.tool === 'industry') {
       const year = this.game.year();
+      // Each row is its name and what it costs; its description opens under the (i).
+      const kMoney = (n: number) => (n >= 1000 ? `$${+(n / 1000).toFixed(1)}k` : fmtMoney(n));
+      const info = (key: string) => `<button class="info-btn ${this.infoOpen.has(key) ? 'on' : ''}" data-act="toggle-info" data-key="${key}" title="${this.infoOpen.has(key) ? 'Hide' : 'Show'} the description">i</button>`;
+      const about = (key: string, html: string) => (this.infoOpen.has(key) ? `<div class="about">${html}</div>` : '');
+      const head = (tag: 'h3' | 'h4', title: string, key: string) => `<${tag} class="with-info">${title} ${info(key)}</${tag}>`;
       const row = (it: B.IndustryType) => {
         const i = B.INDUSTRIES.indexOf(it), c = it.venue || it.civic ? null : B.CARGO[(it.makes ?? it.takes)!];
         const locked = !!it.year && year < it.year;
-        const what = it.civic ? 'halves crime in its town'
+        const what = it.civic ? 'Halves crime in its town.'
           : it.venue
-          ? `${it.rate.toLocaleString('en-US')} seats a month &middot; ${fmtMoney(it.venue.ticket)} a ticket`
+          ? `${it.rate.toLocaleString('en-US')} seats a month &middot; ${fmtMoney(it.venue.ticket)} a ticket.`
           : it.makes
-            ? `up to ${Math.round(it.rate)} ${c!.units} a month ${it.id === 'fishery' ? 'by open water' : it.id === 'oilwell' ? 'on a rich oil field' : it.nearTown ? 'at the edge of a town, on good land' : 'on the best land'}`
-            : `takes ${Math.round(it.rate)} ${c!.units} a month at first, more as it grows`;
-        return `<li class="opt ${this.industryKind === it.id ? 'on' : ''} ${locked ? 'locked' : ''}" data-act="pick-industry" data-id="${i}"><div><b>${it.icon} ${it.name}${locked ? ` <em class="soon">from ${it.year}</em>` : ''}</b><small>${fmtMoney(it.cost)} &middot; ${fmtMoney(it.upkeep)}/mo &middot; ${what}</small><small>${it.blurb}</small></div></li>`;
+            ? `Up to ${Math.round(it.rate)} ${c!.units} a month ${it.id === 'fishery' ? 'by open water' : it.id === 'oilwell' ? 'on a rich oil field' : it.nearTown ? 'at the edge of a town, on good land' : 'on the best land'}.`
+            : `Takes ${Math.round(it.rate)} ${c!.units} a month at first, more as it grows.`;
+        return `<li class="opt compact ${this.industryKind === it.id ? 'on' : ''} ${locked ? 'locked' : ''}" data-act="pick-industry" data-id="${i}">
+          <div class="line"><b>${it.icon} ${it.name}${locked ? ` <em class="soon">from ${it.year}</em>` : ''}</b><span class="cost" title="${fmtMoney(it.cost)} to build, ${fmtMoney(it.upkeep)} a month to run">${kMoney(it.cost)} &middot; ${kMoney(it.upkeep)}/mo</span>${info(it.id)}</div>
+          ${about(it.id, `<small>${what}</small><small>${it.blurb}</small>`)}</li>`;
       };
-      if (this.tool === 'commodities') return `<h3>Commodities</h3>
-        <p class="muted">Raw materials from the country. Farms and fisheries feed a town's mill, packing plant${year >= B.industryById('cannery').year! ? ' or cannery' : ''}; a dairy farm feeds a creamery; a market garden at a town's edge feeds that town straight from its carts, and trains take the rest of its produce to other towns; a coal mine feeds a gasworks${year >= B.industryById('power').year! ? ' or power station' : ''}; a logging camp feeds a furniture factory${year >= B.industryById('ironmine').year! ? '; an iron mine feeds a steel mill' : ''}${year >= B.industryById('oilwell').year! ? '; an oil well feeds a refinery, and a gasworks or power station can burn its crude' : ''}. Fish, produce, coal and timber also sell straight to the stores in any town.</p>
-        <ul class="list picks">${B.INDUSTRIES.filter((it) => it.makes).map(row).join('')}</ul>
-        <p class="muted small">Without the railway, wagons carry ${Math.round(B.ROAD_SHARE * 100)}% or less of what it makes to a plant within ${B.ROAD_RANGE} mi. Put a freight stop beside it and run a train with the right cars to a town: it takes everything.</p>`;
-      return `<h3>Industry</h3>
-        <p class="muted">Plants in town turn raw materials into what towns need. Towns grow when they are fed, faster when they are lit, and busy plants bring in workers.</p>
+      if (this.tool === 'commodities') return `${head('h3', 'Commodities', 'about-commodities')}
+        ${about('about-commodities', `<p class="muted small">Raw materials from the country. Farms and fisheries feed a town's mill, packing plant${year >= B.industryById('cannery').year! ? ' or cannery' : ''}; a dairy farm feeds a creamery; hogs go to a packing plant${year >= B.industryById('cannery').year! ? ' or cannery' : ''}; a market garden at a town's edge feeds that town straight from its carts, and trains take the rest of its produce to other towns; a coal mine feeds a gasworks${year >= B.industryById('power').year! ? ' or power station' : ''}; a logging camp feeds a furniture factory${year >= B.industryById('ironmine').year! ? '; an iron mine feeds a steel mill' : ''}${year >= B.industryById('oilwell').year! ? '; an oil well feeds a refinery, and a gasworks or power station can burn its crude' : ''}. Fish, produce, coal and timber also sell straight to the stores in any town.</p>
+        <p class="muted small">Without the railway, wagons carry ${Math.round(B.ROAD_SHARE * 100)}% or less of what it makes to a plant within ${B.ROAD_RANGE} mi. Put a freight stop beside it and run a train with the right cars to a town: it takes everything.</p>`)}
+        <ul class="list picks">${B.INDUSTRIES.filter((it) => it.makes).map(row).join('')}</ul>`;
+      return `${head('h3', 'Industry', 'about-industry')}
+        ${about('about-industry', `<p class="muted small">Plants in town turn raw materials into what towns need. Towns grow when they are fed, faster when they are lit, and busy plants bring in workers.</p>
+        <p class="muted small">Local suppliers bring a plant a little; a station nearby and trains from your farms, mines and camps bring far more, and a busy plant expands. Food and furniture a town can't use go by ${B.carFor('food').name.toLowerCase()} or ${B.carFor('furniture').name.toLowerCase()} to other towns down the line.</p>`)}
         <ul class="list picks">${B.INDUSTRIES.filter((it) => !it.makes && !it.venue && !it.civic).map(row).join('')}</ul>
-        <p class="muted small">Local suppliers bring a plant a little; a station nearby and trains from your farms, mines and camps bring far more, and a busy plant expands. Food and furniture a town can't use go by ${B.carFor('food').name.toLowerCase()} or ${B.carFor('furniture').name.toLowerCase()} to other towns down the line.</p>
-        <h4>Entertainment</h4>
-        <p class="muted small">A theatre or arena takes no freight: it brings people into its town by train. More of the travellers on your lines ride there, stations with a train to it see more travellers, and visitors buy tickets.</p>
+        ${head('h4', 'Entertainment', 'about-venues')}
+        ${about('about-venues', `<p class="muted small">A theatre or arena takes no freight: it brings people into its town by train. More of the travellers on your lines ride there, stations with a train to it see more travellers, and visitors buy tickets.</p>`)}
         <ul class="list picks">${B.INDUSTRIES.filter((it) => it.venue).map(row).join('')}</ul>
-        <h4>Public works</h4>
-        <p class="muted small">Crime grows in a town whose newcomers go hungry or whose workers stand idle, and it takes a share of what you earn there (fares, freight and goods) and slows its plants. Feed and employ the town first; a police station halves what is left.</p>
+        ${head('h4', 'Public works', 'about-civic')}
+        ${about('about-civic', `<p class="muted small">Crime grows in a town whose newcomers go hungry or whose workers stand idle, and it takes a share of what you earn there (fares, freight and goods) and slows its plants. Feed and employ the town first; a police station halves what is left.</p>`)}
         <ul class="list picks">${B.INDUSTRIES.filter((it) => it.civic).map(row).join('')}</ul>`;
     }
     if (this.tool === 'survey') return this.surveyPanel();

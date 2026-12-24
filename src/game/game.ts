@@ -646,6 +646,26 @@ export class Game {
     this.emit({ type: 'industryRemoved', id });
   }
 
+  /**
+   * What a farm makes a month now: its own rate, and more if it is fed by a neighbour (a hog farm
+   * by a grain farm or a dairy). Each kind of neighbour counts once.
+   */
+  farmRate(ind: Industry): number { return ind.rate * (1 + this.feedBonus(ind).bonus); }
+
+  /** The neighbours that feed a farm (hogs on corn and skim milk), and how much more they make it. */
+  feedBonus(ind: { kind: B.IndustryKind; x: number; z: number; level?: number; id?: number }): { bonus: number; from: Industry[] } {
+    const feed = B.industryById(ind.kind).feed;
+    if (!feed) return { bonus: 0, from: [] };
+    const half = B.sizeOf(ind.kind) * scaleOf(ind), from: Industry[] = [];
+    let bonus = 0;
+    for (const [kind, add] of Object.entries(feed) as [B.IndustryKind, number][]) {
+      const o = [...this.industries.values()].find((o) => o.kind === kind && o !== ind && o.id !== ind.id
+        && Math.hypot(o.x - ind.x, o.z - ind.z) <= half + B.sizeOf(o.kind) * scaleOf(o) + B.FEED_RANGE);
+      if (o) { bonus += add; from.push(o); }
+    }
+    return { bonus, from };
+  }
+
   /** Industries a station serves (of one cargo, and farms or plants, if asked). */
   industriesAt(st: Station, cargo?: B.Cargo, farms?: boolean): Industry[] {
     const out: Industry[] = [];
@@ -702,7 +722,7 @@ export class Game {
   stopKind(st: Station): StopKind {
     const farms = this.industriesAt(st, undefined, true);
     const has = (c: B.Cargo) => farms.some((f) => cargoOf(f) === c);
-    const g = has('grain'), l = has('livestock');
+    const g = has('grain'), l = has('livestock') || has('hogs');
     return g && l ? 'both' : g ? 'grain' : l ? 'livestock' : has('fish') ? 'fish' : has('coal') ? 'coal' : has('timber') ? 'timber' : 'goods';
   }
 
@@ -792,7 +812,7 @@ export class Game {
       if (noCargo(ind)) continue; // takes no cargo (a venue's visitors come by train: see arrive)
       const ty = typeOf(ind), price = B.CARGO[cargoOf(ind)].price;
       if (isFarm(ind)) {
-        let made = (ind.rate / 30) * dt;
+        let made = (this.farmRate(ind) / 30) * dt;
         ind.month.made += made;
         // Wagons take a share to the nearest plant by road.
         const buyer = this.roadBuyer(ind);
@@ -1045,7 +1065,7 @@ export class Game {
         const makes = isFarm(i) ? (B.STORE_FOOD[ty.makes!] ? 'food' : ty.makes) : ty.product;
         if (makes !== good) continue;
         if (good !== 'coal' && good !== 'timber' && !isFarm(i) && i.town === t.id) continue; // its own
-        rate += isFarm(i) ? i.rate * B.foodPer(ty.makes!) : i.rate * (ty.yield ?? 1);
+        rate += isFarm(i) ? this.farmRate(i) * B.foodPer(ty.makes!) : i.rate * (ty.yield ?? 1);
       }
       if (rate > 0) out.push({ good, rate });
     }

@@ -200,7 +200,20 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #1d1a16; fon
 .panel .picks li.opt.on { border-color: var(--green); box-shadow: 0 0 0 2px rgba(61, 95, 69, 0.35); background: #f2f7ee; }
 .panel .picks li.opt.off { opacity: 0.45; cursor: default; }
 .panel .picks li.opt.locked { opacity: 0.6; }
-.panel .picks li.opt .soon { font: italic 11px var(--sans); color: #8a6a2a; margin-left: 4px; }
+.panel .picks li.opt.compact { display: block; padding: 3px 6px; margin-bottom: 3px; text-align: left; }
+.panel .picks li.opt.compact div.line { display: flex; flex-direction: row; align-items: center; gap: 6px; }
+.panel .picks li.opt.compact div.about { display: block; }
+.panel .picks li.opt.compact .line b { flex: 1; min-width: 0; line-height: 1.2; }
+.panel .picks li.opt.compact .cost { font-size: 11px; font-weight: 600; color: #6b5a40; white-space: nowrap; }
+.panel .picks li.opt.compact .about { margin-top: 3px; }
+.panel .picks li.opt.compact .about small { display: block; }
+.panel .info-btn { flex: none; width: 17px; height: 17px; padding: 0; border-radius: 50%; border: 1px solid #c9b68a; background: #f4ecd8; color: #7a6440;
+  font: italic bold 11px/15px Georgia, serif; cursor: pointer; vertical-align: middle; }
+.panel .info-btn:hover { background: #fff3d6; }
+.panel .info-btn.on { background: var(--green); border-color: var(--green); color: #fff; }
+.panel .with-info { display: flex; align-items: center; gap: 8px; }
+.panel .about p { margin: 2px 0 6px; }
+.panel .picks li.opt .soon { font: italic 11px var(--sans); color: #8a6a2a; margin-left: 4px; white-space: nowrap; }
 .panel .stepper { display: flex; align-items: center; gap: 6px; }
 .panel .stepper b { min-width: 14px; text-align: center; }
 .panel .note { background: #fff3c4; border: 1px solid var(--brass); border-radius: 4px; padding: 5px 8px; font-size: 12px; }

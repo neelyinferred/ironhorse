@@ -119,7 +119,7 @@ export interface CarType {
 export const CAR_TYPES: CarType[] = [
   { id: 'pax', name: 'Passenger car', cost: 6_000, capacity: 40, unit: 'passengers', upkeep: 150 },
   { id: 'diner', name: 'Dining car', cost: 9_000, capacity: 0, unit: 'tables', upkeep: 250, icon: '🍽️', service: true },
-  { id: 'cattle', name: 'Cattle car', cost: 5_500, capacity: 20, unit: 'head of cattle', upkeep: 110, cargo: 'livestock' },
+  { id: 'cattle', name: 'Stock car', cost: 5_500, capacity: 20, unit: 'head', upkeep: 110, icon: '🐄', carries: { livestock: 20, hogs: 30 } },
   { id: 'grain', name: 'Grain car', cost: 5_000, capacity: 30, unit: 'tons of grain', upkeep: 100, cargo: 'grain' },
   { id: 'fish', name: 'Fish car', cost: 5_500, capacity: 30, unit: 'tons of fish', upkeep: 110, cargo: 'fish' },
   { id: 'food', name: 'Food car', cost: 6_500, capacity: 40, unit: 'loads', upkeep: 120, icon: '🧺', carries: { food: 40, produce: 35, milk: 40 } },
@@ -243,11 +243,11 @@ export const BRIDGE_TYPES: BridgeType[] = [
 export const bridgeById = (id: string) => BRIDGE_TYPES.find((b) => b.id === id) ?? BRIDGE_TYPES[0];
 
 // ---- Farms, mines, forests and the plants in town
-export type Cargo = 'grain' | 'livestock' | 'fish' | 'produce' | 'milk' | 'coal' | 'timber' | 'oil' | 'ore' | 'food' | 'furniture' | 'lampoil' | 'steel';
+export type Cargo = 'grain' | 'livestock' | 'hogs' | 'fish' | 'produce' | 'milk' | 'coal' | 'timber' | 'oil' | 'ore' | 'food' | 'furniture' | 'lampoil' | 'steel';
 /** Every cargo, in the order they're listed. */
-export const CARGOS: Cargo[] = ['grain', 'livestock', 'fish', 'produce', 'milk', 'coal', 'timber', 'oil', 'ore', 'food', 'furniture', 'lampoil', 'steel'];
+export const CARGOS: Cargo[] = ['grain', 'livestock', 'hogs', 'fish', 'produce', 'milk', 'coal', 'timber', 'oil', 'ore', 'food', 'furniture', 'lampoil', 'steel'];
 /** What farms, fisheries, mines and logging camps produce (and plants take in). */
-export const RAW: Cargo[] = ['grain', 'livestock', 'fish', 'produce', 'milk', 'coal', 'timber', 'oil', 'ore'];
+export const RAW: Cargo[] = ['grain', 'livestock', 'hogs', 'fish', 'produce', 'milk', 'coal', 'timber', 'oil', 'ore'];
 /**
  * Raw goods (grain, cattle, fish, coal, timber) come in big lots: a farm, ranch, fishery, mine or
  * camp makes a three-car load in a couple of months, so one short train can clear it. Each unit is
@@ -258,6 +258,8 @@ export const CARGO: Record<Cargo, { name: string; unit: string; units: string; i
   // price: what a processor pays for one unit; freight: the railway's rate per unit per mile
   grain: { name: 'Grain', unit: 'ton', units: 'tons', icon: '🌾', price: 45 * RAW_SCALE, freight: 1.0 * RAW_SCALE },
   livestock: { name: 'Cattle', unit: 'head', units: 'head', icon: '🐄', price: 80 * RAW_SCALE, freight: 1.6 * RAW_SCALE },
+  // Hogs from a hog farm: cheaper a head than cattle, and they ride in the same stock cars.
+  hogs: { name: 'Hogs', unit: 'head', units: 'head', icon: '🐖', price: 50 * RAW_SCALE, freight: 1.4 * RAW_SCALE },
   fish: { name: 'Fish', unit: 'ton', units: 'tons', icon: '🐟', price: 50 * RAW_SCALE, freight: 1.5 * RAW_SCALE },
   // Vegetables and fruit from a market garden: eaten as they are (sold to a town's stores) or tinned at a cannery.
   produce: { name: 'Produce', unit: 'ton', units: 'tons', icon: '🥕', price: 40 * RAW_SCALE, freight: 1.3 * RAW_SCALE },
@@ -290,7 +292,7 @@ export const PRODUCTS: Record<Product, { name: string; units: string }> = {
 export const shipped = (p: Product | undefined): p is 'food' | 'furniture' | 'lampoil' | 'steel' => p === 'food' || p === 'furniture' || p === 'lampoil' || p === 'steel';
 export const isEnergy = (p: Product | undefined): p is 'gas' | 'power' => p === 'gas' || p === 'power';
 
-export type IndustryKind = 'grainfarm' | 'ranch' | 'fishery' | 'marketgarden' | 'dairy' | 'coalmine' | 'logging' | 'oilwell' | 'ironmine' | 'mill' | 'packer' | 'creamery' | 'cannery' | 'gasworks' | 'power' | 'furniture' | 'refinery' | 'steelmill' | 'theatre' | 'arena' | 'police';
+export type IndustryKind = 'grainfarm' | 'ranch' | 'hogfarm' | 'fishery' | 'marketgarden' | 'dairy' | 'coalmine' | 'logging' | 'oilwell' | 'ironmine' | 'mill' | 'packer' | 'creamery' | 'cannery' | 'gasworks' | 'power' | 'furniture' | 'refinery' | 'steelmill' | 'theatre' | 'arena' | 'police';
 /**
  * A venue draws people into its town by train. `draw`: its town's stations pull this much more of
  * the travellers boarding elsewhere; `trips`: a station with a train running to it sees this many
@@ -323,6 +325,8 @@ export interface IndustryType {
   rate: number;
   /** Processors: product made from each unit of input. */
   yield?: number;
+  /** Farms fed by a neighbour: this much more output with one of these within FEED_RANGE (wagons cart the feed over). */
+  feed?: Partial<Record<IndustryKind, number>>;
   /** Farms: how well each kind of land suits them (land key -> 0..1.2). */
   land?: Record<string, number>;
   /** Venues (no cargo): how they bring in travellers. `rate` is then seats a month. */
@@ -338,6 +342,9 @@ export const INDUSTRIES: IndustryType[] = [
     land: { plains: 1, bottomland: 1.15, pasture: 0.45, scrub: 0.2 }, blurb: 'Fields of wheat and corn. Best on open plains and river bottomland.' },
   { id: 'ranch', name: 'Cattle ranch', icon: '🐄', cost: 45_000, upkeep: 800, makes: 'livestock', rate: 95 / RAW_SCALE,
     land: { pasture: 1, plains: 0.55, bottomland: 0.6, scrub: 0.45, marsh: 0.2 }, blurb: 'Fenced grazing and a barn. Best on green pasture.' },
+  { id: 'hogfarm', name: 'Hog farm', icon: '🐖', cost: 30_000, upkeep: 550, makes: 'hogs', rate: 120 / RAW_SCALE, size: 2.2, feed: { grainfarm: 0.25, dairy: 0.15 },
+    land: { plains: 1, bottomland: 1, pasture: 1, scrub: 0.85, forest: 0.85, marsh: 0.5 },
+    blurb: 'Pig sheds, muddy pens and a corn crib. Hogs root almost anywhere dry, even in the woods, and need no special site; they fatten best on corn and skim milk, so a grain farm nearby adds 25% and a dairy 15%. Stock cars take them to a meat packing plant or a cannery.' },
   { id: 'fishery', name: 'Fishery', icon: '🐟', cost: 35_000, upkeep: 650, makes: 'fish', rate: 120 / RAW_SCALE, size: 1.25,
     blurb: 'Boats, a wharf and a smokehouse on the shore. Best by open water, near fishing grounds. Fish go to a packing plant (or, from 1870, a cannery), or straight to the stores in town.' },
   { id: 'marketgarden', name: 'Market garden', icon: '🥬', cost: 28_000, upkeep: 500, makes: 'produce', rate: 120 / RAW_SCALE, size: 2.4, nearTown: 4,
@@ -354,13 +361,13 @@ export const INDUSTRIES: IndustryType[] = [
     land: { rock: 1, coal: 0.2 }, blurb: 'Terraced open workings cut into the hillside, a crusher house and heaps of red ore. Dug in rocky highland, best by a known lode. Hoppers or gondolas take the ore to a steel mill.' },
   { id: 'mill', name: 'Flour mill & bakery', icon: '🍞', cost: 70_000, upkeep: 1_200, takes: 'grain', rate: 150 / RAW_SCALE, product: 'food', yield: 1 * RAW_SCALE, products: { grain: 'Bread and flour' },
     blurb: 'Grinds grain and bakes bread for the town. Built in a town.' },
-  { id: 'packer', name: 'Meat packing plant', icon: '🥩', cost: 80_000, upkeep: 1_400, takes: 'livestock', alsoTakes: { fish: 0.5 }, rate: 85 / RAW_SCALE, product: 'food', yield: 2 * RAW_SCALE, products: { livestock: 'Meat', fish: 'Tinned fish' },
-    blurb: 'Turns cattle (and fish) into meat and tinned fish for the town. Built in a town.' },
+  { id: 'packer', name: 'Meat packing plant', icon: '🥩', cost: 80_000, upkeep: 1_400, takes: 'livestock', alsoTakes: { hogs: 0.6, fish: 0.5 }, rate: 85 / RAW_SCALE, product: 'food', yield: 2 * RAW_SCALE, products: { livestock: 'Meat', hogs: 'Pork and bacon', fish: 'Tinned fish' },
+    blurb: 'Turns cattle and hogs (and fish) into meat, bacon and tinned fish for the town. Built in a town.' },
   { id: 'creamery', name: 'Creamery', icon: '🧀', cost: 60_000, upkeep: 1_000, takes: 'milk', rate: 110 / RAW_SCALE, product: 'food', yield: 1.2 * RAW_SCALE, products: { milk: 'Butter and cheese' },
     blurb: 'Churns butter and presses cheese from milk: it takes the churns a dairy farm sends in food cars, not cattle from a ranch. Built in a town.' },
-  { id: 'cannery', name: 'Cannery', icon: '🥫', cost: 90_000, upkeep: 1_400, takes: 'produce', alsoTakes: { fish: 1, livestock: 1.5, milk: 0.8 }, rate: 120 / RAW_SCALE, product: 'food', yield: 1.6 * RAW_SCALE, year: 1870,
-    products: { produce: 'Tinned vegetables and fruit', fish: 'Tinned fish', livestock: 'Corned beef', milk: 'Condensed milk' },
-    blurb: 'Steam retorts seal vegetables, fruit, fish, beef and milk into tins. It takes nearly anything a farm sends and gets more food from it than any other plant. Built in a town.' },
+  { id: 'cannery', name: 'Cannery', icon: '🥫', cost: 90_000, upkeep: 1_400, takes: 'produce', alsoTakes: { fish: 1, livestock: 1.5, hogs: 1, milk: 0.8 }, rate: 120 / RAW_SCALE, product: 'food', yield: 1.6 * RAW_SCALE, year: 1870,
+    products: { produce: 'Tinned vegetables and fruit', fish: 'Tinned fish', livestock: 'Corned beef', hogs: 'Tinned ham', milk: 'Condensed milk' },
+    blurb: 'Steam retorts seal vegetables, fruit, fish, beef, ham and milk into tins. It takes nearly anything a farm sends and gets more food from it than any other plant. Built in a town.' },
   { id: 'gasworks', name: 'Gasworks', icon: '🔥', cost: 55_000, upkeep: 700, takes: 'coal', alsoTakes: { oil: 1.25 }, rate: 120 / RAW_SCALE, product: 'gas', yield: 0.5 * RAW_SCALE,
     blurb: 'Bakes coal into gas for street lamps and parlour lights, stored in a round gasholder; crude oil enriches it too. Gas can meet up to half a town\'s need for energy; a lit town grows a little faster. Built in a town.' },
   { id: 'power', name: 'Power station', icon: '⚡', cost: 120_000, upkeep: 1_600, takes: 'coal', alsoTakes: { oil: 1.5 }, rate: 150 / RAW_SCALE, product: 'power', yield: 1 * RAW_SCALE, year: 1882,
@@ -417,6 +424,8 @@ export const STORE_FOOD: Partial<Record<Cargo, { food: number; price: number }>>
 export const foodPer = (c: Cargo) => STORE_FOOD[c]?.food ?? 1;
 /** A market garden carts this share of its harvest straight to its town's market (as much as the town still wants). */
 export const GARDEN_LOCAL = 0.4;
+/** A feeding neighbour counts if its land comes this close (miles) to the farm's. */
+export const FEED_RANGE = 4;
 /** A raw-material site of the right kind nearby: up to this much more (times its richness). */
 export const DEPOSIT_BONUS = 0.5;
 /** Which kind of site helps the farm that makes this: dairy herds graze the same rich pasture as beef cattle. */

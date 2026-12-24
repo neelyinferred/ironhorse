@@ -77,7 +77,7 @@ function carSvg(id: string, livery: number, cargo: B.Cargo | 'pax' | null, fill:
     case 'cattle': {
       let slats = '';
       for (let k = 0; k < 5; k++) slats += rect(4, 13 + k * 3, w - 8, 1.1, C.cattleDark);
-      const stock = fill > 0.01 ? Array.from({ length: Math.round(fill * 6) }, (_, k) => `<ellipse cx="${9 + k * 7.6}" cy="20" rx="3" ry="2.2" fill="${C.hide}" opacity="0.9"/>`).join('') : '';
+      const stock = fill > 0.01 ? Array.from({ length: Math.round(fill * 6) }, (_, k) => `<ellipse cx="${9 + k * 7.6}" cy="20" rx="3" ry="2.2" fill="${cargo === 'hogs' ? '#e9b0a2' : C.hide}" opacity="0.9"/>`).join('') : '';
       return { w, body: `<path d="M2,12 L${w / 2},7 L${w - 2},12 Z" fill="${C.roof}"/>` + rect(3, 12, w - 6, 16, C.cattle) + stock + slats + rect(w / 2 - 5, 13, 10, 14, C.cattleDark, 'opacity="0.5"') + under(w) };
     }
     case 'grain':

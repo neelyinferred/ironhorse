@@ -1064,6 +1064,92 @@ function dairyFarm(hm: HeightField, ind: Industry, g: THREE.Group, rand: () => n
   });
 }
 
+/** A hog farm: low pig sheds opening onto muddy pens, a slatted corn crib, the farmhouse, and pigs rooting about. */
+function hogFarm(hm: HeightField, ind: Industry, g: THREE.Group, rand: () => number, anims: Anim[]) {
+  const half = B.sizeOf('hogfarm');
+  // Three pens side by side, south of the sheds.
+  const PV0 = -0.35, PV1 = 1.75, pens: [number, number][] = [[-1.65, -0.58], [-0.52, 0.52], [0.58, 1.65]];
+  const grass = new THREE.Color(0x8aa65a), trod = new THREE.Color(0x9a9a5c), mud = new THREE.Color(0x6e5338), out = new THREE.Color();
+  g.add(drape(hm, ind, half, (u, v) => {
+    const uh = u * half, vh = v * half, n = Math.sin(uh * 11 + vh * 7) * 0.5 + Math.sin(uh * 5 - vh * 13) * 0.5;
+    const inPen = vh > PV0 && vh < PV1 && uh > -1.65 && uh < 1.65;
+    if (inPen) return out.copy(mud).offsetHSL(0, 0, n * 0.04 + (n > 0.6 ? -0.05 : 0)); // wallows
+    const yard = vh > -1.9 && vh < PV0 + 0.1 && Math.abs(uh) < 1.9;
+    return out.copy(yard ? trod : grass).offsetHSL(0, 0, n * 0.025);
+  }));
+  // Plank fences round each pen: posts and one rail, following the ground.
+  const fence = (u0: number, v0: number, u1: number, v1: number) => {
+    const len = Math.hypot(u1 - u0, v1 - v0), n = Math.max(1, Math.round(len / 0.35));
+    for (let i = 0; i <= n; i++) {
+      const u = u0 + ((u1 - u0) * i) / n, v = v0 + ((v1 - v0) * i) / n;
+      box(g, 0.03, 0.13, 0.03, WOODC, u, groundAt(hm, ind, u, v), v);
+      if (i === n) break;
+      const ua = u, va = v, ub = u0 + ((u1 - u0) * (i + 1)) / n, vb = v0 + ((v1 - v0) * (i + 1)) / n;
+      const ya = groundAt(hm, ind, ua, va) + 0.09, yb = groundAt(hm, ind, ub, vb) + 0.09;
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.05, Math.hypot(ub - ua, vb - va, yb - ya)), mat(0x7a5e42));
+      rail.position.set((ua + ub) / 2, (ya + yb) / 2, (va + vb) / 2); rail.lookAt(ub, yb, vb); rail.castShadow = true;
+      g.add(rail);
+    }
+  };
+  for (const [u0, u1] of pens) { fence(u0, PV1, u1, PV1); fence(u0, PV0, u0, PV1); fence(u1, PV0, u1, PV1); }
+  // Pig sheds along the top of the pens: low and long, weathered boards, doors into each pen.
+  for (const [u0, u1] of pens) {
+    const cu = (u0 + u1) / 2, w = u1 - u0 - 0.06, sv = PV0 - 0.24, y = groundAt(hm, ind, cu, sv) - 0.03;
+    // Built along x in its own frame, ridge down its length, then turned so its doors face the pens.
+    const shed = new THREE.Group();
+    box(shed, 0.46, 0.22, w, 0x8f7d64, 0, 0, 0);
+    gable(shed, 0.46, w, 0.22, 0.12, 0x6a5f57, 0, 0, 0);
+    for (const k of [-0.3, 0, 0.3]) box(shed, 0.01, 0.13, 0.1, 0x2e2620, 0.235, 0, k * w);
+    shed.position.set(cu, y, sv); shed.rotation.y = -Math.PI / 2;
+    g.add(shed);
+  }
+  // A water trough in each pen.
+  for (const [u0, u1] of pens) { const tu = (u0 + u1) / 2 + 0.2, tv = PV0 + 0.35, ty = groundAt(hm, ind, tu, tv); box(g, 0.3, 0.05, 0.08, 0x4e4038, tu, ty, tv); box(g, 0.26, 0.01, 0.05, 0x5d7f8a, tu, ty + 0.045, tv); }
+  // Corn crib: narrow, slatted, golden ears showing between the boards.
+  const cu = 1.55, cv = -1.4, cy = groundAt(hm, ind, cu, cv) - 0.02;
+  box(g, 0.24, 0.5, 0.7, 0xd8a62e, cu, cy, cv);
+  for (let k = 0; k < 6; k++) box(g, 0.27, 0.04, 0.73, 0x9a7a50, cu, cy + 0.02 + k * 0.09, cv);
+  for (const e of [-0.36, 0.36]) box(g, 0.27, 0.5, 0.03, 0x9a7a50, cu, cy, cv + e);
+  gable(g, 0.3, 0.76, 0.5, 0.16, ROOF, cu, cy, cv);
+  // Farmhouse and a red barn for the feed and the boar.
+  house(g, -1.45, groundAt(hm, ind, -1.45, -1.45), -1.45);
+  barn(g, 0.45, groundAt(hm, ind, 0.45, -1.45) - 0.02, -1.45, Math.PI / 2);
+  // Pigs: pink, black, or black with a white band, rooting about their pens.
+  for (let i = 0; i < 15; i++) {
+    const [u0, u1] = pens[i % 3];
+    const lo = { u: u0 + 0.12, v: PV0 + 0.12 }, hi = { u: u1 - 0.12, v: PV1 - 0.12 };
+    const pig = new THREE.Group();
+    const r = rand(), skin = r < 0.6 ? 0xe9b0a2 : 0x2a2422;
+    box(pig, 0.085, 0.065, 0.15, skin, 0, 0.035, 0);
+    if (r >= 0.6 && r < 0.85) box(pig, 0.09, 0.07, 0.04, 0xeeeae4, 0, 0.033, 0.035); // a white saddle
+    box(pig, 0.065, 0.06, 0.05, skin, 0, 0.04, 0.095);
+    box(pig, 0.035, 0.03, 0.02, 0xd98f84, 0, 0.045, 0.125); // snout
+    for (const [lx, lz] of [[-0.03, -0.05], [0.03, -0.05], [-0.03, 0.05], [0.03, 0.05]]) box(pig, 0.02, 0.035, 0.02, skin, lx, 0, lz);
+    const pu = lo.u + rand() * (hi.u - lo.u), pv = lo.v + rand() * (hi.v - lo.v);
+    pig.position.set(pu, groundAt(hm, ind, pu, pv), pv);
+    pig.rotation.y = rand() * Math.PI * 2;
+    g.add(pig);
+    const rr = mulberry32(ind.id * 173 + i);
+    let tu = pu, tv = pv, wait = rr() * 6;
+    anims.push((_t, dt) => {
+      if (wait > 0) { wait -= dt; return; }
+      const du = tu - pig.position.x, dv = tv - pig.position.z, d = Math.hypot(du, dv);
+      if (d < 0.02) {
+        wait = 2 + rr() * 7;
+        tu = Math.max(lo.u, Math.min(hi.u, pig.position.x + (rr() - 0.5) * 0.8));
+        tv = Math.max(lo.v, Math.min(hi.v, pig.position.z + (rr() - 0.5) * 0.8));
+        return;
+      }
+      const step = Math.min(d, 0.07 * dt);
+      pig.position.x += (du / d) * step; pig.position.z += (dv / d) * step;
+      pig.position.y = groundAt(hm, ind, pig.position.x, pig.position.z);
+      let turn = Math.atan2(du, dv) - pig.rotation.y;
+      turn = Math.atan2(Math.sin(turn), Math.cos(turn));
+      pig.rotation.y += Math.max(-dt * 3, Math.min(dt * 3, turn));
+    });
+  }
+}
+
 /** A creamery: a whitewashed works with a ventilator ridge, a loading dock of churns, a cheese wheel over the door. */
 function creamery(hm: HeightField, ind: Industry, g: THREE.Group) {
   const y = plinth(hm, ind, g, 2.0, 1.3);
@@ -1177,6 +1263,7 @@ export class IndustryView {
     else if (ind.kind === 'arena') arena(hm, ind, body, rand, anims);
     else if (ind.kind === 'marketgarden') marketGarden(hm, ind, body, rand);
     else if (ind.kind === 'dairy') dairyFarm(hm, ind, body, rand, anims);
+    else if (ind.kind === 'hogfarm') hogFarm(hm, ind, body, rand, anims);
     else if (ind.kind === 'creamery') creamery(hm, ind, body);
     else if (ind.kind === 'cannery') cannery(hm, ind, body);
     else if (ind.kind === 'police') policeStation(hm, ind, body, anims);

@@ -17,7 +17,7 @@ export interface FarmSetup {
  * A plant in a town and a farm out in the country that a straight line can join: the farm's
  * station within reach of the farm, the town's within reach of the plant. Biggest towns first.
  */
-const PLANT_FOR: Partial<Record<B.IndustryKind, B.IndustryKind>> = { grainfarm: 'mill', ranch: 'packer', coalmine: 'gasworks', logging: 'furniture', oilwell: 'refinery', ironmine: 'steelmill' };
+const PLANT_FOR: Partial<Record<B.IndustryKind, B.IndustryKind>> = { grainfarm: 'mill', ranch: 'packer', hogfarm: 'packer', coalmine: 'gasworks', logging: 'furniture', oilwell: 'refinery', ironmine: 'steelmill' };
 
 export function findFarmSetup(g: Game, farmKind: B.IndustryKind = 'grainfarm', skip: Set<number> = new Set(), plantKind: B.IndustryKind = PLANT_FOR[farmKind]!, minSuit = 0.6): FarmSetup {
   const towns = [...g.world.towns].filter((t) => !skip.has(t.id)).sort((a, b) => b.pop - a.pop);
