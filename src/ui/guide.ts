@@ -1,3 +1,4 @@
+import { helpText } from './help';
 import type { Game } from '../game/game';
 import * as B from '../game/balance';
 import { isFarm, noCargo } from '../game/industry';
@@ -11,6 +12,8 @@ interface Step {
   phase: string;
   title: string;
   text: string;
+  /** Where the Player's Guide says more. */
+  more?: string;
   /** Done already? Then the guide moves on by itself. */
   done?: (g: Game) => boolean;
 }
@@ -19,32 +22,32 @@ const fares = (g: Game) => (g.books.open.fares ?? 0) > 0 || g.books.months.some(
 const townStations = (g: Game) => [...g.stations.values()].filter((s) => s.towns.length).length;
 
 const STEPS: Step[] = [
-  { phase: 'Your first line', title: 'Welcome aboard',
+  { phase: 'Your first line', title: 'Welcome aboard', more: 'screen',
     text: 'Look around first: drag to pan, right-drag to turn, scroll to zoom. The number under each town is its people: bigger towns send more passengers. Two good-sized towns not too far apart make a fine first line.' },
-  { phase: 'Your first line', title: 'Lay some track',
+  { phase: 'Your first line', title: 'Lay some track', more: 'laying-track',
     text: 'Press <kbd>R</kbd> (<b>Tracks</b>) and pick <b>Lay Track</b>. Click near one town to start, then click again toward the other; keep clicking to carry on. Hover first to see the cost: hills, forest and rivers cost more. Right-click or <kbd>Esc</kbd> stops.',
     done: (g) => g.net.edges.size > 0 },
-  { phase: 'Your first line', title: 'A station at each end',
+  { phase: 'Your first line', title: 'A station at each end', more: 'stations',
     text: 'Press <kbd>S</kbd> (<b>Station</b>) and click your track near a town. The circle shows which towns it will serve. Build one near each town you joined.',
     done: (g) => townStations(g) >= 2 },
-  { phase: 'Your first line', title: 'Buy a train',
+  { phase: 'Your first line', title: 'Buy a train', more: 'trains',
     text: 'Press <kbd>T</kbd> and choose <b>New train</b>. Click your stations on the map to make its route, pick an engine, and add a few <b>passenger cars</b> with <b>+</b>. Then press <b>Buy train</b> at the bottom of the panel: the guide moves on once it\'s running. (A faster engine earns higher fares; a stronger one pulls more cars.)',
     done: (g) => g.trains.size > 0 },
-  { phase: 'Your first line', title: 'Watch it run',
+  { phase: 'Your first line', title: 'Watch it run', more: 'fares',
     text: 'Click your train to follow its trip. Fares are paid when it arrives, more for longer and quicker journeys, and the balance at the top goes up as each train pulls in.',
     done: fares },
-  { phase: 'Your first line', title: 'Keep an eye on demand',
+  { phase: 'Your first line', title: 'Keep an eye on demand', more: 'stations#passengers',
     text: 'Click a station to see how many are waiting and how fast new travellers arrive. A crowded platform wants more cars or a second train; an empty one, fewer. Click the balance (or <kbd>F</kbd>) for the finance report, and borrow from the bank there if you run short. Click the population beside it (or <kbd>P</kbd>) to see how the towns are growing, and why.' },
-  { phase: 'Farms and food', title: 'Feed a town',
+  { phase: 'Farms and food', title: 'Feed a town', more: 'freight-sources',
     text: 'Towns grow when they\'re well fed. Press <kbd>C</kbd> (<b>Commodities</b>) and build a <b>grain farm</b> or <b>cattle ranch</b> on good land (the tooltip shows how good), or a <b>fishery</b> on a shore.',
     done: (g) => [...g.industries.values()].some(isFarm) },
-  { phase: 'Farms and food', title: 'Something to make the food',
+  { phase: 'Farms and food', title: 'Something to make the food', more: 'plants',
     text: 'Build a <b>flour mill &amp; bakery</b> (for grain) or a <b>meat packing plant</b> (for cattle and fish) in a town. Wagons bring it a little from your farms by road, and local farmers a little more.',
     done: (g) => [...g.industries.values()].some((i) => !isFarm(i) && !noCargo(i)) },
-  { phase: 'Farms and food', title: 'Bring it in by rail',
-    text: 'A train carries far more. Put a <b>freight stop</b> by the farm (pick it in the <b>Station</b> panel; it can go close to other stations) and a station in the plant\'s town, then run a train with the right cars: grain cars, cattle cars or fish cars.',
+  { phase: 'Farms and food', title: 'Bring it in by rail', more: 'freight-stops',
+    text: 'A train carries far more. Put a <b>freight stop</b> by the farm (pick it in the <b>Station</b> panel; it can go close to other stations) and a station in the plant\'s town, then run a train with the right cars: grain cars, stock cars or fish cars.',
     done: (g) => [...g.trains.values()].some((t) => t.consist.some((c) => !B.isPaxCar(B.carById(c)) && B.carById(c).cargo !== 'food')) },
-  { phase: 'Farms and food', title: 'Watch it grow',
+  { phase: 'Farms and food', title: 'Watch it grow', more: 'towns',
     text: 'Click the plant to see how busy it is and where its supplies come from; a busy plant expands. Click its town to see how well fed it is. Food the town can\'t eat can go by <b>food car</b> to feed other towns on your lines, and a town with no food plant of its own pays a premium for it.' },
 ];
 
@@ -107,7 +110,7 @@ export class Guide {
     this.card.innerHTML = `
       <div class="guide-head"><span>${s.phase} &middot; ${n} of ${inPhase.length}</span><button class="mini" data-guide="hide" title="Hide the guide">&times;</button></div>
       <h4>${s.title}</h4>
-      <p>${s.text}</p>
+      <p>${s.text}${s.more ? ` ${helpText(s.more, 'Read more ›')}` : ''}</p>
       <div class="guide-foot">${s.done ? '<small class="muted">Ticks itself off when you\'ve done it.</small>' : '<span></span>'}
         <span>${this.step > 0 ? '<button class="btn small" data-guide="back">Back</button>' : ''}<button class="btn small primary" data-guide="next">${this.step === STEPS.length - 1 ? 'Done' : 'Next'}</button></span></div>`;
     if (prevPhase !== null) { this.card.classList.remove('pulse'); void this.card.offsetWidth; this.card.classList.add('pulse'); }

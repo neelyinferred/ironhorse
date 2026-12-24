@@ -1,3 +1,4 @@
+import { help, helpText } from './help';
 import { consistViewHtml, consistStripHtml } from './consistView';
 import { popChartHtml, chartIndexAt } from './popChart';
 import * as THREE from 'three';
@@ -986,7 +987,7 @@ export class Controller {
     if (t.state !== 'running' || t.waitSince === null || t.pushing || t.at.station === null || t.at.station === t.target) return '';
     const st = this.game.stations.get(t.at.station);
     if (!st) return '';
-    return `<div class="row"><button class="btn" data-act="reverse-train" data-id="${t.id}" title="The engine pushes it back the way it came; it carries on to its next stop once the way is clear">&#8630; Back up to ${escapeHtml(st.name)}</button></div>`;
+    return `<div class="row"><button class="btn" data-act="reverse-train" data-id="${t.id}" title="The engine pushes it back the way it came; it carries on to its next stop once the way is clear">&#8630; Back up to ${escapeHtml(st.name)}</button>${helpText('traffic#jams', 'Why is it stuck?')}</div>`;
   }
 
   /** A mine's aerial tramway: the one it has, or the freight stops it could string one down to. */
@@ -996,11 +997,11 @@ export class Controller {
     const to = ind.tram && g.stations.get(ind.tram.stationId);
     const opts = g.tramOptions(ind).slice(0, 3);
     const btns = opts.map((o) => `<button class="btn" data-act="build-tram" data-id="${ind.id}" data-st="${o.st.id}" ${o.plan.cost > g.money ? 'disabled' : ''}>${ind.tram ? 'Move it to' : 'Tramway to'} ${escapeHtml(o.st.name)} &middot; ${o.plan.len.toFixed(1)} mi &middot; ${fmtMoney(o.plan.cost)}</button>`).join('');
-    if (to) return `<h4>Aerial tramway</h4>
+    if (to) return `<h4>Aerial tramway ${help('freight-sources#tramways')}</h4>
       <p class="small">Buckets carry the ${c} ${ind.tram!.len.toFixed(1)} mi ${ind.tram!.drop >= 0 ? 'down' : 'across'} to <span class="clickable" data-act="select-station" data-id="${to.id}">${escapeHtml(to.name)}</span>, where it loads as if the mine stood by the track. <span class="muted">${fmtMoney(Math.round(ind.tram!.len * B.TRAM_UPKEEP))} a month.</span></p>
       <div class="row wrap">${btns}<button class="btn danger" data-act="remove-tram" data-id="${ind.id}">Take it down</button></div>`;
     const now = g.stationsFor(ind);
-    return `<h4>Aerial tramway</h4>
+    return `<h4>Aerial tramway ${help('freight-sources#tramways')}</h4>
       <p class="small muted">${now.length ? `It already loads at ${now.map((x) => escapeHtml(x.name)).join(', ')}. ` : 'No track can climb up here? '}String a cable of ore buckets down to a freight stop up to ${B.TRAM_MAX} mi away${opts.length ? '' : ': none in reach yet, so build one on a line below first'}. ${fmtMoney(Math.round(B.TRAM_UPKEEP))} a month a mile.</p>
       ${opts.length ? `<div class="row wrap">${btns}</div>` : ''}`;
   }
@@ -1024,7 +1025,7 @@ export class Controller {
       .map((t) => this.stoppingHtml(t, st)).join('');
     const kind = g.stopKind(st);
     const what = kind === 'grain' ? 'Grain elevator' : kind === 'livestock' ? 'Stock pens' : kind === 'both' ? 'Grain elevator and stock pens' : kind === 'fish' ? 'Fish house' : kind === 'coal' ? 'Coal tipple' : kind === 'timber' ? 'Log dock' : 'Goods dock';
-    return `<h3>${escapeHtml(st.name)}</h3>
+    return `<h3>${escapeHtml(st.name)} ${help('freight-stops')}</h3>
       <p class="muted">${what}: a freight stop. Trains load and unload freight here; no passengers.</p>
       ${g.stationDouble(st) ? `<dl><dt>Platform tracks</dt><dd>${g.stationTracks(st)} of ${B.MAX_PLATFORM_TRACKS}</dd></dl>` : ''}
       <h4>Businesses served</h4>
@@ -1076,7 +1077,7 @@ export class Controller {
         return `<div class="split"><i class="rail" style="width:${(f.rail / tot) * 100}%"></i><i class="road" style="width:${(f.road / tot) * 100}%"></i><i class="local" style="width:${(f.local / tot) * 100}%"></i></div>
           <p class="small"><span class="key rail"></span>by train ${r(f.rail)} &middot; <span class="key road"></span>by wagon ${r(f.road)} &middot; <span class="key local"></span>sold off cheap ${r(f.local)}</p>`;
       })() : fl.none;
-      return `<h3>${ty.icon} ${ty.name}</h3>
+      return `<h3>${ty.icon} ${ty.name} ${help(`freight-sources#${ind.kind}`)}</h3>
         <p class="tone-${st.tone}"><b>${st.label}</b></p>
         <dl><dt>${verb}</dt><dd>${r(g.farmRate(ind))} ${c.units} a month${this.levelTag(ind)}${this.feedNote(ind)}</dd>
         <dt>Waiting for a train</dt><dd>${r(ind.stock)} ${c.units} <small class="muted">(stores ${r(ind.rate * B.FARM_STORE_MONTHS)})</small></dd>
@@ -1126,7 +1127,7 @@ export class Controller {
       : prod === 'furniture' || prod === 'steel'
         ? `${where} buys up to ${Math.round(B.LOCAL_GOODS_SHARE * 100)}% of what it makes${prod === 'steel' ? ' to build with' : ''}; the rest waits for a ${car} to carry it to other towns on the line (full price). If none comes and the store fills, ${where} buys that too, and any it can't use sells for ${Math.round(B.FOOD_GLUT * 100)}%.`
         : `It burns only what ${where} uses: ${prod === 'gas' ? `gas can meet up to ${Math.round(B.GAS_SHARE * 100)}% of a town's energy (a power station, from ${B.industryById('power').year}, can meet all of it)` : 'power can meet all of a town\'s energy, and a gasworks makes up any shortfall'}. A lit town grows faster, and wants more as it grows.`;
-    return `<h3>${ty.icon} ${ty.name}</h3>
+    return `<h3>${ty.icon} ${ty.name} ${help(`plants#${ind.kind}`)}</h3>
       <p class="tone-${st.tone}"><b>${st.label}</b>${town ? ` &middot; ${escapeHtml(town.name)}` : ''}</p>
       <dl><dt>Takes</dt><dd>${[ty.takes!, ...sides].map((k) => {
         const makers = B.INDUSTRIES.filter((it) => it.makes === k);
@@ -1174,7 +1175,7 @@ export class Controller {
     const fill = Math.round(ind.use * 100);
     const profit = (ind.lastIncome ?? ind.income) - (ind.lastCosts ?? ind.costs);
     const link = (s: { id: number; name: string }) => `<span class="clickable" data-act="select-station" data-id="${s.id}">${escapeHtml(s.name)}</span>`;
-    return `<h3>${ty.icon} ${ty.name}</h3>
+    return `<h3>${ty.icon} ${ty.name} ${help('venues')}</h3>
       <p class="tone-${st.tone}"><b>${st.label}</b>${town ? ` &middot; ${escapeHtml(town.name)}` : ''}</p>
       <dl><dt>Seats</dt><dd>${r(ind.rate)} a month${this.levelTag(ind)} &middot; ${fmtMoney(ve.ticket)} a ticket</dd>
       <dt>Visitors</dt><dd>${last ? `${r(last.made)} last month` : '&ndash;'} <small class="muted">${r(ind.month.made)} so far this month</small></dd>
@@ -1200,7 +1201,7 @@ export class Controller {
     const g = this.game, ty = typeOf(ind);
     const town = ind.town !== undefined ? g.world.towns[ind.town - 1] : undefined;
     const c = town ? g.crimeCauses(town) : null;
-    return `<h3>${ty.icon} ${ty.name}</h3>
+    return `<h3>${ty.icon} ${ty.name} ${help('towns#crime')}</h3>
       <p>${town ? escapeHtml(town.name) : ''}</p>
       <dl>${town && c ? `<dt>Crime</dt><dd>${this.crimeLabel(town)}</dd>
         <dt>Without it</dt><dd>${Math.round((c.target / (1 - B.CRIME_POLICE)) * 100)}% <small class="muted">it would head for</small></dd>` : ''}
@@ -1255,7 +1256,7 @@ export class Controller {
     const room = !!block && block.startsWith('No room');
     const both = price + this.game.moveCost(ind);
     const upkeep = typeOf(ind).upkeep * B.levelUpkeep(lvl + 1) + (ind.lift ? Math.round(ind.lift.len * B.LIFT_UPKEEP) : 0);
-    return `<h4>${label}</h4><p class="small">${gain} Running costs ${fmtMoney(upkeep)}/mo.</p>
+    return `<h4>${label} ${help(typeOf(ind).makes ? 'freight-sources#upgrades' : 'plants#busy')}</h4><p class="small">${gain} Running costs ${fmtMoney(upkeep)}/mo.</p>
       <div class="row"><button class="btn" data-act="upgrade-industry" data-id="${ind.id}" ${why ? `disabled title="${escapeHtml(why)}"` : ''}>${label} &middot; ${fmtMoney(price)}</button>
       ${room ? `<button class="btn" data-act="move-upgrade" data-id="${ind.id}" ${both > this.game.money ? 'disabled' : ''}>Move &amp; upgrade &middot; ${fmtMoney(both)}</button>` : ''}</div>
       ${block ? `<p class="muted small">${escapeHtml(block)}${room ? '. Move it somewhere with room and upgrade it there in one go.' : ''}</p>` : ''}`;
@@ -1285,7 +1286,7 @@ export class Controller {
     const reliefNote = relief >= 0.01
       ? `<p class="small relief">🧺 Food brought by train earns <b>+${Math.round(relief * 100)}%</b> here: the town's own plants made ${home ? `only ${home}%` : 'none'} of the food it ate last month.</p>`
       : `<p class="muted small">🧺 This town feeds itself, so food brought by train earns no premium here.</p>`;
-    return `<h4>Demand <small class="muted">supplied, and the price now</small></h4>
+    return `<h4>Demand <small class="muted">supplied, and the price now</small> ${help('towns#needs')}</h4>
       <table class="demand">${rows}</table>${reliefNote}
       <p class="muted small">Supplied against what the town wants a month (the mark is 100%). Short of a good, it pays up to ${Math.round(B.PRICE_SCARCE * 100)}% more; past 100% it's a glut, and the price falls, to as little as ${Math.round(B.PRICE_FLOOR * 100)}%. A town that can't feed itself pays up to ${Math.round(B.FOOD_RELIEF * 100)}% more again for food that comes by train.</p>`;
   }
@@ -1390,8 +1391,8 @@ export class Controller {
     const list = this.draftList();
     const cap = list.reduce((a, c) => a + (B.isPaxCar(B.carById(c)) ? B.carById(c).capacity : 0), 0);
     const upkeep = eng.upkeep + list.reduce((a, c) => a + B.carById(c).upkeep, 0);
-    return `<h4>Engine</h4><ul class="list picks">${engines}</ul>
-      <h4>Cars</h4><ul class="list picks">${cars}</ul>
+    return `<h4>Engine ${help('trains#engines')}</h4><ul class="list picks">${engines}</ul>
+      <h4>Cars ${help('trains#cars')}</h4><ul class="list picks">${cars}</ul>
       ${this.consistNote ? `<p class="note">${this.consistNote}</p>` : ''}
       ${total ? '' : '<p class="note">No cars yet: add passenger or freight cars with +.</p>'}
       <p class="muted">Carries ${[cap ? `${cap} passengers${list.includes('diner') ? ` (and a dining car: fares +${Math.round(B.DINER_FARE * 100)}%)` : ''}` : '',
@@ -1466,14 +1467,14 @@ export class Controller {
 
   private surveyPanel(): string {
     const g = this.game, sv = g.survey;
-    const intro = `<h3>Survey</h3>
+    const intro = `<h3>Survey ${help('survey')}</h3>
       <p class="muted">Click where a new line should start, then where it should end. A survey party walks the ground and reports back the cheapest route to build, the flattest (quickest to run) and, where hills stand in the way, a route through them.</p>
       <p class="muted small">${fmtMoney(B.SURVEY_BASE)} plus ${fmtMoney(B.SURVEY_PER_UNIT)} a mile as the crow flies. The party is out for a month, and reports up to ${MAX_ROUTES} routes.</p>`;
     if (this.surveyStart) return `${intro}<p><b>Now click where the line should end.</b> Right-click or Esc to start again.</p>`;
     if (!sv) return intro;
     if (!g.surveyDone()) {
       const left = Math.max(1, Math.ceil(sv.ready - g.day)), pct = Math.min(100, ((g.day - sv.began) / (sv.ready - sv.began || 1)) * 100);
-      return `<h3>Survey</h3>
+      return `<h3>Survey ${help('survey')}</h3>
         <p>The survey party is out, flagging the line as it goes. Report due in <b>${left} day${left === 1 ? '' : 's'}</b>.</p>
         <div class="survey-progress"><i style="width:${pct.toFixed(0)}%"></i></div>
         <p class="muted small">Click two new points to send the party somewhere else instead.</p>
@@ -1512,7 +1513,7 @@ export class Controller {
         <ul class="list picks">${opts.join('')}</ul>`;
     }
     const why = q.why ?? (total > g.money ? 'Not enough money' : '');
-    return `<h3>Survey report</h3>
+    return `<h3>Survey report ${help('survey')}</h3>
       <p class="muted small">Days each way: a Light 4-4-0 with three cars. A route that passes a town has room for a station on the way.</p>
       <ul class="list picks">${rows}</ul>
       ${bridges}
@@ -1564,7 +1565,7 @@ export class Controller {
       const why = d.length < 2 ? `Click ${d.length ? 'one more station' : 'at least two stations'} on the map to make a route.`
         : broken ? 'Connect the legs marked with &#9888; first.'
         : !editing && !this.draftTotal() ? 'Add at least one car.' : '';
-      return `<h3>${editing ? `Edit route: ${escapeHtml(editing.name)}` : 'New train'}</h3>
+      return `<h3>${editing ? `Edit route: ${escapeHtml(editing.name)}` : 'New train'} ${help('routes')}</h3>
         ${this.nameField(editing ? editing.name : g.nextTrainName())}
         <p class="muted">${hint}</p>
         <ol class="route-edit">${rows || '<li class="muted">No stops yet</li>'}</ol>
@@ -1575,7 +1576,7 @@ export class Controller {
     }
     if (this.tool === 'station' && this.movingStop !== null) {
       const st = this.game.stations.get(this.movingStop);
-      if (st) return `<h3>Move ${escapeHtml(st.name)}</h3>
+      if (st) return `<h3>Move ${escapeHtml(st.name)} ${help('freight-stops#moving')}</h3>
         <p class="muted">Click a spot on its track, up to ${B.STOP_MOVE_MAX} mi either way, to move it there for ${fmtMoney(this.game.stopMoveCost(st))}. The ring shows the farms and plants it would reach.</p>
         <p class="muted small">Its name, its trains and its records go with it. Trains on their way to it run on to the new spot.</p>
         <div class="row"><button class="btn" data-act="cancel-move-stop">Cancel</button></div>`;
@@ -1585,7 +1586,7 @@ export class Controller {
         { name: '&#128649; Station', sub: `${fmtMoney(B.STATION_COST)} &middot; ${fmtMoney(B.STATION_MAINT)}/mo &middot; passengers from towns within ${B.CATCHMENT} mi, and freight`, blurb: `Stations keep ${B.MIN_STATION_GAP} mi apart, so each has its own towns.` },
         { name: '&#127806; Freight stop', sub: `${fmtMoney(B.FREIGHT_STOP_COST)} &middot; ${fmtMoney(B.FREIGHT_STOP_MAINT)}/mo &middot; freight only, from farms, mines and camps within ${B.STOP_REACH} mi`, blurb: `A loading dock out in the country: a grain elevator, stock pens, a coal tipple or a log dock. No passengers, so it can go as close as ${B.FREIGHT_STOP_GAP} mi to another stop.` },
       ].map((o, i) => `<li class="opt ${this.freightStop === (i === 1) ? 'on' : ''}" data-act="pick-stop" data-id="${i}"><div><b>${o.name}</b><small>${o.sub}</small><small>${o.blurb}</small></div></li>`).join('');
-      return `<h3>Build</h3><ul class="list picks">${opts}</ul>
+      return `<h3>Build ${help('stations')}</h3><ul class="list picks">${opts}</ul>
         <p class="muted small">Click on your track to build. Stations and stops can't sit on a junction.</p>`;
     }
     if ((this.tool === 'commodities' || this.tool === 'industry') && this.moving) {
@@ -1604,7 +1605,7 @@ export class Controller {
       const kMoney = (n: number) => (n >= 1000 ? `$${+(n / 1000).toFixed(1)}k` : fmtMoney(n));
       const info = (key: string) => `<button class="info-btn ${this.infoOpen.has(key) ? 'on' : ''}" data-act="toggle-info" data-key="${key}" title="${this.infoOpen.has(key) ? 'Hide' : 'Show'} the description">i</button>`;
       const about = (key: string, html: string) => (this.infoOpen.has(key) ? `<div class="about">${html}</div>` : '');
-      const head = (tag: 'h3' | 'h4', title: string, key: string) => `<${tag} class="with-info">${title} ${info(key)}</${tag}>`;
+      const head = (tag: 'h3' | 'h4', title: string, key: string, guide: string) => `<${tag} class="with-info">${title} ${info(key)} ${help(guide)}</${tag}>`;
       const row = (it: B.IndustryType) => {
         const i = B.INDUSTRIES.indexOf(it), c = it.venue || it.civic ? null : B.CARGO[(it.makes ?? it.takes)!];
         const locked = !!it.year && year < it.year;
@@ -1618,18 +1619,18 @@ export class Controller {
           <div class="line"><b>${it.icon} ${it.name}${locked ? ` <em class="soon">from ${it.year}</em>` : ''}</b><span class="cost" title="${fmtMoney(it.cost)} to build, ${fmtMoney(it.upkeep)} a month to run">${kMoney(it.cost)} &middot; ${kMoney(it.upkeep)}/mo</span>${info(it.id)}</div>
           ${about(it.id, `<small>${what}</small><small>${it.blurb}</small>`)}</li>`;
       };
-      if (this.tool === 'commodities') return `${head('h3', 'Commodities', 'about-commodities')}
+      if (this.tool === 'commodities') return `${head('h3', 'Commodities', 'about-commodities', 'freight-sources')}
         ${about('about-commodities', `<p class="muted small">Raw materials from the country. Farms and fisheries feed a town's mill, packing plant${year >= B.industryById('cannery').year! ? ' or cannery' : ''}; a dairy farm feeds a creamery; hogs go to a packing plant${year >= B.industryById('cannery').year! ? ' or cannery' : ''}; a market garden at a town's edge feeds that town straight from its carts, and trains take the rest of its produce to other towns; a coal mine feeds a gasworks${year >= B.industryById('power').year! ? ' or power station' : ''}; a logging camp feeds a furniture factory${year >= B.industryById('ironmine').year! ? '; an iron mine feeds a steel mill' : ''}${year >= B.industryById('oilwell').year! ? '; an oil well feeds a refinery, and a gasworks or power station can burn its crude' : ''}. Fish, produce, coal and timber also sell straight to the stores in any town.</p>
         <p class="muted small">Without the railway, wagons carry ${Math.round(B.ROAD_SHARE * 100)}% or less of what it makes to a plant within ${B.ROAD_RANGE} mi. Put a freight stop beside it and run a train with the right cars to a town: it takes everything.</p>`)}
         <ul class="list picks">${B.INDUSTRIES.filter((it) => it.makes).map(row).join('')}</ul>`;
-      return `${head('h3', 'Industry', 'about-industry')}
+      return `${head('h3', 'Industry', 'about-industry', 'plants')}
         ${about('about-industry', `<p class="muted small">Plants in town turn raw materials into what towns need. Towns grow when they are fed, faster when they are lit, and busy plants bring in workers.</p>
         <p class="muted small">Local suppliers bring a plant a little; a station nearby and trains from your farms, mines and camps bring far more, and a busy plant expands. Food and furniture a town can't use go by ${B.carFor('food').name.toLowerCase()} or ${B.carFor('furniture').name.toLowerCase()} to other towns down the line.</p>`)}
         <ul class="list picks">${B.INDUSTRIES.filter((it) => !it.makes && !it.venue && !it.civic).map(row).join('')}</ul>
-        ${head('h4', 'Entertainment', 'about-venues')}
+        ${head('h4', 'Entertainment', 'about-venues', 'venues')}
         ${about('about-venues', `<p class="muted small">A theatre or arena takes no freight: it brings people into its town by train. More of the travellers on your lines ride there, stations with a train to it see more travellers, and visitors buy tickets.</p>`)}
         <ul class="list picks">${B.INDUSTRIES.filter((it) => it.venue).map(row).join('')}</ul>
-        ${head('h4', 'Public works', 'about-civic')}
+        ${head('h4', 'Public works', 'about-civic', 'towns#crime')}
         ${about('about-civic', `<p class="muted small">Crime grows in a town whose newcomers go hungry or whose workers stand idle, and it takes a share of what you earn there (fares, freight and goods) and slows its plants. Feed and employ the town first; a police station halves what is left.</p>`)}
         <ul class="list picks">${B.INDUSTRIES.filter((it) => it.civic).map(row).join('')}</ul>`;
     }
@@ -1648,10 +1649,10 @@ export class Controller {
         { id: -1, name: 'Follow the ground', sub: 'Track rides over every rise and dip, as long as none is steeper than 10%' },
         ...B.GRADE_TARGETS.map((pct, k) => ({ id: k, name: `Ease to ${pct}%`, sub: `Cut through the humps and build up the hollows to keep it under ${pct}% where it can. The more earth to move, the dearer: rock costs most` })),
       ].map((o) => `<li class="opt ${(o.id < 0 ? this.grade === null : this.grade === B.GRADE_TARGETS[o.id]) ? 'on' : ''}" data-act="pick-grade" data-id="${o.id}"><div><b>${o.name}</b><small>${o.sub}</small></div></li>`).join('');
-      return `${follow}<h3>Bridge style</h3><p class="muted">Used wherever new track crosses water or a deep gap. You can upgrade bridges later: click one with Inspect.</p>
+      return `${follow}<h3>Bridge style ${help('bridges')}</h3><p class="muted">Used wherever new track crosses water or a deep gap. You can upgrade bridges later: click one with Inspect.</p>
         <ul class="list picks">${rows}</ul>
-        <h3>Hills</h3><ul class="list picks">${hills}</ul>
-        <h3>Grade</h3><ul class="list picks">${grades}</ul>
+        <h3>Hills ${help('tunnels')}</h3><ul class="list picks">${hills}</ul>
+        <h3>Grade ${help('laying-track#easing')}</h3><ul class="list picks">${grades}</ul>
         <p class="muted small">Track costs more to lay through forest (clearing), rock (cuttings) and marsh (fill) than across open farmland.</p>`;
     }
     if (!sel) return null;
@@ -1662,7 +1663,7 @@ export class Controller {
       const kind = TILE_KINDS[surveyTile(g.world, tx, tz)];
       const price = g.landPrice(), short = price > g.money;
       const where = `${tz < 0 ? 'north' : tz > 0 ? 'south' : ''}${tz && tx ? '-' : ''}${tx < 0 ? 'west' : tx > 0 ? 'east' : ''}`;
-      return `${close}<h3>Land to the ${where}</h3>
+      return `${close}<h3>Land to the ${where} ${help('land')}</h3>
         <p class="muted">A tract the size of the original map, on offer from the territorial land office.</p>
         <dl><dt>Price</dt><dd>${fmtMoney(price)}</dd>
         <dt>Survey</dt><dd>${kind.name}</dd>
@@ -1720,7 +1721,7 @@ export class Controller {
         return `<li class="opt static"><div><b>${t.name}</b><small>${t.speedCap === Infinity ? 'full speed' : 'limit ' + Math.round(t.speedCap * B.DISPLAY_MPH) + ' mph'} &middot; upkeep ${fmtMoney(t.upkeep * len)}/mo</small></div>
           <button class="btn small" data-act="upgrade-bridge" data-id="${e.id}" data-ix="${sel.idx}" data-bt="${i}" ${tooLong || cost > g.money ? 'disabled' : ''}>${tooLong ? 'Too long' : fmtMoney(cost)}</button></li>`;
       }).join('');
-      return `${close}<h3>${bt.name}</h3>
+      return `${close}<h3>${bt.name} ${help('bridges')}</h3>
         <p class="muted">${bt.blurb}</p>
         <dl><dt>Length</dt><dd>${len.toFixed(1)} mi</dd>
         <dt>Speed limit</dt><dd>${bt.speedCap === Infinity ? 'None' : Math.round(bt.speedCap * B.DISPLAY_MPH) + ' mph'}</dd>
@@ -1732,7 +1733,7 @@ export class Controller {
       const rows = [...g.trains.values()].map((t) =>
         `<li class="clickable" data-act="select-train" data-id="${t.id}"><span class="swatch" style="background:#${t.livery.toString(16).padStart(6, '0')}"></span>
          <div><b>${escapeHtml(t.name)}</b><small>${escapeHtml(t.status)}</small></div><em>${fmtMoney(t.earnings)}</em>${t.consist.length ? consistStripHtml(g, t) : ''}</li>`).join('');
-      return `${close}<h3>Trains</h3>
+      return `${close}<h3>Trains ${help('trains')}</h3>
         <ul class="list">${rows || '<li class="muted">You have no trains yet.</li>'}</ul>
         <div class="row"><button class="btn primary" data-act="new-train" ${g.stations.size < 2 ? 'disabled title="Build at least two stations first"' : ''}>New train</button></div>
         ${g.stations.size < 2 ? '<p class="muted">Build at least two stations first.</p>' : ''}`;
@@ -1746,7 +1747,7 @@ export class Controller {
       const stops = t.stops.map((sid, i) => `<li class="${sid === here ? 'here' : ''}"><span>${name(sid)}${sid === here ? (t.state === 'running' ? ' &larr; heading here' : ' &larr; here') : ''}</span>
         ${this.modePill(!!t.waitFull[i], `data-act="train-full" data-id="${t.id}" data-ix="${i}"`)}</li>`).join('');
       const fill = Math.min(1, t.pax / Math.max(1, t.capacity));
-      return `${close}<h3><span class="swatch" style="background:#${t.livery.toString(16).padStart(6, '0')}"></span>${escapeHtml(t.name)}</h3>
+      return `${close}<h3><span class="swatch" style="background:#${t.livery.toString(16).padStart(6, '0')}"></span>${escapeHtml(t.name)} ${help('trains')}</h3>
         <p><b>${escapeHtml(t.status)}</b></p>
         ${t.deadlock ? `<p class="deadlock-note"><b>Deadlocked</b> with ${t.deadlock.filter((id) => id !== t.id).map((id) => escapeHtml(g.trains.get(id)?.name ?? '')).join(', ')}. These trains are each waiting for track or a platform another one holds, so none can move. Add a platform track at a busy station, sell one of them, or change a route to send one somewhere else.</p>` : ''}
         ${this.reverseHtml(t)}
@@ -1766,7 +1767,7 @@ export class Controller {
         ${this.byLoadHtml(t)}
         ${t.pending ? `<p class="muted">Refit ordered for the next station: ${B.engineById(t.pending.engine).name}, ${this.carsLabel(t.pending.consist)}</p>` : ''}
         <div class="row"><button class="btn" data-act="refit" data-id="${t.id}">Engine &amp; cars</button></div>
-        <h4>Route</h4><ol class="stops">${stops}</ol>
+        <h4>Route ${help('routes')}</h4><ol class="stops">${stops}</ol>
         <p class="muted small">Click a stop's tag to choose: leave once everyone waiting has boarded, or wait until every seat is full.</p>
         <div class="row"><button class="btn" data-act="edit-route" data-id="${t.id}">Edit route</button></div>
         <div class="row"><button class="btn" data-act="follow" data-id="${t.id}">${this.follow === t.id ? 'Stop following' : 'Follow'}</button>
@@ -1784,7 +1785,7 @@ export class Controller {
       if (!t) return null;
       const cost = g.changeCost(t, this.draftEngine, this.draftList());
       const label = cost > 0 ? `Apply &middot; ${fmtMoney(cost)}` : cost < 0 ? `Apply &middot; refund ${fmtMoney(-cost)}` : 'Apply';
-      return `${close}<h3>Refit: ${escapeHtml(t.name)}</h3>
+      return `${close}<h3>Refit: ${escapeHtml(t.name)} ${help('routes#consist')}</h3>
         ${this.nameField(t.name)}
         ${t.state === 'running' ? '<p class="muted">The train is on the move, so changes are made at its next station.</p>' : ''}
         ${this.consistHtml((t.pending ?? t).engine)}
@@ -1800,7 +1801,7 @@ export class Controller {
       const towns = st.towns.map((id) => g.world.towns[id - 1]).map((t) => `<li class="clickable" data-act="focus-town" data-id="${t.id}" title="Show ${escapeHtml(t.name)} on the map">📍 ${escapeHtml(t.name)} <small>${t.pop.toLocaleString('en-US')}</small></li>`).join('');
       const trains = [...g.trains.values()].filter((t) => t.stops.includes(st.id))
         .map((t) => this.stoppingHtml(t, st)).join('');
-      return `${close}<h3>${escapeHtml(st.name)}</h3>
+      return `${close}<h3>${escapeHtml(st.name)} ${help(st.freight ? 'freight-stops' : 'stations')}</h3>
         <dl><dt>Waiting</dt><dd>${Math.floor(st.waiting)} / ${Math.floor(g.stationCap(st))} passengers</dd>
         <dt>New travellers</dt><dd>~${(g.stationRate(st) * 30).toFixed(0)} a month</dd>
         ${Object.entries(st.bound ?? {}).filter(([, n]) => n >= 1).map(([to, n]) => {
@@ -1838,10 +1839,10 @@ export class Controller {
       const t = g.world.towns[sel.id - 1];
       const by = [...g.stations.values()].filter((s) => s.towns.includes(t.id))
         .map((s) => `<li class="clickable" data-act="select-station" data-id="${s.id}">${escapeHtml(s.name)}</li>`).join('');
-      return `${close}<h3>${escapeHtml(t.name)} <button class="btn small show-on-map" data-act="focus-town" data-id="${t.id}" title="Centre the map on ${escapeHtml(t.name)}">📍 Show on map</button></h3>
+      return `${close}<h3>${escapeHtml(t.name)} ${help('towns')} <button class="btn small show-on-map" data-act="focus-town" data-id="${t.id}" title="Centre the map on ${escapeHtml(t.name)}">📍 Show on map</button></h3>
         ${(() => {
           const adv = g.townAdvice(t);
-          return adv.length ? `<div class="advice-box"><h4>How it could grow</h4><ul>${adv.map((a) => `<li>It ${escapeHtml(a.problem)}: <b>${escapeHtml(a.fix)}</b>.</li>`).join('')}</ul></div>` : '';
+          return adv.length ? `<div class="advice-box"><h4>How it could grow ${help('towns#needs')}</h4><ul>${adv.map((a) => `<li>It ${escapeHtml(a.problem)}: <b>${escapeHtml(a.fix)}</b>.</li>`).join('')}</ul></div>` : '';
         })()}
         <h4>Population</h4>
         ${popChartHtml(t.history ?? [t.pop], t.base ?? t.pop, this.chartHover)}

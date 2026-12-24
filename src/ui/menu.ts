@@ -8,6 +8,7 @@ import { randomSeed } from '../core/rng';
 import { el, fmtMoney } from '../core/util';
 import { landInfo } from '../world/land';
 import { STARTS } from '../game/balance';
+import { openManual } from './manual';
 
 /** Draw a top-down color preview of a generated world. */
 function drawPreview(canvas: HTMLCanvasElement, world: World) {
@@ -55,6 +56,7 @@ export function showMenu(root: HTMLElement, onStart: (cfg: MapConfig, company: s
       <div class="menu-foot">
         <label>Company <input class="menu-company" maxlength="32" value="Ironhorse Rail Co."></label>
         <div class="menu-actions">
+          <button class="btn menu-guide">📖 Player's guide</button>
           <button class="btn menu-load">Load game</button>
           <button class="btn menu-continue" hidden></button>
           <button class="btn primary menu-start">Start game</button>
@@ -126,6 +128,7 @@ export function showMenu(root: HTMLElement, onStart: (cfg: MapConfig, company: s
   renderList(); renderOpts(); refresh();
   const latest = latestSlot();
   const cont = wrap.querySelector<HTMLButtonElement>('.menu-continue')!;
+  wrap.querySelector<HTMLButtonElement>('.menu-guide')!.onclick = () => openManual();
   const loadBtn = wrap.querySelector<HTMLButtonElement>('.menu-load')!;
   const load = (slot: Slot) => { wrap.remove(); onLoad?.(slot); };
   if (latest && onLoad) {

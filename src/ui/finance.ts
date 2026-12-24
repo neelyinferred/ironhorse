@@ -1,3 +1,4 @@
+import { help } from './help';
 import { el, fmtMoney } from '../core/util';
 import type { Game } from '../game/game';
 import * as B from '../game/balance';
@@ -55,7 +56,7 @@ export function showFinance(root: HTMLElement, game: Game, onClose: () => void, 
     const plabel = PERIODS.find((p) => p.id === period)!.label.toLowerCase();
     const tabs = PERIODS.map((p) => `<button class="fin-tab${p.id === period ? ' on' : ''}" data-period="${p.id}" ${p.id === period ? 'aria-pressed="true"' : ''}>${p.label}</button>`).join('');
     card.innerHTML = `<button class="x" data-act="close" title="Close (Esc)">&times;</button>
-      <h3>Finances <small>${escapeHtml(game.company)} &middot; ${game.dateLabel()}</small></h3>
+      <h3>Finances <small>${escapeHtml(game.company)} &middot; ${game.dateLabel()}</small> ${help('finance')}</h3>
       <div class="fin-tabs" role="group" aria-label="Period">${tabs}</div>
       ${tiles(tot, plabel)}
       ${bank()}

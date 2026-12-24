@@ -1,9 +1,16 @@
+import { helpText } from './help';
 import * as B from '../game/balance';
 import { LANDS, RESOURCES } from '../world/land';
 import type { Game, Notice } from '../game/game';
 import { el, fmtMoney } from '../core/util';
 
 export type Tool = 'inspect' | 'track' | 'survey' | 'station' | 'double' | 'crossover' | 'commodities' | 'industry' | 'bulldoze' | 'route';
+
+/** Where each tool is explained in the Player's Guide. */
+const HINT_GUIDE: Partial<Record<Tool, string>> = {
+  inspect: 'screen', track: 'laying-track', survey: 'survey', double: 'double', crossover: 'double#crossovers',
+  bulldoze: 'laying-track#remove', station: 'stations', commodities: 'freight-sources', industry: 'plants',
+};
 
 export const TOOLS: { id: Tool; label: string; key: string; icon: string; hint: string }[] = [
   { id: 'inspect', label: 'Inspect', key: '?', icon: '&#9906;', hint: 'Click a train, station, town, farm or plant for details. Drag to pan, right-drag to rotate, scroll to zoom. Arrow keys pan and Q/E rotate too.' },
@@ -48,6 +55,7 @@ export class Hud {
   onFinance: () => void = () => {};
   onPopulation: () => void = () => {};
   onPaper: () => void = () => {};
+  onGuide: () => void = () => {};
   /** A notice about a town was clicked: open the town. */
   onNoticeTown: (id: number) => void = () => {};
   private paperBtn = el('button', 'btn small icon-btn', '📰');
@@ -72,6 +80,9 @@ export class Hud {
     const saveBtn = el('button', 'btn small', 'Save');
     saveBtn.title = 'Save or load a game (Ctrl+S)';
     saveBtn.onclick = () => this.onSaves();
+    const guideBtn = el('button', 'btn small', '📖 Guide');
+    guideBtn.title = "The Player's Guide (H)";
+    guideBtn.onclick = () => this.onGuide();
     const menuBtn = el('button', 'btn small', 'Menu');
     menuBtn.onclick = () => { if (confirm('Leave this game and return to the main menu? Anything since your last save is lost.')) location.reload(); };
     this.money.setAttribute('role', 'button');
@@ -99,7 +110,7 @@ export class Hud {
     window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !this.noticeList.hidden) this.toggleNotices(false); });
     const news = el('div', 'news-btns');
     news.append(this.paperBtn, this.noticeBtn, this.noticeList);
-    bar.append(title, this.pop, moneyBox, this.date, speed, news, saveBtn, menuBtn);
+    bar.append(title, this.pop, moneyBox, this.date, speed, news, guideBtn, saveBtn, menuBtn);
 
     const toolbar = el('div', 'toolbar');
     const button = (t: (typeof TOOLS)[number], key = true) => {
@@ -176,7 +187,8 @@ export class Hud {
     this.tracksBtn.classList.toggle('active', tracks);
     this.tracksGroup.classList.toggle('open', tracks);
     const def = TOOLS.find((x) => x.id === t);
-    this.hint.textContent = def ? def.hint : 'Click stations on the map to add them as stops, in order. The train loops back to the first stop.';
+    const text = def ? def.hint : 'Click stations on the map to add them as stops, in order. The train loops back to the first stop.';
+    this.hint.innerHTML = `${text} ${helpText(HINT_GUIDE[t] ?? 'routes')}`;
   }
 
   showPanel(html: string | null) {

@@ -1,3 +1,4 @@
+import { help } from './help';
 import { el } from '../core/util';
 import type { Game } from '../game/game';
 import * as B from '../game/balance';
@@ -50,7 +51,7 @@ export function showPopulation(root: HTMLElement, game: Game, onClose: () => voi
     const tabs = POP_PERIODS.map((p) => `<button class="fin-tab${p.id === period ? ' on' : ''}" data-period="${p.id}" ${p.id === period ? 'aria-pressed="true"' : ''}>${p.label}</button>`).join('');
     const on = sum.towns.filter((r) => r.stations.length), off = sum.towns.filter((r) => !r.stations.length);
     card.innerHTML = `<button class="x" data-act="close" title="Close (Esc)">&times;</button>
-      <h3>Population <small>${escapeHtml(game.world.name)} &middot; ${game.dateLabel()}</small></h3>
+      <h3>Population <small>${escapeHtml(game.world.name)} &middot; ${game.dateLabel()}</small> ${help('finance#population')}</h3>
       <div class="fin-tabs" role="group" aria-label="Period">${tabs}</div>
       ${sum.months ? '' : '<p class="muted small">Towns are counted at the end of each month: the first figures come in at the end of this one.</p>'}
       ${tiles(sum, on, plabel)}

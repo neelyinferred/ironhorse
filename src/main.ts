@@ -18,6 +18,8 @@ import { Guide } from './ui/guide';
 import { restore, readSlot, writeSlot, queueLoad, takeQueuedLoad, type SaveData, type Slot } from './game/save';
 import { showSaveDialog } from './ui/saves';
 import { showNewspaper } from './ui/newspaper';
+import { openManual } from './ui/manual';
+import { setHelpOpener } from './ui/help';
 import { yearPaper, type Paper } from './game/news';
 
 const app = document.getElementById('app')!;
@@ -83,11 +85,23 @@ function start(cfg: MapConfig, company: string, save?: SaveData | string) {
     showPopulation(app, game, () => { dialogOpen = false; hud.setSpeed(resume); }, { ...start, onTown: (id) => ctrl.focusTown(id) });
   };
   hud.onPopulation = () => openPopulation();
+  // The Player's Guide: the Guide button, or press H. The clock holds while it is open.
+  const openGuide = (to?: string) => {
+    // Over another window (the finance report, say), whose clock is already held: just open it.
+    if (dialogOpen) { openManual(to); return; }
+    dialogOpen = true;
+    const resume = game.paused ? 0 : game.speed;
+    hud.setSpeed(0);
+    openManual(to, () => { dialogOpen = false; hud.setSpeed(resume); });
+  };
+  hud.onGuide = () => openGuide();
+  setHelpOpener(openGuide); // the ? links in panels
   window.addEventListener('keydown', (e) => {
     const tag = (e.target as HTMLElement)?.tagName;
     if (e.ctrlKey || e.metaKey || e.altKey || tag === 'INPUT' || tag === 'TEXTAREA') return;
     if (e.key.toLowerCase() === 'f') openFinance();
     if (e.key.toLowerCase() === 'p') openPopulation();
+    if (e.key.toLowerCase() === 'h' || e.key === 'F1') { e.preventDefault(); openGuide(); }
   });
   window.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); openSaves(); }
