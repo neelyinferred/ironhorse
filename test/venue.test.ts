@@ -11,7 +11,7 @@ import { seedRandom, VALLEY } from './helpers';
 /** The demo line in 1850, with a theatre in the second station's town if asked. */
 function line(theatre: boolean) {
   seedRandom(3);
-  const g = new Game(generateWorld(VALLEY), 'T', 'fortune');
+  const g = new Game(generateWorld(VALLEY), 'T', 'normal');
   g.day = (Date.UTC(1850, 0, 1) - Date.UTC(B.START_YEAR, 0, 1)) / 86_400_000;
   buildDemo(g);
   const st = [...g.stations.values()].filter((s) => s.towns.length)[1];
@@ -29,7 +29,7 @@ function line(theatre: boolean) {
 describe('theatres and arenas', () => {
   it('not before their year, and only in a town', () => {
     seedRandom(3);
-    const g = new Game(generateWorld(VALLEY), 'T', 'fortune');
+    const g = new Game(generateWorld(VALLEY), 'T', 'normal');
     const town = g.world.towns[0];
     expect(g.industrySite('theatre', town.x, town.z).why).toMatch(/1845/);
     g.day = (Date.UTC(1890, 0, 1) - Date.UTC(B.START_YEAR, 0, 1)) / 86_400_000;

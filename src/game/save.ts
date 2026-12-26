@@ -80,7 +80,7 @@ export function serialize(game: Game, slot: Slot): SaveData {
       nextId: game.net.nextId,
       nodes: [...game.net.nodes.values()].map((n) => ({ ...n, edges: n.edges.slice() })),
       edges: [...game.net.edges.values()].map((e) => ({
-        id: e.id, a: e.a, b: e.b, cost: e.cost, double: e.double, ...(e.graded ? { graded: true } : {}), ...(e.cuts?.length ? { cuts: e.cuts.map((c) => ({ ...c })) } : {}), ...(e.built !== undefined ? { built: e.built } : {}), bridges: e.bridges.map((b) => ({ ...b })), tunnels: (e.tunnels ?? []).map((t) => ({ ...t })), pts: packPts(e.pts),
+        id: e.id, a: e.a, b: e.b, cost: e.cost, double: e.double, ...(e.graded ? { graded: true } : {}), ...(e.cuts?.length ? { cuts: e.cuts.map((c) => ({ ...c })) } : {}), ...(e.built !== undefined ? { built: e.built } : {}), ...(e.laid !== undefined ? { laid: e.laid } : {}), bridges: e.bridges.map((b) => ({ ...b })), tunnels: (e.tunnels ?? []).map((t) => ({ ...t })), pts: packPts(e.pts),
       })),
       splitFrom: [...game.net.splitFrom.entries()],
     },
@@ -122,6 +122,7 @@ export function restore(game: Game, d: SaveData) {
     if (e.graded) made.graded = true;
     if (e.cuts?.length) made.cuts = e.cuts.map((c) => ({ ...c }));
     made.built = e.built ?? e.id; // older saves: ids are close to building order
+    made.laid = e.laid;
     net.edges.set(e.id, made);
   }
   // Rebuild node edge lists in the saved order (addEdge filled them with the temporary ids).

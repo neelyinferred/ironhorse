@@ -185,6 +185,17 @@ export interface Train {
   turn?: TurnPlan | null;
   /** Backing up to the station it last left: the engine pushes from behind (set off forward again, it needs no turning). */
   pushing?: boolean;
+  /** The day its engine was built or last overhauled: older engines cost more to run and break down. */
+  serviced?: number;
+  /** Miles run so far this month (charged at the month's end), and last month's miles and running costs. */
+  runMi?: number;
+  lastRun?: { miles: number; cost: number };
+  /** An overhaul is booked for its next station. */
+  overhaul?: boolean;
+  /** Laid up at a station until this day: in the shops for an overhaul, or repairs after a breakdown. */
+  shop?: { until: number; why: 'overhaul' | 'breakdown' } | null;
+  /** Whether it has had its chance of a breakdown at this stop yet. */
+  rolled?: boolean;
 }
 
 /** A survey party's work: routes between two points, revealed when the party reports. */
@@ -1508,7 +1519,7 @@ export class Game {
   /** Yearly interest on the whole debt: dearer the nearer it is to the limit. */
   interestRate(debt = this.debt): number {
     const use = Math.min(1, debt / Math.max(1, this.creditLimit()));
-    return B.RATE_MIN + (B.RATE_MAX - B.RATE_MIN) * use;
+    return Math.max(0.01, B.RATE_MIN + (B.RATE_MAX - B.RATE_MIN) * use + (B.startById(this.start)?.rate ?? 0));
   }
 
   borrow(amount = B.LOAN_STEP): boolean {
@@ -2130,6 +2141,7 @@ export class Game {
   }
 
   private applyConsist(t: Train, engineId: string, consist: string[]) {
+    if (engineId !== t.engine) t.serviced = this.day; // a new engine
     t.engine = engineId;
     t.consist = consist.slice();
     t.cars = consist.length;
@@ -2202,7 +2214,7 @@ export class Game {
     const t: Train = {
       id: this.nextId++, name: Game.cleanName(name) || `Engine No. ${this.trainNo}`, stops: stops.slice(), waitFull, at: this.atStation(stops[first]), target: null, next: (first + 1) % stops.length, targetIdx: first, leg: null,
       d: 0, v: 0, state: 'loading', status: 'Boarding', timer: 0, pax: 0, riders: [], freight: [], alighting: 0, unloading: false, dwell: 0, fullWarned: false,
-      capacity: 0, cars: 0, engine: engineId, consist: [], pending: null, earnings: 0, lastTrip: 0, onTime: 1, readyAt: null, tripStart: null,
+      capacity: 0, cars: 0, engine: engineId, consist: [], pending: null, earnings: 0, lastTrip: 0, onTime: 1, readyAt: null, tripStart: null, serviced: this.day,
       livery: LIVERIES[(this.trainNo - 1) % LIVERIES.length],
       runs: [], runIdx: 0, held: [], gates: [], gateIdx: 0, holds: [], stopAt: null, waitSince: null, warned: false,
       slotAt: 0, endSlot: null, startOff: null, endOff: null, waitOff: null, waitAt: 0, waitBlend: 0, pull: 0, turn: null,
@@ -2902,6 +2914,8 @@ export class Game {
       t.pending = null;
       this.emit({ type: 'trainChanged', train: t });
     }
+    t.rolled = false;
+    if (t.overhaul) { t.overhaul = false; this.intoShops(t, 'overhaul'); }
     t.state = 'loading';
     t.status = at ? `Unloading at ${at.name}` : 'Stopped';
     t.turn = at && !t.pushing ? this.planTurn(t, at) : null; // backed in: the engine is already at the far end
@@ -3052,12 +3066,35 @@ export class Game {
       } else t.status = `Boarding at ${name} (${seats})`;
       return;
     }
+    // Ready to go: an old engine may break down here, and wait for repairs.
+    if (!t.rolled) {
+      t.rolled = true;
+      const p = B.breakdownChance(this.engineAge(t));
+      if (p > 0 && Math.random() < p) {
+        const bill = Math.round(B.engineById(t.engine).cost * B.BREAKDOWN_COST * this.costScale());
+        this.money -= bill; this.unposted = 0; this.month.upkeep += bill;
+        const page = this.books.open;
+        page.upkeep.engines += bill;
+        (page.trains[t.id] ??= { fares: 0, upkeep: 0 }).upkeep += bill;
+        this.intoShops(t, 'breakdown');
+        this.message(`${t.name} broke down at ${name}: ${B.BREAKDOWN_DAYS} days in the shops and ${fmtMoney(bill)} for repairs. Its engine is ${Math.floor(this.engineAge(t))} years old: an overhaul would make it as good as new.`, 'bad');
+        return;
+      }
+    }
     if (t.waitSince === null) t.status = `Departing ${name}${t.pax >= 1 ? ` (${seats})` : ''}`;
     t.timer -= dt;
     if (t.timer <= 0) this.depart(t);
   }
 
   private updateTrain(t: Train, dt: number) {
+    if (t.state === 'loading' && t.shop) {
+      if (this.day < t.shop.until) {
+        const left = Math.max(1, Math.ceil(t.shop.until - this.day));
+        t.status = `In the shops at ${this.stations.get(t.at.station ?? -1)?.name ?? 'the station'}: ${t.shop.why === 'overhaul' ? 'overhaul' : 'repairs'}, ${left} day${left === 1 ? '' : 's'} left`;
+        return;
+      }
+      t.shop = null;
+    }
     if (t.state === 'loading') { this.updateLoading(t, dt); return; }
     if (t.state === 'blocked') {
       t.timer -= dt;
@@ -3114,7 +3151,9 @@ export class Game {
     const end = leg.len + (t.pull ?? 0);
     const stopPoint = t.stopAt ?? end;
     t.v = this.nextSpeed(t, leg, L, t.d, t.v, stopPoint, t.stopAt !== null, dt);
+    const was = t.d;
     t.d = Math.min(t.d + t.v * dt, stopPoint);
+    t.runMi = (t.runMi ?? 0) + Math.max(0, t.d - was);
 
     if (t.stopAt !== null && block === behind) {
       // Following another train: wait at the signal for it to clear the section ahead.
@@ -3417,13 +3456,15 @@ export class Game {
    * (`flex`: this month's, or the last month's it carried any); one that has never carried anything goes down to 'empty'. (A train with no
    * cars puts the engine down to passengers.)
    */
-  upkeepByLoad(t: Train, flex: Record<string, Record<string, number>> = {}): Map<string, number> {
+  upkeepByLoad(t: Train, flex: Record<string, Record<string, number>> = {}, c = this.trainCosts(t, t.lastRun?.miles ?? B.TYPICAL_MILES)): Map<string, number> {
     const out = new Map<string, number>();
     const add = (k: string, v: number) => out.set(k, (out.get(k) ?? 0) + v);
-    const eng = B.engineById(t.engine).upkeep, n = t.consist.length;
-    if (!n) { out.set('pax', eng); return out; }
-    for (const id of t.consist) {
-      const car = B.carById(id), cost = car.upkeep + eng / n;
+    const n = t.consist.length;
+    if (!n) { out.set('pax', c.eng); return out; }
+    // Each car's share of the cars' bill (its standing cost plus the miles), and an equal share of the engine's.
+    const own = t.consist.map((id) => B.carById(id).upkeep + B.CAR_PER_MILE * c.miles), ownSum = own.reduce((a, b) => a + b, 0) || 1;
+    for (const [i, id] of t.consist.entries()) {
+      const car = B.carById(id), cost = c.cars * own[i] / ownSum + c.eng / n;
       if (!car.carries) { add(car.cargo ?? 'pax', cost); continue; }
       const ran = Object.entries(flex[id] ?? {}), total = ran.reduce((a, [, m]) => a + m, 0);
       if (total <= 0) { add('empty', cost); continue; }
@@ -3683,8 +3724,10 @@ export class Game {
     this.message(`${B.START_YEAR + year} closed with a ${now.profit >= 0 ? 'profit' : 'loss'} of ${fmtMoney(Math.abs(now.profit))}${change}.${star} Click your balance for the full report.`, now.profit >= 0 ? 'good' : 'info');
   }
 
+  /** A train's running costs in a typical month: at last month's mileage (or a fair guess for a new train). */
   trainUpkeep(t: Train) {
-    return B.engineById(t.engine).upkeep + t.consist.reduce((a, c) => a + B.carById(c).upkeep, 0);
+    const { eng, cars } = this.trainCosts(t, t.lastRun?.miles ?? B.TYPICAL_MILES);
+    return eng + cars;
   }
 
   bridgeUpkeep(): number {
@@ -3699,6 +3742,78 @@ export class Game {
     return u;
   }
 
+  /** How much dearer running costs are at this game's difficulty (1 for dev and test games). */
+  costScale(): number { return B.startById(this.start)?.costs ?? 1; }
+
+  /** Years since a train's engine was built or overhauled. */
+  engineAge(t: Train): number { return Math.max(0, this.day - (t.serviced ?? 0)) / B.DAYS_PER_YEAR; }
+  /** Years since a stretch of track was laid or relaid. */
+  trackAge(e: TEdge): number { return Math.max(0, this.day - (e.laid ?? this.day)) / B.DAYS_PER_YEAR; }
+
+  /** A train's running costs this month so far: its engine (worn engines cost more) and its cars, standing and by the mile. */
+  trainCosts(t: Train, miles = t.runMi ?? 0): { eng: number; cars: number; miles: number } {
+    const k = this.costScale(), e = B.engineById(t.engine);
+    const eng = Math.round((e.upkeep + e.perMile * miles) * B.engineWear(this.engineAge(t)) * k);
+    const cars = Math.round((t.consist.reduce((a, c) => a + B.carById(c).upkeep, 0) + B.CAR_PER_MILE * miles * t.consist.length) * k);
+    return { eng, cars, miles };
+  }
+
+  /** Track maintenance for a month: older track costs more to keep up. */
+  trackUpkeep(): number {
+    const k = this.costScale();
+    let sum = 0;
+    for (const e of this.net.edges.values()) {
+      e.laid ??= this.day; // laid since the last month's end
+      sum += e.len * B.TRACK_MAINT * B.trackWear(this.trackAge(e)) * k;
+    }
+    return sum;
+  }
+
+  /** Track old enough to wear: how many miles, and what relaying it all would cost. */
+  relayQuote(): { miles: number; cost: number; extra: number } {
+    let miles = 0, cost = 0, base = 0, worn = 0;
+    for (const e of this.net.edges.values()) {
+      const w = B.trackWear(this.trackAge(e));
+      base += e.len; worn += e.len * w;
+      if (this.trackAge(e) < B.TRACK_WEAR_FROM) continue;
+      const len = e.len * (e.double ? 2 : 1);
+      miles += len; cost += len * B.TRACK_PER_UNIT * B.RELAY_SHARE;
+    }
+    return { miles, cost: Math.round(cost / 500) * 500, extra: base ? worn / base - 1 : 0 };
+  }
+
+  /** Relay all the worn track: new rails and ties on the old bed, as good as new. */
+  relayTrack(): boolean {
+    const q = this.relayQuote();
+    if (q.miles <= 0) { this.message('No track is old enough to need relaying yet', 'info'); return false; }
+    if (this.money < q.cost) { this.message(`Not enough money (${fmtMoney(q.cost)} needed)`, 'bad'); return false; }
+    for (const e of this.net.edges.values()) if (this.trackAge(e) >= B.TRACK_WEAR_FROM) e.laid = this.day;
+    this.spend(q.cost, 'track');
+    this.message(`${q.miles.toFixed(0)} miles of track relaid for ${fmtMoney(q.cost)}: maintenance is back to the price of new track`, 'good');
+    return true;
+  }
+
+  /** What an overhaul of this train's engine costs. */
+  overhaulCost(t: Train): number { return Math.round((B.engineById(t.engine).cost * B.OVERHAUL_COST) / 500) * 500; }
+
+  /** Overhaul a train's engine: now if it stands at a station, else at its next stop. */
+  overhaulEngine(id: number): boolean {
+    const t = this.trains.get(id);
+    if (!t || t.overhaul || t.shop) return false;
+    const cost = this.overhaulCost(t);
+    if (this.money < cost) { this.message(`Not enough money (${fmtMoney(cost)} needed)`, 'bad'); return false; }
+    this.spend(cost, 'trains');
+    if (t.state === 'loading') this.intoShops(t, 'overhaul');
+    else { t.overhaul = true; this.message(`${t.name} will go into the shops for an overhaul at its next station`, 'info'); }
+    this.emit({ type: 'trainChanged', train: t });
+    return true;
+  }
+
+  private intoShops(t: Train, why: 'overhaul' | 'breakdown') {
+    t.shop = { until: this.day + (why === 'overhaul' ? B.OVERHAUL_DAYS : B.BREAKDOWN_DAYS), why };
+    if (why === 'overhaul') t.serviced = this.day;
+  }
+
   trackLength(): number {
     let l = 0;
     for (const e of this.net.edges.values()) l += e.len;
@@ -3709,13 +3824,15 @@ export class Game {
     // Running costs, kind by kind and train by train.
     const page = this.books.open;
     const u = page.upkeep;
-    u.track += Math.round(this.trackLength() * B.TRACK_MAINT);
-    u.bridges += Math.round(this.bridgeUpkeep());
-    u.tunnels = (u.tunnels ?? 0) + Math.round(this.tunnelUpkeep());
-    for (const st of this.stations.values()) u.stations += st.freight ? B.FREIGHT_STOP_MAINT : B.STATION_MAINT;
-    let upkeep = u.track + u.bridges + u.tunnels + u.stations;
+    const k = this.costScale();
+    const track = Math.round(this.trackUpkeep()), bridges = Math.round(this.bridgeUpkeep() * k), tunnels = Math.round(this.tunnelUpkeep() * k);
+    let stations = 0;
+    for (const st of this.stations.values()) stations += Math.round((st.freight ? B.FREIGHT_STOP_MAINT : B.STATION_MAINT) * k);
+    u.track += track; u.bridges += bridges; u.tunnels = (u.tunnels ?? 0) + tunnels; u.stations += stations;
+    let upkeep = track + bridges + tunnels + stations;
     for (const t of this.trains.values()) {
-      const eng = B.engineById(t.engine).upkeep, cars = t.consist.reduce((a, c) => a + B.carById(c).upkeep, 0);
+      const run = this.trainCosts(t), { eng, cars, miles } = run;
+      t.runMi = 0; t.lastRun = { miles, cost: eng + cars };
       u.engines += eng; u.cars += cars; upkeep += eng + cars;
       const row = (page.trains[t.id] ??= { fares: 0, upkeep: 0 });
       row.upkeep += eng + cars;
@@ -3723,7 +3840,7 @@ export class Game {
       // General cars that carried nothing this month (running back empty, say) go down to what they last carried.
       const flex = { ...(t.flexLast ?? {}), ...(row.flex ?? {}) };
       t.flexLast = flex;
-      for (const [load, cost] of this.upkeepByLoad(t, flex)) {
+      for (const [load, cost] of this.upkeepByLoad(t, flex, run)) {
         const by = ((row.by ??= {})[load] ??= { fares: 0, upkeep: 0 });
         by.upkeep += cost;
       }
@@ -3731,7 +3848,7 @@ export class Game {
     // Farms and plants: running costs, the month's record, and plants that are busy expand.
     for (const ind of this.industries.values()) {
       const ty = typeOf(ind);
-      const up = upkeepOf(ind);
+      const up = Math.round(upkeepOf(ind) * k);
       u.industries = (u.industries ?? 0) + up; upkeep += up;
       ind.costs += up; this.bookIndustry(ind, 0, up);
       if (isCivic(ind)) {

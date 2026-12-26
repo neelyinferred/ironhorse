@@ -72,7 +72,7 @@ describe('the books', () => {
 describe('a train split by what it carries', () => {
   it('each kind of car its fares and its share of the costs, adding up to the train', () => {
     seedRandom(5);
-    const g = new Game(generateWorld({ kind: 'region', regionId: 'valley', seed: 42 }), 'T', 'fortune');
+    const g = new Game(generateWorld({ kind: 'region', regionId: 'valley', seed: 42 }), 'T', 'normal');
     buildFarmDemo(g);
     // A mixed train on the grain line: people and grain.
     const grain = [...g.trains.values()].find((t) => t.consist.includes('grain'))!;
@@ -90,16 +90,18 @@ describe('a train split by what it carries', () => {
     // The line runs from a freight stop to one town: no one to carry, so the passenger cars only cost.
     expect(row.by.get('pax')!.fares).toBe(0);
     expect(row.by.get('pax')!.profit).toBeLessThan(0);
-    // Engine shared by car: two cars each.
-    const eng = B.engineById('mogul').upkeep, months = monthsIn(g.books, 'all').filter((m) => m.trains[t.id]?.upkeep).length;
-    expect(row.by.get('pax')!.upkeep).toBeCloseTo(months * (2 * B.carById('pax').upkeep + eng / 2), 0);
+    // Engine shared by car, so two cars each; passenger cars cost a little more to keep than grain cars.
+    const pax = row.by.get('pax')!.upkeep, grainUp = row.by.get('grain')!.upkeep;
+    expect(pax).toBeGreaterThan(grainUp);
+    expect(pax / row.upkeep).toBeGreaterThan(0.5);
+    expect(pax / row.upkeep).toBeLessThan(0.6);
   });
 });
 
 describe('empty miles', () => {
   it('a coal train runs loaded one way and empty back, and says so', () => {
     seedRandom(5);
-    const g = new Game(generateWorld({ kind: 'region', regionId: 'valley', seed: 42 }), 'T', 'fortune');
+    const g = new Game(generateWorld({ kind: 'region', regionId: 'valley', seed: 42 }), 'T', 'normal');
     buildEnergyDemo(g);
     const t = [...g.trains.values()].find((x) => x.consist.includes('coal'))!;
     for (let d = 0; d < 200; d++) g.tick(1);

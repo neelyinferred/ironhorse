@@ -66,12 +66,13 @@ describe('buying land', () => {
   });
 
   it('costs more each time, counts as an asset, and comes back from a save', () => {
-    const g = new Game(generateWorld({ kind: 'region', regionId: 'valley', seed: 42 }), 'T', 'fortune');
+    const g = new Game(generateWorld({ kind: 'region', regionId: 'valley', seed: 42 }), 'T', 'normal');
+    g.money = 5_000_000;
     const p0 = g.landPrice();
     expect(p0).toBe(B.LAND_PRICE);
     const worth = g.netWorth();
     expect(g.buyLand(1, 0)).toBe(true);
-    expect(g.money).toBe(B.startById('fortune')!.cash - p0);
+    expect(g.money).toBe(5_000_000 - p0);
     expect(g.netWorth()).toBeCloseTo(worth, 0);
     expect(g.landPrice()).toBeGreaterThan(p0);
     expect(g.books.open.build.land).toBe(p0);

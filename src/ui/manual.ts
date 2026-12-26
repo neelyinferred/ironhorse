@@ -82,9 +82,10 @@ const CHAPTERS: Chapter[] = [
         <dt>Fictional Map</dt><dd>A map made from sliders you set yourself: hills, water, forest, how many towns.</dd>
       </dl>
       <p>Each region has many <b>variations</b>. Type a number or press <b>New</b> to get a different layout of the same kind of country; the small map shows what you'll get.</p>
-      ${h2('starts', 'Starting money')}
-      ${table(['Start', 'Difficulty', 'Cash', 'What it means'], B.STARTS.map((s) => [`<b>${s.name}</b>`, s.tag, money(s.cash), s.blurb]))}
-      ${tip(`On <b>Shoestring</b> or <b>Deep in Debt</b>, ${go('finance', 'the bank', 'bank')} is your friend: borrow enough for one good line, then pay it back from fares.`)}
+      ${h2('starts', 'Difficulty')}
+      <p>Every company starts with <b>${money(B.START_CASH)}</b>. The difficulty sets how dear it is to <b>run</b> a railroad: every running cost (engines, cars, track, bridges, stations, farms and plants) is multiplied, and the bank adds or takes off points of interest. Building costs are the same on every level.</p>
+      ${table(['Level', '', 'Running costs', 'Interest', 'What it means'], B.STARTS.map((s) => [`<b>${s.name}</b>`, s.tag, pct(s.costs), s.rate ? `${s.rate > 0 ? '+' : '−'}${Math.abs(s.rate * 100)} point${Math.abs(s.rate) > 0.01 ? 's' : ''}` : `${pct(B.RATE_MIN)}–${pct(B.RATE_MAX)}`, s.blurb]))}
+      ${tip(`On <b>Hard</b> and <b>Tycoon</b> a half-empty train loses money. Build where the traffic is, keep trains full, and use ${go('finance', 'the bank', 'bank')} to build the busy line now instead of a cheap one.`)}
       ${h2('saving', 'Saving and loading')}
       <p>Press <b>Save</b> at the top of the screen (or ${kbd('Ctrl')}+${kbd('S')}) to save into a slot or load another. <b>Load game</b> and <b>Continue</b> on the opening screen pick up where you left off. <b>Menu</b> returns to the opening screen; anything since your last save is lost.</p>
     ` },
@@ -158,8 +159,11 @@ const CHAPTERS: Chapter[] = [
         ['<b>Bulldoze</b>', 'Remove a section or crossover, with half its cost back.'],
       ])}
       ${h2('costs', 'What track costs')}
-      <p>Plain track costs <b>${money(B.TRACK_PER_UNIT)}</b> a mile on easy ground, plus earthwork where it climbs and extra through forest. The preview shows each part's price and the ground it crosses before you commit. Every mile of track costs <b>${money(B.TRACK_MAINT)}</b> a month to keep up.</p>
+      <p>Plain track costs <b>${money(B.TRACK_PER_UNIT)}</b> a mile on easy ground, plus earthwork where it climbs and extra through forest. The preview shows each part's price and the ground it crosses before you commit. Every mile of track costs <b>${money(B.TRACK_MAINT)}</b> a month to keep up, more as it ages (see ${go('laying-track', 'Track wear', 'wear')}).</p>
       ${fig('plan', 'The hover preview breaks the route into stretches, each with its price and ground: forest, pasture, plains.')}
+      ${h2('wear', 'Track wear and relaying')}
+      <p>Track wears out. For its first <b>${B.TRACK_WEAR_FROM} years</b> it costs the plain maintenance; after that, upkeep on each stretch rises by ${pct(B.TRACK_WEAR)} a year, up to double. The <b>Track</b> row under the bank in the ${go('finance', 'finance report')} shows how much track is that old and how far over new its upkeep runs.</p>
+      <p><b>Relay worn track</b> puts new rails and ties on the old bed for every stretch ${B.TRACK_WEAR_FROM} or more years old, at ${pct(B.RELAY_SHARE)} of the price of new track. Its upkeep goes back to that of new track.</p>
       ${h2('hills', 'Hills and grades')}
       <p>Engines slow down on steep track, and heavy trains slow most. The preview warns of steep grades in orange. You have three ways over a hill:</p>
       <div class="m-grid3">
@@ -283,10 +287,15 @@ const CHAPTERS: Chapter[] = [
       <p>The train's panel shows where it's going, its speed, its load, what it earned on the last stop and in total, and how its fares compare with the standard. <b>Engine &amp; cars</b> changes the consist, <b>Edit route</b> changes where it runs, <b>Follow</b> keeps the camera on it and <b>Sell</b> sells it.</p>
       <div class="m-clear"></div>
       ${h2('engines', 'Engines')}
-      ${table(['Engine', 'Price', 'Pulls', 'Top speed', 'Upkeep'], B.ENGINES.map((e) => [
-        `<b>${e.name}</b>`, money(e.cost), `${e.maxCars} cars`, `${Math.round(e.vmax * B.DISPLAY_MPH)} mph`, `${money(e.upkeep)}/mo`,
+      ${table(['Engine', 'Price', 'Pulls', 'Top speed', 'Running costs'], B.ENGINES.map((e) => [
+        `<b>${e.name}</b>`, money(e.cost), `${e.maxCars} cars`, `${Math.round(e.vmax * B.DISPLAY_MPH)} mph`, `${money(e.upkeep)}/mo + ${money(e.perMile)} a mile`,
       ]))}
       <p>Each car slows the engine a little, and so do hills. A stronger engine keeps its speed with a longer train. Faster trains earn higher fares.</p>
+      <p>A train costs money standing still and more for every mile it runs: coal, water, crews and wear. Each car also costs ${money(B.CAR_PER_MILE)} a mile on top of its monthly upkeep. A train that runs full earns its miles back; one that runs empty only spends. The train's panel shows last month's running costs and the miles behind them. Prices here are for Normal; ${go('new-game', 'the difficulty', 'starts')} raises or lowers them.</p>
+      ${h2('wear', 'Engine age, breakdowns and overhauls')}
+      <p>Engines wear out. After <b>${B.ENGINE_WEAR_FROM} years</b> an engine's running costs rise by ${pct(B.ENGINE_WEAR)} a year, up to double. From <b>${B.BREAKDOWN_FROM} years</b> it may <b>break down</b> as it leaves a station: it spends ${B.BREAKDOWN_DAYS} days in the shops and the repairs cost ${pct(B.BREAKDOWN_COST)} of a new engine. The older it gets, the more often it happens.</p>
+      <p>The train's panel shows the engine's age and condition. <b>Overhaul engine</b> costs ${pct(B.OVERHAUL_COST)} of the engine's price and makes it as good as new. A train at a station goes into the shops straight away; one on the road goes in at its next stop. The overhaul takes ${B.OVERHAUL_DAYS} days. Changing a train to a different engine type in <b>Engine &amp; cars</b> also gives it a new engine.</p>
+      ${tip(`Overhaul an engine around ${B.BREAKDOWN_FROM} years, before breakdowns start. It costs about a third of a new engine and pays for itself in lower running costs.`)}
       ${h2('cars', 'Cars')}
       ${table(['Car', 'Price', 'Carries', ''], B.CAR_TYPES.map((c) => [
         `${c.icon ? `<span class="m-ico">${c.icon.startsWith('<') ? '' : c.icon}</span>` : ''}<b>${c.name}</b>`, money(c.cost),
@@ -331,7 +340,8 @@ const CHAPTERS: Chapter[] = [
       <p>On single track, trains going opposite ways pass at stations. On double track they pass anywhere. ${go('double', 'Crossovers', 'crossovers')} split long double-track sections so trains following each other can run closer.</p>
       ${h2('jams', 'When trains get stuck')}
       <p>It should be rare, but on a busy network trains can end up waiting on each other with none able to move: a <b>jam</b>. The classic case is a junction or a crowded station on single track. Train A waits at a signal for the section ahead, which train B holds; B waits for a section held by C; and C waits for the one A is sitting in. Every train is obeying its signals, but each is waiting for another to move first, so nobody moves.</p>
-      <p>Signs of a jam:</p>
+      <p>When trains deadlock anywhere on the map, a red <b>⚠ Deadlock</b> alert appears in the top bar, next to the date, and stays there until they're moving again. Click it to fly to the stuck trains and open one's panel. If trains are stuck in more than one place, each click goes to the next place.</p>
+      <p>Other signs of a jam:</p>
       <ul class="m-ticks">
         <li>Several trains stand still near the same junction or station for a long time while the clock runs.</li>
         <li>Their panels each say they're waiting, and each names a section or train held by another of them.</li>
@@ -497,17 +507,19 @@ const CHAPTERS: Chapter[] = [
       ${fig('finance', 'The finance report: net worth and cash, the bank, a chart of income and expenses, and every line of the accounts.')}
       <p>The tabs choose the period: this month, last month, this year, last year or all time. The cards along the top show your <b>net worth</b>, <b>cash</b>, profit or loss, best train and busiest station. Below, the chart tracks your money month by month, and the tables list income and expenses by kind and every train's profit.</p>
       ${h2('bank', 'The bank')}
-      <p><b>Borrow</b> and <b>Repay</b> work in steps of <b>${money(B.LOAN_STEP)}</b>. The bank lends up to ${pct(B.CREDIT_SHARE)} of what your company owns, and at least ${money(B.CREDIT_MIN)}. Interest runs from ${pct(B.RATE_MIN)} a year when you've borrowed little up to ${pct(B.RATE_MAX)} at your limit, charged monthly.</p>
+      <p><b>Borrow</b> and <b>Repay</b> work in steps of <b>${money(B.LOAN_STEP)}</b>. The bank lends up to ${pct(B.CREDIT_SHARE)} of what your company owns, and at least ${money(B.CREDIT_MIN)}. Interest runs from ${pct(B.RATE_MIN)} a year when you've borrowed little up to ${pct(B.RATE_MAX)} at your limit, charged monthly. ${go('new-game', 'The difficulty', 'starts')} adds to or takes from that rate.</p>
+      <p>A well-run line on Normal keeps about <b>a third</b> of what it takes in, so growth comes from building more, and borrowing lets you build sooner. A loan pays its way when the line it builds makes more than the interest.</p>
       ${warn(`If your cash goes below zero, the top bar shows it in red. Borrow or sell something before it gets worse: running costs keep coming every month.`)}
       ${h2('upkeep', 'Running costs')}
+      <p>These are the Normal prices. ${go('new-game', 'The difficulty', 'starts')} multiplies all of them: ${B.STARTS.map((s) => `${s.name} ${pct(s.costs)}`).join(', ')}.</p>
       ${table(['Item', 'Monthly upkeep'], [
-        ['Track', `${money(B.TRACK_MAINT)} a mile`],
+        ['Track', `${money(B.TRACK_MAINT)} a mile, rising after ${B.TRACK_WEAR_FROM} years (${go('laying-track', 'relay it', 'wear')})`],
         ['Tunnels', `${money(B.TUNNEL_UPKEEP)} a mile`],
         ['Bridges', B.BRIDGE_TYPES.map((b) => `${b.name.split(' ').slice(-1)[0]} ${money(b.upkeep)}`).join(' · ') + ' a mile'],
         ['Station', money(B.STATION_MAINT)],
         ['Freight stop', money(B.FREIGHT_STOP_MAINT)],
-        ['Engines', B.ENGINES.map((e) => `${e.name.split(' ')[0]} ${money(e.upkeep)}`).join(' · ')],
-        ['Cars', `${money(Math.min(...B.CAR_TYPES.map((c) => c.upkeep)))}–${money(Math.max(...B.CAR_TYPES.map((c) => c.upkeep)))} each`],
+        ['Engines', B.ENGINES.map((e) => `${e.name.split(' ')[0]} ${money(e.upkeep)} + ${money(e.perMile)}/mi`).join(' · ') + ` (${go('trains', 'more as they age', 'wear')})`],
+        ['Cars', `${money(Math.min(...B.CAR_TYPES.map((c) => c.upkeep)))}–${money(Math.max(...B.CAR_TYPES.map((c) => c.upkeep)))} each + ${money(B.CAR_PER_MILE)} a mile`],
         ['Farms, mines & plants', 'Shown in their panels'],
       ])}
       ${h2('population', 'The population report')}
@@ -529,7 +541,8 @@ const CHAPTERS: Chapter[] = [
       <ul class="m-ticks">
         <li><b>Start between two big towns</b> on easy ground. Short, cheap and busy beats long and empty.</li>
         <li><b>Don't overbuild.</b> One train with three coaches can earn more than two half-empty ones. Watch the station's waiting count before adding trains.</li>
-        <li><b>Borrow early, repay early.</b> A loan that builds a busy line pays for itself; interest is lowest when you owe little.</li>
+        <li><b>Borrow to grow.</b> Profits come slowly, so a loan that builds a busy line now beats waiting years to save for it. Interest is lowest when you owe little.</li>
+        <li><b>Run full trains.</b> Every mile costs money, so a train that runs half empty can lose it, especially on Hard and Tycoon.</li>
         <li><b>Hold off on fancy bridges.</b> A trestle is fine on a quiet branch. Upgrade it when traffic grows.</li>
       </ul>
       ${h2('growing', 'Growing')}
@@ -549,6 +562,10 @@ const CHAPTERS: Chapter[] = [
         <li>If trains do jam, <b>${go('traffic', 'Back up', 'backup')}</b> one to untangle them, then fix the bottleneck.</li>
       </ul>
       ${h2('later', 'Later years')}
+      <ul class="m-ticks">
+        <li><b>${go('trains', 'Overhaul engines', 'wear')}</b> at about ${B.BREAKDOWN_FROM} years, before they start to break down.</li>
+        <li><b>${go('laying-track', 'Relay track', 'wear')}</b> once the finance report shows its upkeep well over new. The oldest lines cost the most.</li>
+      </ul>
       <p>New industries arrive as the years pass: theatres and police (1845), steel mills and iron mines (1856), oil (1859), refineries (1862), canneries (1870), power stations (1882) and sports arenas (1888). Greyed entries in the build panels say when each arrives, and the notices tell you when it does.</p>
     ` },
     { id: 'shortcuts', title: 'Keyboard shortcuts', icon: '⌨️', body: () => `
@@ -578,13 +595,17 @@ const CHAPTERS: Chapter[] = [
         <dt>Crossover</dt><dd>Points joining the two tracks of a double line, with signals each way. ${go('double', 'More', 'crossovers')}</dd>
         <dt>Deposit</dt><dd>A known coal seam, ore lode or oil field, marked on the map. Mines and wells there produce more.</dd>
         <dt>Freight stop</dt><dd>A cheap loading dock for farms and mines. ${go('freight-stops', 'More')}</dd>
+        <dt>Difficulty</dt><dd>Sets how much running costs and interest are, not your starting cash. ${go('new-game', 'More', 'starts')}</dd>
         <dt>Grade</dt><dd>How steep the track is, as a percentage: 3% rises 3 feet in every 100.</dd>
         <dt>Next-door rule</dt><dd>A producer right beside one a stop serves loads there too. ${go('freight-stops', 'More', 'next-door')}</dd>
+        <dt>Overhaul</dt><dd>A few days in the shops that make an old engine as good as new. ${go('trains', 'More', 'wear')}</dd>
         <dt>Open cut</dt><dd>A trench dug through a low hill for a level line. ${go('tunnels', 'More', 'opencut')}</dd>
         <dt>Plant</dt><dd>A mill, factory or works in a town that turns raw goods into products. ${go('plants', 'More')}</dd>
         <dt>Platform track</dt><dd>An extra track at a station, so more trains can stand there. ${go('double', 'More', 'platforms')}</dd>
         <dt>Producer</dt><dd>A farm, mine, well, fishery or logging camp. ${go('freight-sources', 'More')}</dd>
         <dt>Reach</dt><dd>How far from a station its trains can load freight. ${go('freight-stops', 'More', 'reach')}</dd>
+        <dt>Relay</dt><dd>Lay new rails and ties on old track, so its upkeep drops back to that of new track. ${go('laying-track', 'More', 'wear')}</dd>
+        <dt>Running costs</dt><dd>What the railroad pays every month: a standing charge, plus engines and cars by the mile. ${go('finance', 'More', 'upkeep')}</dd>
         <dt>Section</dt><dd>A stretch of track between signals; one train at a time. ${go('traffic', 'More')}</dd>
         <dt>Survey</dt><dd>A party sent to find routes through hard country. ${go('survey', 'More')}</dd>
         <dt>Tramway</dt><dd>An aerial cableway carrying a mine's output to a freight stop. ${go('freight-sources', 'More', 'tramways')}</dd>

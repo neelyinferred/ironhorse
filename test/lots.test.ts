@@ -10,7 +10,7 @@ describe('raw goods in big lots', () => {
   it('a farm, ranch or fishery holds about a three-car load, opens with it, and takes ~2.5 months to refill', () => {
     for (const kind of ['grainfarm', 'ranch'] as const) {
       seedRandom(2);
-      const g = new Game(generateWorld(VALLEY), 'T', 'fortune');
+      const g = new Game(generateWorld(VALLEY), 'T', 'normal');
       g.money += 1e6;
       const s = findFarmSetup(g, kind);
       const f = g.buildIndustry(kind, s.farm.x, s.farm.z)!;
@@ -43,7 +43,7 @@ describe('raw goods in big lots', () => {
 
   it('an older save scales its farms, plants and loads to the new lots', () => {
     seedRandom(3);
-    const g = new Game(generateWorld({ kind: 'region', regionId: 'valley', seed: 42 }), 'T', 'fortune');
+    const g = new Game(generateWorld({ kind: 'region', regionId: 'valley', seed: 42 }), 'T', 'normal');
     buildFarmDemo(g);
     for (let d = 0; d < 40; d++) g.tick(1);
     const d = JSON.parse(JSON.stringify(serialize(g, '1')));
@@ -54,7 +54,7 @@ describe('raw goods in big lots', () => {
       if (input && B.RAW.includes(input)) { i.rate *= B.RAW_SCALE; i.stock *= B.RAW_SCALE; }
     }
     for (const t of d.trains) for (const l of t.freight) if (B.RAW.includes(l.cargo)) l.n *= B.RAW_SCALE;
-    const h = new Game(generateWorld(d.config), 'T', 'fortune');
+    const h = new Game(generateWorld(d.config), 'T', 'normal');
     restore(h, d); h.restored();
     for (const [id, i] of g.industries) {
       expect(h.industries.get(id)!.rate).toBeCloseTo(i.rate, 6);

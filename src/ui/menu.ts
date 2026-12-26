@@ -8,6 +8,8 @@ import { randomSeed } from '../core/rng';
 import { el, fmtMoney } from '../core/util';
 import { landInfo } from '../world/land';
 import { STARTS } from '../game/balance';
+
+const DEFAULT_START = 'normal';
 import { openManual } from './manual';
 
 /** Draw a top-down color preview of a generated world. */
@@ -49,9 +51,10 @@ export function showMenu(root: HTMLElement, onStart: (cfg: MapConfig, company: s
           <div class="menu-opts"></div>
         </div>
       </div>
-      <div class="menu-starts" role="radiogroup" aria-label="How the company starts">
-        ${STARTS.map((s, i) => `<button class="start-btn${i === 0 ? ' active' : ''}" role="radio" aria-checked="${i === 0}" data-start="${s.id}">
-          <b>${s.name} <em>${s.tag}</em></b><span class="start-cash${s.cash < 0 ? ' neg' : ''}">${fmtMoney(s.cash).replace('-', '−')}</span><small>${s.blurb}</small></button>`).join('')}
+      <div class="menu-starts-head">Difficulty <span>Every company starts with ${fmtMoney(STARTS[0].cash)}. Harder levels cost more to run and borrow.</span></div>
+      <div class="menu-starts" role="radiogroup" aria-label="Difficulty">
+        ${STARTS.map((s) => `<button class="start-btn${s.id === DEFAULT_START ? ' active' : ''}" role="radio" aria-checked="${s.id === DEFAULT_START}" data-start="${s.id}">
+          <b>${s.name} <em>${s.tag}</em></b><span class="start-cash${s.costs > 1 ? ' neg' : ''}">Costs ${Math.round(s.costs * 100)}%<i>${s.rate ? `interest ${s.rate > 0 ? '+' : '−'}${Math.abs(s.rate * 100)} point${Math.abs(s.rate) > 0.01 ? "s" : ""}` : 'interest 5–9%'}</i></span><small>${s.blurb}</small></button>`).join('')}
       </div>
       <div class="menu-foot">
         <label>Company <input class="menu-company" maxlength="32" value="Ironhorse Rail Co."></label>
@@ -138,7 +141,7 @@ export function showMenu(root: HTMLElement, onStart: (cfg: MapConfig, company: s
   }
   loadBtn.hidden = !latest || !onLoad;
   loadBtn.onclick = () => showSaveDialog(root, { canSave: false, onLoad: load });
-  let start = STARTS[0].id;
+  let start = DEFAULT_START;
   for (const b of wrap.querySelectorAll<HTMLButtonElement>('.start-btn')) b.onclick = () => {
     start = b.dataset.start!;
     for (const o of wrap.querySelectorAll<HTMLButtonElement>('.start-btn')) { o.classList.toggle('active', o === b); o.setAttribute('aria-checked', String(o === b)); }

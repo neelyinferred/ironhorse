@@ -39,6 +39,10 @@ export class Hud {
   private monthFill = el('i', '');
   /** Shown under the balance while it is below zero: the way to the bank. */
   private overdrawn = el('button', 'money-note');
+  /** Shown while any trains are deadlocked, wherever they are: click to go to them. */
+  private jamBtn = el('button', 'jam-alert');
+  private jamKey = '';
+  private jamNext = 0;
   private speedBtns: HTMLButtonElement[] = [];
   private toolBtns = new Map<Tool, HTMLButtonElement>();
   private tracksBtn!: HTMLButtonElement;
@@ -56,6 +60,8 @@ export class Hud {
   onPopulation: () => void = () => {};
   onPaper: () => void = () => {};
   onGuide: () => void = () => {};
+  /** The deadlock alert was clicked: show this stuck train. */
+  onDeadlock: (trainId: number) => void = () => {};
   /** A notice about a town was clicked: open the town. */
   onNoticeTown: (id: number) => void = () => {};
   private paperBtn = el('button', 'btn small icon-btn', '📰');
@@ -110,7 +116,15 @@ export class Hud {
     window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !this.noticeList.hidden) this.toggleNotices(false); });
     const news = el('div', 'news-btns');
     news.append(this.paperBtn, this.noticeBtn, this.noticeList);
-    bar.append(title, this.pop, moneyBox, this.date, speed, news, guideBtn, saveBtn, menuBtn);
+    this.jamBtn.hidden = true;
+    this.jamBtn.onclick = () => {
+      // Each click goes to the next tangle (or the next train in it).
+      const groups = this.jamGroups();
+      if (!groups.length) return;
+      const g = groups[this.jamNext++ % groups.length];
+      this.onDeadlock(g[0]);
+    };
+    bar.append(title, this.pop, moneyBox, this.date, this.jamBtn, speed, news, guideBtn, saveBtn, menuBtn);
 
     const toolbar = el('div', 'toolbar');
     const button = (t: (typeof TOOLS)[number], key = true) => {
@@ -248,8 +262,29 @@ export class Hud {
     return i < 0 ? g.notices.length : i;
   }
 
+  /** Deadlocked trains, by tangle. */
+  private jamGroups(): number[][] {
+    const seen = new Map<string, number[]>();
+    for (const t of this.game.trains.values()) if (t.deadlock?.length) seen.set(t.deadlock.join(','), t.deadlock);
+    return [...seen.values()];
+  }
+
+  private updateJam() {
+    const groups = this.jamGroups();
+    const key = groups.map((g) => g.join(',')).join(';');
+    if (key === this.jamKey) return;
+    this.jamKey = key;
+    this.jamBtn.hidden = !groups.length;
+    if (!groups.length) { this.jamNext = 0; return; }
+    const n = groups.reduce((a, g) => a + g.length, 0);
+    const names = groups.flat().map((id) => this.game.trains.get(id)?.name).filter(Boolean);
+    this.jamBtn.innerHTML = `<b>&#9888; Deadlock</b> ${n} train${n === 1 ? '' : 's'} stuck${groups.length > 1 ? ` in ${groups.length} places` : ''} &rsaquo;`;
+    this.jamBtn.title = `${names.join(', ')} can't move: each is waiting for another. Click to go to ${groups.length > 1 ? 'each place in turn' : 'them'}.`;
+  }
+
   update() {
     const g = this.game;
+    this.updateJam();
     this.paperBtn.disabled = !g.lastPaper;
     const unread = this.noticeList.hidden ? this.unread() : 0, badge = this.noticeBtn.querySelector('.badge') as HTMLElement;
     const count = unread > 9 ? '9+' : String(unread);

@@ -12,7 +12,7 @@ describe('population records', () => {
   let g: Game;
   beforeAll(() => {
     seedRandom(7);
-    g = new Game(generateWorld({ kind: 'region', regionId: 'valley', seed: 42 }), 'T', 'fortune');
+    g = new Game(generateWorld({ kind: 'region', regionId: 'valley', seed: 42 }), 'T', 'normal');
     buildFarmDemo(g);
     g.money += 1e6;
     for (let d = 0; d < 400; d++) g.tick(1);
@@ -41,7 +41,7 @@ describe('population records', () => {
 
   it('credits food brought by train to the trains', () => {
     seedRandom(5);
-    const h = new Game(generateWorld(VALLEY), 'T', 'fortune');
+    const h = new Game(generateWorld(VALLEY), 'T', 'normal');
     h.money += 1e6;
     buildDemo(h);
     for (const t of [...h.trains.keys()]) h.sellTrain(t);
@@ -81,7 +81,7 @@ describe('population records', () => {
 
   it('survives a save, and old saves without records count their months as unrecorded', () => {
     const d = serialize(g, '1');
-    const load = (data: unknown) => { const x = new Game(generateWorld(d.config), 'T', 'fortune'); restore(x, data as typeof d); x.restored(); return x; };
+    const load = (data: unknown) => { const x = new Game(generateWorld(d.config), 'T', 'normal'); restore(x, data as typeof d); x.restored(); return x; };
     const g2 = load(JSON.parse(JSON.stringify(d)));
     expect(g2.world.towns.map((t) => t.why)).toEqual(g.world.towns.map((t) => t.why));
     // An old save: no records.

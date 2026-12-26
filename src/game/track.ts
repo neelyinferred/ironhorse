@@ -39,6 +39,8 @@ export interface TEdge {
   cuts?: Tunnel[];
   /** When it was laid, in building order (its id then; a split keeps its parent's): earthworks leave older track's ground alone. */
   built?: number;
+  /** The day it was laid (or last relaid): old track costs more to keep up. */
+  laid?: number;
 }
 
 /** A bridge over point indices [from, to] of an edge. */
@@ -234,6 +236,7 @@ export class TrackNet {
     if (e.graded) e1.graded = e2.graded = true;
     if (e.cuts?.length) { e1.cuts = clip(e.cuts, 0, index, 0); e2.cuts = clip(e.cuts, index, last, index); }
     e1.built = e2.built = e.built ?? e.id;
+    e1.laid = e2.laid = e.laid;
     this.splitFrom.set(e.id, [e1.id, e2.id]);
     return { node, e1, e2, removed: e };
   }

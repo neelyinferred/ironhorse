@@ -1,4 +1,4 @@
-import { help } from './help';
+import { help, helpText } from './help';
 import { el, fmtMoney } from '../core/util';
 import type { Game } from '../game/game';
 import * as B from '../game/balance';
@@ -96,13 +96,31 @@ export function showFinance(root: HTMLElement, game: Game, onClose: () => void, 
       ? `<b>${money(game.debt)}</b> owed at ${(rate * 100).toFixed(1)}% (${money(monthly)}/mo)`
       : '<b>No debt</b>';
     const more = room > 0 ? `${money(room)} more available` : 'at the credit limit';
+    const adj = B.startById(game.start)?.rate ?? 0;
+    const adjNote = adj ? ` On this difficulty every rate is ${adj > 0 ? '+' : '−'}${Math.abs(adj * 100).toFixed(0)} point${Math.abs(adj) === 0.01 ? '' : 's'}.` : '';
     return `<div class="fin-bank" role="group" aria-label="Bank">
       <span class="fin-bank-label">Bank</span>
-      <span title="The bank lends up to ${Math.round(B.CREDIT_SHARE * 100)}% of what the company owns (at least ${money(B.CREDIT_MIN)}). Interest runs from ${(B.RATE_MIN * 100).toFixed(0)}% to ${(B.RATE_MAX * 100).toFixed(0)}% a year, dearer the nearer the limit, and is paid monthly.">${owed} &middot; ${more} &middot; limit ${money(limit)}</span>
+      <span title="The bank lends up to ${Math.round(B.CREDIT_SHARE * 100)}% of what the company owns (at least ${money(B.CREDIT_MIN)}). Interest runs from ${(B.RATE_MIN * 100).toFixed(0)}% to ${(B.RATE_MAX * 100).toFixed(0)}% a year, dearer the nearer the limit, and is paid monthly.${adjNote}">${owed} &middot; ${more} &middot; limit ${money(limit)}</span>
       <span class="fin-bank-btns">
         <button class="btn" data-act="borrow" ${canBorrow ? '' : 'disabled'} title="${canBorrow ? `The rate on all debt would be ${(nextRate * 100).toFixed(1)}%` : 'At the credit limit'}">Borrow ${short(step)}</button>
         <button class="btn" data-act="repay" ${canRepay ? '' : 'disabled'}>Repay ${short(Math.min(step, game.debt || step))}</button>
       </span>
+    </div>${track()}`;
+  };
+
+  // Old track costs more to keep up; relaying it brings maintenance back down.
+  const track = () => {
+    const q = game.relayQuote();
+    if (q.miles <= 0 && q.extra < 0.005) return '';
+    const extra = `${Math.round(q.extra * 100)}%`;
+    const what = q.miles > 0
+      ? `<b>${q.miles.toFixed(0)} mi</b> of track is ${B.TRACK_WEAR_FROM}+ years old &middot; maintenance runs <b>${extra}</b> over new`
+      : `Track maintenance runs <b>${extra}</b> over new`;
+    const can = q.miles > 0 && game.money >= q.cost;
+    return `<div class="fin-bank" role="group" aria-label="Track">
+      <span class="fin-bank-label">Track</span>
+      <span title="Track costs more to maintain each year after ${B.TRACK_WEAR_FROM} years. Relaying lays new rails and ties on the old bed, for ${Math.round(B.RELAY_SHARE * 100)}% of the price of new track.">${what} ${helpText('laying-track#wear', 'Why?')}</span>
+      ${q.miles > 0 ? `<span class="fin-bank-btns"><button class="btn" data-act="relay" ${can ? '' : 'disabled'} title="${can ? 'Relay every stretch 10 or more years old' : 'Not enough money'}">Relay worn track &middot; ${short(q.cost)}</button></span>` : ''}
     </div>`;
   };
 
@@ -332,8 +350,8 @@ export function showFinance(root: HTMLElement, game: Game, onClose: () => void, 
       return;
     }
     if (t.closest('[data-act="close"]')) close();
-    const act = t.closest<HTMLElement>('[data-act="borrow"], [data-act="repay"]')?.dataset.act;
-    if (act) { if (act === 'borrow') game.borrow(); else game.repay(); render(); card.querySelector<HTMLElement>(`[data-act="${act}"]`)?.focus(); }
+    const act = t.closest<HTMLElement>('[data-act="borrow"], [data-act="repay"], [data-act="relay"]')?.dataset.act;
+    if (act) { if (act === 'borrow') game.borrow(); else if (act === 'relay') game.relayTrack(); else game.repay(); render(); card.querySelector<HTMLElement>(`[data-act="${act}"]`)?.focus(); }
   });
   // Hover readout: the month under the pointer.
   card.addEventListener('pointermove', (e) => {

@@ -12,12 +12,13 @@ npm run dev
 
 Then open the URL Vite prints (usually http://localhost:5173).
 
-A new game starts one of three ways: **Family Fortune** ($1,000,000), **Shoestring**
-($125,000: about enough for one short line) or **Deep in Debt** (−$25,000: borrow from
-the bank to get going). Loans are in the finance report.
+Every new game starts with $400,000. The difficulty (**Easy**, **Normal**, **Hard**,
+**Tycoon**) scales running costs (80%, 100%, 115%, 130%) and the interest rate. Trains
+pay by the mile, engines and track wear with age, and overhauls and relaying renew them.
+Loans are in the finance report.
 
 Dev shortcuts: `?map=valley&seed=42` skips the menu (maps: valley, ridge,
-coast, lakes); add `&start=debt` (or fortune, shoestring) to pick the start, or
+coast, lakes); add `&start=hard` (or easy, normal, tycoon) to pick the difficulty, or
 `&demo=1` to start with a line and a train already running. With `&demo=1`, `&farms=1` adds food lines, `&energy=1` adds a coal line and a timber line, and `&year=1885` starts the calendar later (so the energy demo builds a power station).
 
 ## Tests

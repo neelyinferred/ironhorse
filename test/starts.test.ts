@@ -36,40 +36,122 @@ function smallLine(g: Game): boolean {
   return !!g.buyTrain([s1.id, s2.id], 'light', ['pax']);
 }
 
-describe('how a company starts', () => {
-  it('each start sets the opening cash, and the books begin there', () => {
+const firstTrain = (g: Game) => [...g.trains.values()][0];
+
+describe('difficulty', () => {
+  it('every level starts with the same cash, and the books begin there', () => {
     for (const s of B.STARTS) {
       const g = fresh(s.id);
-      expect(g.money).toBe(s.cash);
-      expect(g.books.startCash).toBe(s.cash);
+      expect(g.money).toBe(B.START_CASH);
+      expect(g.books.startCash).toBe(B.START_CASH);
       expect(g.start).toBe(s.id);
     }
-    expect(B.STARTS.map((s) => s.cash)).toEqual([...B.STARTS.map((s) => s.cash)].sort((a, b) => b - a));
   });
 
-  it('a shoestring start can just afford a short line, two stations and a light train', () => {
-    const g = fresh('shoestring');
-    expect(smallLine(g)).toBe(true);
-    expect(g.money).toBeGreaterThanOrEqual(0);
-    expect(g.money).toBeLessThan(40_000); // not much to spare
+  it('harder levels cost more to run and to borrow, in order', () => {
+    const costs = B.STARTS.map((s) => s.costs), rates = B.STARTS.map((s) => s.rate);
+    expect(costs).toEqual([...costs].sort((a, b) => a - b));
+    expect(rates).toEqual([...rates].sort((a, b) => a - b));
+    expect(B.startById('normal')!.costs).toBe(1);
+    const easy = fresh('easy'), hard = fresh('tycoon');
+    expect(easy.costScale()).toBeLessThan(1);
+    expect(hard.costScale()).toBeGreaterThan(1);
+    expect(hard.interestRate()).toBeGreaterThan(fresh('normal').interestRate());
+    expect(easy.interestRate()).toBeLessThan(fresh('normal').interestRate());
   });
 
-  it('a start in debt must borrow, and then can build', () => {
-    const g = fresh('debt');
-    expect(g.money).toBeLessThan(0);
-    expect(smallLine(g)).toBe(false); // nothing gets built on no money
-    const h = fresh('debt');
-    while (h.borrow()) { /* take all the bank offers */ }
-    expect(h.debt).toBe(B.CREDIT_MIN);
-    expect(smallLine(h)).toBe(true);
+  it('the same train costs more to run on a harder level', () => {
+    const run = (id: string) => { const g = fresh(id); expect(smallLine(g)).toBe(true); const c = g.trainCosts(firstTrain(g), 30); return c.eng + c.cars; };
+    const [e, n, t] = [run('easy'), run('normal'), run('tycoon')];
+    expect(e).toBeLessThan(n);
+    expect(t).toBeGreaterThan(n);
+    expect(t / n).toBeCloseTo(B.startById('tycoon')!.costs, 1);
   });
 
-  it('the start is saved', () => {
-    const g = fresh('debt');
+  it('the level is saved', () => {
+    const g = fresh('hard');
     const json = JSON.stringify(serialize(g, '1'));
     const h = new Game(generateWorld(JSON.parse(json).config), 'Test Co.');
     restore(h, JSON.parse(json));
-    expect(h.start).toBe('debt');
-    expect(h.money).toBe(g.money);
+    expect(h.start).toBe('hard');
+    expect(h.costScale()).toBe(g.costScale());
+  });
+});
+
+describe('running costs', () => {
+  it('a train pays by the mile as well as by the month', () => {
+    const g = fresh('normal');
+    expect(smallLine(g)).toBe(true);
+    const t = firstTrain(g), e = B.engineById(t.engine);
+    const idle = g.trainCosts(t, 0), busy = g.trainCosts(t, 30);
+    expect(idle.eng).toBe(e.upkeep);
+    expect(busy.eng - idle.eng).toBe(e.perMile * 30);
+    expect(busy.cars - idle.cars).toBe(B.CAR_PER_MILE * 30 * t.consist.length);
+  });
+
+  it('the month closes on the miles actually run', () => {
+    const g = fresh('normal');
+    expect(smallLine(g)).toBe(true);
+    for (let d = 0; d < 40; d++) g.tick(1);
+    const t = firstTrain(g);
+    expect(t.lastRun).toBeDefined();
+    expect(t.lastRun!.miles).toBeGreaterThan(0);
+  });
+
+  it('engines cost more as they age, until an overhaul makes them as good as new', () => {
+    const g = fresh('normal');
+    expect(smallLine(g)).toBe(true);
+    const t = firstTrain(g);
+    const fresh30 = g.trainCosts(t, 30).eng;
+    g.day += 12 * B.DAYS_PER_YEAR;
+    expect(g.engineAge(t)).toBeCloseTo(12, 5);
+    expect(g.trainCosts(t, 30).eng).toBeGreaterThan(fresh30 * 1.3);
+    expect(B.breakdownChance(12)).toBeGreaterThan(0);
+    expect(B.breakdownChance(3)).toBe(0);
+    g.money = 1_000_000;
+    const before = g.money, cost = g.overhaulCost(t);
+    expect(g.overhaulEngine(t.id)).toBe(true);
+    expect(g.money).toBe(before - cost);
+    // A moving train is booked for its next station; one standing at a station goes in now.
+    if (t.overhaul) { for (let d = 0; d < 60 && !t.shop; d++) g.tick(1); }
+    expect(t.shop?.why).toBe('overhaul');
+    expect(g.engineAge(t)).toBeLessThan(0.2);
+    expect(g.trainCosts(t, 30).eng).toBe(fresh30);
+    expect(g.overhaulEngine(t.id)).toBe(false); // already in the shops
+  });
+
+  it('old engines break down now and then, young ones never do', () => {
+    expect(B.breakdownChance(B.BREAKDOWN_FROM)).toBe(0);
+    expect(B.breakdownChance(100)).toBe(B.BREAKDOWN_MAX);
+    expect(B.engineWear(100)).toBe(B.WEAR_MAX);
+  });
+
+  it('old track costs more to keep up, and relaying it brings the cost back down', () => {
+    const g = fresh('normal');
+    expect(smallLine(g)).toBe(true);
+    const newCost = g.trackUpkeep();
+    expect(g.relayQuote().miles).toBe(0);
+    expect(g.relayTrack()).toBe(false);
+    g.day += 15 * B.DAYS_PER_YEAR;
+    const q = g.relayQuote();
+    expect(q.miles).toBeGreaterThan(0);
+    expect(q.extra).toBeCloseTo((15 - B.TRACK_WEAR_FROM) * B.TRACK_WEAR, 5);
+    expect(g.trackUpkeep()).toBeGreaterThan(newCost * 1.1);
+    g.money = 1_000_000;
+    expect(g.relayTrack()).toBe(true);
+    expect(g.money).toBe(1_000_000 - q.cost);
+    expect(g.relayQuote().miles).toBe(0);
+    expect(g.trackUpkeep()).toBeCloseTo(newCost, 5);
+  });
+
+  it('track age survives a save', () => {
+    const g = fresh('normal');
+    expect(smallLine(g)).toBe(true);
+    g.trackUpkeep(); // stamps the laying date
+    g.day += 12 * B.DAYS_PER_YEAR;
+    const json = JSON.stringify(serialize(g, '1'));
+    const h = new Game(generateWorld(JSON.parse(json).config), 'Test Co.');
+    restore(h, JSON.parse(json));
+    expect(h.relayQuote().miles).toBeCloseTo(g.relayQuote().miles, 5);
   });
 });

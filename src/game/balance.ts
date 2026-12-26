@@ -5,11 +5,18 @@ export const START_YEAR = 1830;
 export const START_MONEY = 300_000; // (tests and dev games)
 
 /** How a new company is founded: sets the money it starts with. */
-export interface StartKind { id: string; name: string; tag: string; cash: number; blurb: string }
+/**
+ * How hard the game is: every company starts with the same cash; harder levels pay more to run
+ * (track, stations, trains, farms and plants all cost `costs` times as much a month) and borrow
+ * dearer (`rate` added to the bank's interest).
+ */
+export interface StartKind { id: string; name: string; tag: string; cash: number; costs: number; rate: number; blurb: string }
+export const START_CASH = 400_000;
 export const STARTS: StartKind[] = [
-  { id: 'fortune', name: 'Family Fortune', tag: 'Easy', cash: 1_000_000, blurb: 'You inherit a fortune. Build as you please; the bank is there if you overreach.' },
-  { id: 'shoestring', name: 'Shoestring', tag: 'Hard', cash: 125_000, blurb: 'Just enough for a short line, two small stations and a light engine. Every dollar counts.' },
-  { id: 'debt', name: 'Deep in Debt', tag: 'Tycoon', cash: -25_000, blurb: 'You start owing your backers. Borrow from the bank to lay your first track, and earn your way out.' },
+  { id: 'easy', name: 'Easy', tag: 'Relaxed', cash: START_CASH, costs: 0.8, rate: -0.01, blurb: 'Running costs 20% below normal, and cheap credit. Room to try things out.' },
+  { id: 'normal', name: 'Normal', tag: 'Balanced', cash: START_CASH, costs: 1, rate: 0, blurb: 'A well-run line keeps about a third of what it takes in. Borrow to grow fast.' },
+  { id: 'hard', name: 'Hard', tag: 'Lean', cash: START_CASH, costs: 1.15, rate: 0.01, blurb: 'Running costs 15% higher, and dearer loans. Half-empty trains lose money.' },
+  { id: 'tycoon', name: 'Tycoon', tag: 'Ruthless', cash: START_CASH, costs: 1.3, rate: 0.02, blurb: 'Running costs 30% higher, and the dearest loans. Only a tight, well-loaded network pays.' },
 ];
 export const startById = (id: string | undefined) => STARTS.find((s) => s.id === id);
 
@@ -80,16 +87,49 @@ export interface EngineType {
   maxCars: number;
   vmax: number; // units per day on the level
   power: number; // how well it copes with load on grades
-  upkeep: number; // per month
+  upkeep: number; // per month, standing or running (crew wages, the engine shed)
+  /** Running costs for each mile it runs: coal, water, oil, and the crew's mileage pay. */
+  perMile: number;
   scale: number; // model size
 }
 
 export const ENGINES: EngineType[] = [
-  { id: 'light', name: 'Light 4-4-0', cost: 30_000, maxCars: 3, vmax: 2.6, power: 1.0, upkeep: 900, scale: 1.0 },
-  { id: 'mogul', name: 'Mogul 2-6-0', cost: 52_000, maxCars: 5, vmax: 2.85, power: 1.5, upkeep: 1_400, scale: 1.12 },
-  { id: 'consolidation', name: 'Consolidation 2-8-0', cost: 80_000, maxCars: 8, vmax: 3.15, power: 2.1, upkeep: 2_000, scale: 1.25 },
+  { id: 'light', name: 'Light 4-4-0', cost: 30_000, maxCars: 3, vmax: 2.6, power: 1.0, upkeep: 450, perMile: 35, scale: 1.0 },
+  { id: 'mogul', name: 'Mogul 2-6-0', cost: 52_000, maxCars: 5, vmax: 2.85, power: 1.5, upkeep: 700, perMile: 50, scale: 1.12 },
+  { id: 'consolidation', name: 'Consolidation 2-8-0', cost: 80_000, maxCars: 8, vmax: 3.15, power: 2.1, upkeep: 1_000, perMile: 70, scale: 1.25 },
 ];
 export const engineById = (id: string) => ENGINES.find((e) => e.id === id) ?? ENGINES[0];
+/** Each car's running costs for each mile it runs (grease, wheels and brakes), besides its monthly upkeep. */
+export const CAR_PER_MILE = 2;
+/** About how far a train runs in a month, for estimating a new train's running costs. */
+export const TYPICAL_MILES = 30;
+
+// Wear: engines and track cost more to keep up as they age, until they are renewed.
+/** An engine's running costs rise by ENGINE_WEAR a year from ENGINE_WEAR_FROM years old, up to WEAR_MAX times. */
+export const ENGINE_WEAR_FROM = 5;
+export const ENGINE_WEAR = 0.05;
+export const WEAR_MAX = 2;
+/** From BREAKDOWN_FROM years old, an engine may break down leaving a station: this chance a trip for each year over, up to BREAKDOWN_MAX. */
+export const BREAKDOWN_FROM = 8;
+export const BREAKDOWN_PER_YEAR = 0.015;
+export const BREAKDOWN_MAX = 0.25;
+/** A breakdown lays the train up this many days, and the repairs cost this share of the engine's price. */
+export const BREAKDOWN_DAYS = 4;
+export const BREAKDOWN_COST = 0.03;
+/** An overhaul makes an engine as good as new: this share of its price, and this many days in the shops at its next station. */
+export const OVERHAUL_COST = 0.35;
+export const OVERHAUL_DAYS = 5;
+/** Track costs TRACK_WEAR more a year to keep up from TRACK_WEAR_FROM years old (up to WEAR_MAX times). */
+export const TRACK_WEAR_FROM = 10;
+export const TRACK_WEAR = 0.04;
+/** Relaying worn track (new rails and ties on the old bed): this share of the price of new track, a mile. */
+export const RELAY_SHARE = 0.4;
+/** How much more an engine or track that is `years` old costs to keep up. */
+export const wear = (years: number, from: number, rate: number) => Math.min(WEAR_MAX, 1 + Math.max(0, years - from) * rate);
+export const engineWear = (years: number) => wear(years, ENGINE_WEAR_FROM, ENGINE_WEAR);
+export const trackWear = (years: number) => wear(years, TRACK_WEAR_FROM, TRACK_WEAR);
+export const breakdownChance = (years: number) => Math.min(BREAKDOWN_MAX, Math.max(0, years - BREAKDOWN_FROM) * BREAKDOWN_PER_YEAR);
+export const DAYS_PER_YEAR = 365;
 /** Each car slows an engine a little: by CAR_DRAG of its top speed when pulling all it can. */
 export const CAR_DRAG = 0.15;
 /** An engine's top speed on the level with this many cars behind it. */

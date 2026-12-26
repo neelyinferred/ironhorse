@@ -154,6 +154,7 @@ export class Controller {
 
     hud.onTool = (t) => this.setTool(t);
     hud.onNoticeTown = (id) => this.focusTown(id);
+    hud.onDeadlock = (id) => this.focusTrain(id);
     // The need icons on a town's map label: the game's tooltip on hover (one line for the icon under
     // the pointer, with a hint), and a click opens the town.
     document.addEventListener('pointermove', (e) => {
@@ -209,6 +210,25 @@ export class Controller {
     const cur = this.gv.view.camera.position.distanceTo(this.gv.view.controls.target);
     const far = Math.max(45, t.radius * 6);
     this.flyTo = { p: new THREE.Vector3(t.x, Math.max(this.game.world.hm.get(t.x, t.z), 0), t.z), dist: THREE.MathUtils.clamp(cur, 25, far) };
+    this.renderPanel(true);
+  }
+
+  /** Open a train's panel and glide the camera over it. */
+  focusTrain(id: number) {
+    const t = this.game.trains.get(id);
+    if (!t) return;
+    if (this.tool !== 'inspect') this.setTool('inspect');
+    this.selection = { kind: 'train', id };
+    this.follow = null;
+    let p: THREE.Vector3 | null = null;
+    if (t.leg) {
+      const leg = t.leg, i = Math.min(leg.pts.length - 1, Math.max(0, Math.round((t.d / leg.len) * (leg.pts.length - 1))));
+      p = leg.pts[i].clone();
+    } else {
+      const st = t.at.station !== null ? this.game.stations.get(t.at.station) : undefined;
+      if (st) p = new THREE.Vector3(st.x, Math.max(this.game.world.hm.get(st.x, st.z), 0), st.z);
+    }
+    if (p) this.flyTo = { p, dist: 22 };
     this.renderPanel(true);
   }
 
@@ -840,6 +860,7 @@ export class Controller {
         this.hoverDirty = true;
         break;
       }
+      case 'overhaul': game.overhaulEngine(id); break;
       case 'reverse-train': game.reverseTrain(id); break;
       case 'build-tram': game.buildTram(id, Number(btn.dataset.st)); break;
       case 'remove-tram': game.removeTram(id); break;
@@ -983,6 +1004,25 @@ export class Controller {
   }
 
   /** Stopped out on the line (held at a signal, or deadlocked): back it up to the station it last left. */
+  /** A train's running costs: last month's (or an estimate), standing and by the mile. */
+  private runningCostRows(t: Train): string {
+    const g = this.game, k = g.costScale(), e = B.engineById(t.engine), w = B.engineWear(g.engineAge(t));
+    const fixed = (e.upkeep * w + t.consist.reduce((a, c) => a + B.carById(c).upkeep, 0)) * k;
+    const perMile = (e.perMile * w + B.CAR_PER_MILE * t.consist.length) * k;
+    const last = t.lastRun;
+    return `<dt>Running costs</dt><dd>${last ? `${fmtMoney(last.cost)} last month` : `~${fmtMoney(g.trainUpkeep(t))}/mo`}<small>${fmtMoney(fixed)} a month + ${fmtMoney(perMile)} a mile${last ? ` &middot; ran ${Math.round(last.miles)} mi` : ''}</small></dd>`;
+  }
+
+  /** The engine's age and wear, and the overhaul that renews it. */
+  private engineCareHtml(t: Train): string {
+    const g = this.game, age = g.engineAge(t), w = B.engineWear(age), p = B.breakdownChance(age);
+    const state = age < B.ENGINE_WEAR_FROM ? 'in good order' : w < 1.25 ? 'showing its age' : w < 1.6 ? 'worn' : 'badly worn';
+    const effects = [w > 1.005 ? `running costs +${Math.round((w - 1) * 100)}%` : '', p > 0 ? `a ${Math.round(p * 100)}% chance of breaking down at each stop` : ''].filter(Boolean).join(', ');
+    const cost = g.overhaulCost(t), busy = t.overhaul || !!t.shop;
+    const btn = age >= 1 ? `<div class="row"><button class="btn" data-act="overhaul" data-id="${t.id}" ${busy || cost > g.money ? 'disabled' : ''} title="As good as new: ${B.OVERHAUL_DAYS} days in the shops at ${t.state === 'loading' ? 'this' : 'its next'} station">${t.overhaul ? 'Overhaul booked for the next station' : t.shop?.why === 'overhaul' ? 'In the shops for an overhaul' : `Overhaul engine &middot; ${fmtMoney(cost)}`}</button></div>` : '';
+    return `<p class="small engine-age">Engine ${Math.floor(age)} year${Math.floor(age) === 1 ? '' : 's'} old, ${state}${effects ? `: ${effects}` : ''}. ${helpText('trains#wear', 'Why?')}</p>${btn}`;
+  }
+
   private reverseHtml(t: Train): string {
     if (t.state !== 'running' || t.waitSince === null || t.pushing || t.at.station === null || t.at.station === t.target) return '';
     const st = this.game.stations.get(t.at.station);
@@ -1206,7 +1246,7 @@ export class Controller {
       <dl>${town && c ? `<dt>Crime</dt><dd>${this.crimeLabel(town)}</dd>
         <dt>Without it</dt><dd>${Math.round((c.target / (1 - B.CRIME_POLICE)) * 100)}% <small class="muted">it would head for</small></dd>` : ''}
       <dt>Constables</dt><dd>~${Math.round(g.jobsAt(ind))} <small class="muted">jobs in town</small></dd>
-      <dt>Running costs</dt><dd>${fmtMoney(upkeepOf(ind))}/mo</dd></dl>
+      <dt>Running costs</dt><dd>${fmtMoney(upkeepOf(ind) * g.costScale())}/mo</dd></dl>
       <p class="muted small">${ty.blurb} Crime grows where newcomers go hungry or workers stand idle: feeding and employing the town works best, and the police halve what is left.</p>
       <div class="row">${this.moveButton(ind)}<button class="btn danger" data-act="demolish-industry" data-id="${ind.id}">Demolish</button></div>`;
   }
@@ -1255,7 +1295,7 @@ export class Controller {
     // No room where it stands: offer to move it somewhere with room, and upgrade it there.
     const room = !!block && block.startsWith('No room');
     const both = price + this.game.moveCost(ind);
-    const upkeep = typeOf(ind).upkeep * B.levelUpkeep(lvl + 1) + (ind.lift ? Math.round(ind.lift.len * B.LIFT_UPKEEP) : 0);
+    const upkeep = (typeOf(ind).upkeep * B.levelUpkeep(lvl + 1) + (ind.lift ? Math.round(ind.lift.len * B.LIFT_UPKEEP) : 0)) * this.game.costScale();
     return `<h4>${label} ${help(typeOf(ind).makes ? 'freight-sources#upgrades' : 'plants#busy')}</h4><p class="small">${gain} Running costs ${fmtMoney(upkeep)}/mo.</p>
       <div class="row"><button class="btn" data-act="upgrade-industry" data-id="${ind.id}" ${why ? `disabled title="${escapeHtml(why)}"` : ''}>${label} &middot; ${fmtMoney(price)}</button>
       ${room ? `<button class="btn" data-act="move-upgrade" data-id="${ind.id}" ${both > this.game.money ? 'disabled' : ''}>Move &amp; upgrade &middot; ${fmtMoney(both)}</button>` : ''}</div>
@@ -1366,19 +1406,20 @@ export class Controller {
   /** Engine and car picker. `base` = the train's current engine when refitting (no downgrades). */
   private consistHtml(base: string | null): string {
     const total = this.draftTotal();
+    const k = this.game.costScale();
     const baseIdx = base ? B.ENGINES.findIndex((e) => e.id === base) : -1;
     const baseEng = base ? B.engineById(base) : null;
     const engines = B.ENGINES.map((e, i) => {
       const tooSmall = e.maxCars < total, older = i < baseIdx;
       const price = baseEng ? (i === baseIdx ? 'current' : i < baseIdx ? '' : '+' + fmtMoney(e.cost - baseEng.cost)) : fmtMoney(e.cost);
       return `<li class="opt ${this.draftEngine === e.id ? 'on' : ''} ${tooSmall || older ? 'off' : ''}" ${tooSmall || older ? '' : `data-act="pick-engine" data-id="${i}"`}>
-        <div><b>${e.name}</b><small>up to ${e.maxCars} cars &middot; ${Math.round(e.vmax * B.DISPLAY_MPH)} mph${total ? `, ${Math.round(B.topSpeed(e.id, total) * B.DISPLAY_MPH)} with ${total} car${total === 1 ? '' : 's'}` : ''} (fares ${Math.round(B.speedFare(e.id) * 100)}%) &middot; ${fmtMoney(e.upkeep)}/mo</small></div><em>${price}</em></li>`;
+        <div><b>${e.name}</b><small>up to ${e.maxCars} cars &middot; ${Math.round(e.vmax * B.DISPLAY_MPH)} mph${total ? `, ${Math.round(B.topSpeed(e.id, total) * B.DISPLAY_MPH)} with ${total} car${total === 1 ? '' : 's'}` : ''} (fares ${Math.round(B.speedFare(e.id) * 100)}%) &middot; ${fmtMoney(e.upkeep * k)}/mo + ${fmtMoney(e.perMile * k)} a mile</small></div><em>${price}</em></li>`;
     }).join('');
     const maxCars = B.ENGINES[B.ENGINES.length - 1].maxCars;
     const cars = B.CAR_TYPES.map((ct, i) => {
       const n = this.draftCounts[ct.id] ?? 0;
       const holds = ct.service
-        ? `no seats, but riders pay ${Math.round(B.DINER_FARE * 100)}% more; worth it from 4 full coaches &middot; ${fmtMoney(ct.upkeep)}/mo`
+        ? `no seats, but riders pay ${Math.round(B.DINER_FARE * 100)}% more; worth it from 4 full coaches &middot; ${fmtMoney(ct.upkeep * k)}/mo`
         : ct.carries
         ? this.orList((Object.entries(ct.carries) as [B.Cargo, number][]).map(([k, v]) => `${v} ${B.CARGO[k].units} of ${B.CARGO[k].name.toLowerCase()}`)) + ', one at a time'
         : `${ct.capacity} ${ct.unit}`;
@@ -1390,7 +1431,7 @@ export class Controller {
     const eng = B.engineById(this.draftEngine);
     const list = this.draftList();
     const cap = list.reduce((a, c) => a + (B.isPaxCar(B.carById(c)) ? B.carById(c).capacity : 0), 0);
-    const upkeep = eng.upkeep + list.reduce((a, c) => a + B.carById(c).upkeep, 0);
+    const upkeep = ((eng.upkeep + eng.perMile * B.TYPICAL_MILES) + list.reduce((a, c) => a + B.carById(c).upkeep + B.CAR_PER_MILE * B.TYPICAL_MILES, 0)) * k;
     return `<h4>Engine ${help('trains#engines')}</h4><ul class="list picks">${engines}</ul>
       <h4>Cars ${help('trains#cars')}</h4><ul class="list picks">${cars}</ul>
       ${this.consistNote ? `<p class="note">${this.consistNote}</p>` : ''}
@@ -1398,7 +1439,7 @@ export class Controller {
       <p class="muted">Carries ${[cap ? `${cap} passengers${list.includes('diner') ? ` (and a dining car: fares +${Math.round(B.DINER_FARE * 100)}%)` : ''}` : '',
         ...B.CAR_TYPES.filter((ct) => ct.cargo).map((ct) => { const n = list.filter((c) => c === ct.id).length; return n ? `${n * ct.capacity} ${B.CARGO[ct.cargo!].units} of ${B.CARGO[ct.cargo!].name.toLowerCase()}` : ''; }),
         ...B.CAR_TYPES.filter((ct) => ct.carries).map((ct) => { const n = list.filter((c) => c === ct.id).length; return n ? `${n} ${ct.name.toLowerCase()}${n > 1 ? 's' : ''} (${this.orList(Object.keys(ct.carries!).map((k) => B.CARGO[k as B.Cargo].name.toLowerCase()))})` : ''; }),
-      ].filter(Boolean).join(', ') || 'nothing'} &middot; upkeep ${fmtMoney(upkeep)}/mo.</p>
+      ].filter(Boolean).join(', ') || 'nothing'} &middot; running costs about ${fmtMoney(Math.round(upkeep / 10) * 10)}/mo at ${B.TYPICAL_MILES} miles a month.</p>
       <p class="muted small">Freight cars load at stations near your farms and unload at the next stop on the route with a plant that takes it. Boxcars and gondolas carry any one of several cargoes, a little less of each than the cars built for it, and hoppers take coal or iron ore: whatever's waiting, the best-paying first, so they can carry one thing out and another back.</p>`;
   }
 
@@ -1616,7 +1657,7 @@ export class Controller {
             ? `Up to ${Math.round(it.rate)} ${c!.units} a month ${it.id === 'fishery' ? 'by open water' : it.id === 'oilwell' ? 'on a rich oil field' : it.nearTown ? 'at the edge of a town, on good land' : 'on the best land'}.`
             : `Takes ${Math.round(it.rate)} ${c!.units} a month at first, more as it grows.`;
         return `<li class="opt compact ${this.industryKind === it.id ? 'on' : ''} ${locked ? 'locked' : ''}" data-act="pick-industry" data-id="${i}">
-          <div class="line"><b>${it.icon} ${it.name}${locked ? ` <em class="soon">from ${it.year}</em>` : ''}</b><span class="cost" title="${fmtMoney(it.cost)} to build, ${fmtMoney(it.upkeep)} a month to run">${kMoney(it.cost)} &middot; ${kMoney(it.upkeep)}/mo</span>${info(it.id)}</div>
+          <div class="line"><b>${it.icon} ${it.name}${locked ? ` <em class="soon">from ${it.year}</em>` : ''}</b><span class="cost" title="${fmtMoney(it.cost)} to build, ${fmtMoney(Math.round(it.upkeep * this.game.costScale()))} a month to run">${kMoney(it.cost)} &middot; ${kMoney(Math.round(it.upkeep * this.game.costScale()))}/mo</span>${info(it.id)}</div>
           ${about(it.id, `<small>${what}</small><small>${it.blurb}</small>`)}</li>`;
       };
       if (this.tool === 'commodities') return `${head('h3', 'Commodities', 'about-commodities', 'freight-sources')}
@@ -1725,7 +1766,7 @@ export class Controller {
         <p class="muted">${bt.blurb}</p>
         <dl><dt>Length</dt><dd>${len.toFixed(1)} mi</dd>
         <dt>Speed limit</dt><dd>${bt.speedCap === Infinity ? 'None' : Math.round(bt.speedCap * B.DISPLAY_MPH) + ' mph'}</dd>
-        <dt>Upkeep</dt><dd>${fmtMoney(bt.upkeep * len * (e.double ? 1.6 : 1))}/mo</dd></dl>
+        <dt>Upkeep</dt><dd>${fmtMoney(bt.upkeep * len * (e.double ? 1.6 : 1) * g.costScale())}/mo</dd></dl>
         ${ups ? `<h4>Upgrade to</h4><ul class="list picks">${ups}</ul>` : '<p class="muted">This is the finest bridge there is.</p>'}`;
     }
 
@@ -1761,7 +1802,8 @@ export class Controller {
         ${this.fareRow(t)}
         <dt>Engine</dt><dd>${B.engineById(t.engine).name}</dd>
         <dt>Cars</dt><dd>${this.carsLabel(t.consist)}</dd>
-        <dt>Upkeep</dt><dd>${fmtMoney(g.trainUpkeep(t))}/mo</dd></dl>
+        ${this.runningCostRows(t)}</dl>
+        ${this.engineCareHtml(t)}
         ${this.strandedHtml(t)}
         ${this.loadFactorHtml(t)}
         ${this.byLoadHtml(t)}

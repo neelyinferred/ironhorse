@@ -17,7 +17,7 @@ describe('prices slide with supply', () => {
 
   it('a town flooded with coal pays less for it, and remembers into next month', () => {
     seedRandom(4);
-    const g = new Game(generateWorld(VALLEY), 'T', 'fortune');
+    const g = new Game(generateWorld(VALLEY), 'T', 'normal');
     const town = g.world.towns[0];
     const want = g.townWant(town, 'coal');
     const fresh = g.marketPrice(town, 'coal');
