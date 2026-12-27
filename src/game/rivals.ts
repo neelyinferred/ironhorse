@@ -281,6 +281,9 @@ export class Rivals {
       const route = rivalRoute(r.net, start, end, obstacles, foreign);
       if (!route) continue;
       const plans = route.plans;
+      // No looping round over a lake to come at a station the right way: a line that wanders far or runs mostly on bridges isn't worth it.
+      const len = plans.reduce((a, p) => a + p.len, 0), crow = Math.hypot(end.x - start.x, end.z - start.z);
+      if (len > crow * B.RIVAL_MAX_DETOUR || plans.reduce((a, p) => a + p.bridgeLen, 0) > len * B.RIVAL_MAX_BRIDGE) continue;
       if (!this.overpasses(plans, foreignAll)) continue;
       if (!this.clearEnds(plans)) continue;
       const engine = this.engineFor(), consist = this.consistFor(c.a, c.b, startSt, bSite);

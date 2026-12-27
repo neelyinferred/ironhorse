@@ -7,7 +7,7 @@ describe('refitting a train', () => {
   beforeEach(() => seedRandom(1));
 
   it('upgrades at the next station, refuses downgrades, refunds removed cars', () => {
-    const g = demoGame(1);
+    const g = demoGame(1, { money: 1e6 }); // room for the extra train after the demo line's bridges
     const t = [...g.trains.values()][0];
     expect(g.changeConsist(t.id, 'light', Array(5).fill('pax'))).toBe(false); // too many cars for a light engine
     const cost = g.changeCost(t, 'mogul', Array(5).fill('pax'));
@@ -36,7 +36,7 @@ describe('editing a route', () => {
   beforeEach(() => seedRandom(1));
 
   it('takes effect while running, cleans up bad stops and survives a station being removed', () => {
-    const g = demoGame(1, { bridge: 'truss', minDist: 35 });
+    const g = demoGame(1, { bridge: 'truss', minDist: 35, money: 1e6 });
     const [s1, s2] = [...g.stations.values()];
     const t = [...g.trains.values()][0];
     const near = (n: { x: number; z: number }) => Math.min(Math.hypot(n.x - s1.x, n.z - s1.z), Math.hypot(n.x - s2.x, n.z - s2.z));

@@ -23,7 +23,6 @@ export const startById = (id: string | undefined) => STARTS.find((s) => s.id ===
 // Construction
 export const TRACK_PER_UNIT = 1_000;
 export const EARTHWORK_PER_UNIT_RISE = 2_500;
-export const BRIDGE_PER_UNIT = 5_000;
 export const STATION_COST = 20_000;
 /** A freight stop: a loading platform out by the farms, for freight only (no passengers). */
 export const FREIGHT_STOP_COST = 6_000;
@@ -282,10 +281,10 @@ export interface BridgeType {
   blurb: string;
 }
 export const BRIDGE_TYPES: BridgeType[] = [
-  { id: 'trestle', name: 'Timber Trestle', costPerUnit: 3_000, speedCap: 1.4, maxLen: 10, upkeep: 60, blurb: 'Cheap and quick. Trains must slow down, and the timber needs constant repair.' },
-  { id: 'stone', name: 'Stone Arch Viaduct', costPerUnit: 6_500, speedCap: 2.3, maxLen: 20, upkeep: 20, blurb: 'Solid masonry that lasts. Gentle speed limit.' },
-  { id: 'truss', name: 'Iron Truss', costPerUnit: 9_500, speedCap: Infinity, maxLen: 40, upkeep: 35, blurb: 'Full speed and long spans.' },
-  { id: 'steelarch', name: 'Steel Arch', costPerUnit: 15_000, speedCap: Infinity, maxLen: Infinity, upkeep: 30, blurb: 'The showpiece. Crosses anything at full speed.' },
+  { id: 'trestle', name: 'Timber Trestle', costPerUnit: 6_000, speedCap: 1.4, maxLen: 10, upkeep: 60, blurb: 'Cheap and quick. Trains must slow down, and the timber needs constant repair.' },
+  { id: 'stone', name: 'Stone Arch Viaduct', costPerUnit: 13_000, speedCap: 2.3, maxLen: 20, upkeep: 20, blurb: 'Solid masonry that lasts. Gentle speed limit.' },
+  { id: 'truss', name: 'Iron Truss', costPerUnit: 19_000, speedCap: Infinity, maxLen: 40, upkeep: 35, blurb: 'Full speed and long spans.' },
+  { id: 'steelarch', name: 'Steel Arch', costPerUnit: 30_000, speedCap: Infinity, maxLen: Infinity, upkeep: 30, blurb: 'The showpiece. Crosses anything at full speed.' },
 ];
 export const bridgeById = (id: string) => BRIDGE_TYPES.find((b) => b.id === id) ?? BRIDGE_TYPES[0];
 
@@ -699,6 +698,9 @@ export const RIVAL_MIN_LEN = 14;
 export const RIVAL_MAX_LEN = 42;
 /** A rival keeps this much cash back after building. */
 export const RIVAL_RESERVE = 40_000;
+/** A rival turns down a line longer than this many times the straight distance between its ends, or with more than RIVAL_MAX_BRIDGE of it on bridges. */
+export const RIVAL_MAX_DETOUR = 1.8;
+export const RIVAL_MAX_BRIDGE = 0.3;
 /** A rival station stands at least this far from any other station. */
 export const RIVAL_STATION_GAP = 3;
 /** Days a rival train stands at each station. */

@@ -1867,7 +1867,7 @@ export class Controller {
       return `${close}<h3><span class="swatch" style="background:#${li.color.toString(16).padStart(6, '0')}"></span>${li.name}</h3>
         <p>${li.use}.</p>
         <dl><dt>Track cost here</dt><dd>${cost}</dd>
-        ${town ? `<dt>Nearest town</dt><dd>${escapeHtml(town.name)}${town.port ? ' ⚓' : ''}, ${td.toFixed(0)} mi</dd>` : ''}</dl>
+        ${town ? `<dt>Nearest town</dt><dd>${escapeHtml(town.name)}, ${td.toFixed(0)} mi</dd>` : ''}</dl>
         ${near.length ? `<h4>Nearby</h4><ul class="deposits">${near.map(({ d, dist }) => `<li>${RESOURCES[d.kind].icon} <b>${RESOURCES[d.kind].name}</b> <small>${rich(d.richness)}, ${dist.toFixed(0)} mi</small></li>`).join('')}</ul>` : ''}
         <p class="muted small">Industries will come to work these once cargo arrives.</p>`;
     }

@@ -198,7 +198,7 @@ export function showPopulation(root: HTMLElement, game: Game, onClose: () => voi
     return `<div class="fin-scroll"><table class="fin-table pop-table">${head(id, cols)}
       ${rows.map((r) => {
         const why = r.isNew ? '<span class="muted">new town</span>' : mainCauses(r.causes).map((m) => `<span class="pop-cause ${m.v < 0 ? 'neg' : ''}">${m.label} ${signed(m.v)}</span>`).join('') || '<span class="muted">no change</span>';
-        return `<tr><td><span class="pop-town" data-town="${r.town.id}" title="Show ${escapeHtml(r.town.name)} on the map">📍 ${escapeHtml(r.town.name)}</span>${r.town.port ? ' <em>port</em>' : ''}</td>${id === 'on' ? `<td class="pop-st">${escapeHtml(r.stations.join(', '))}</td>` : ''}
+        return `<tr><td><span class="pop-town" data-town="${r.town.id}" title="Show ${escapeHtml(r.town.name)} on the map">📍 ${escapeHtml(r.town.name)}</span></td>${id === 'on' ? `<td class="pop-st">${escapeHtml(r.stations.join(', '))}</td>` : ''}
           <td class="num">${people(r.now)}</td><td class="num ${r.change < 0 ? 'neg' : ''}">${signed(r.change)}</td><td class="num ${r.change < 0 ? 'neg' : ''}">${r.isNew ? 'new' : pct(r.change, r.then)}</td>
           <td class="num">${r.fed ? pc(r.fed) : '–'}</td><td class="num">${r.railShare ? pc(r.railShare) : '–'}</td><td class="pop-causes">${why}</td></tr>`;
       }).join('')}

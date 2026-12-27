@@ -469,7 +469,7 @@ export class GameView {
       const served = [...this.game.stations.values()].some((st) => st.towns.includes(t.id));
       const needs = served ? this.game.townNeeds(t) : [];
       const row = needs.length ? `<span class="needs" data-town="${t.id}">${needs.map((n) => `<i class="${n.urgent ? 'urgent' : ''}" data-tip="${escapeAttr(`${n.icon} ${n.text}`)}">${n.icon}</i>`).join('')}</span>` : '';
-      el.innerHTML = `<b>${t.name}${t.port ? ' <i title="Harbour">⚓</i>' : ''}</b><span>${t.pop.toLocaleString('en-US')}</span>${row}`;
+      el.innerHTML = `<b>${t.name}</b><span>${t.pop.toLocaleString('en-US')}</span>${row}`;
       el.classList.toggle('highlight', highlight.has(t.id));
     }
   }

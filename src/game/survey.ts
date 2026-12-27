@@ -44,8 +44,8 @@ const H = 16; // headings
 const STEP = 2; // length of each move
 const CELL = 1; // positions closer than this (with the same heading) count as the same place
 const DIRS = Array.from({ length: H }, (_, k) => new THREE.Vector2(Math.cos((k * 2 * Math.PI) / H), Math.sin((k * 2 * Math.PI) / H)));
-/** What crossing water costs the search, per unit (a mid-priced bridge). */
-const BRIDGE_EST = 6_500;
+/** What crossing water costs the search, per unit (a mid-priced bridge: the stone viaduct). */
+const BRIDGE_EST = B.bridgeById('stone').costPerUnit;
 /** How much the flattest route values a unit of track at full speed, against building cost. */
 const TIME_VALUE = 3_000;
 const LOAD = 0.67; // a typical train: two thirds of what its engine can pull

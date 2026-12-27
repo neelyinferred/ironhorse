@@ -165,7 +165,7 @@ export class Hud {
     const keyBody = el('div', 'map-key-body');
     keyBody.hidden = true;
     keyBody.innerHTML = `<ul>${LANDS.filter((l) => l.key !== 'water').map((l) => `<li><i style="background:#${l.color.toString(16).padStart(6, '0')}"></i>${l.name}<small>${l.trackCost === 1 ? '' : `track +${Math.round((l.trackCost - 1) * 100)}%`}</small></li>`).join('')}</ul>
-      <ul class="res">${Object.values(RESOURCES).map((r) => `<li><span>${r.icon}</span>${r.name}</li>`).join('')}<li><span>⚓</span>Harbour town</li></ul>
+      <ul class="res">${Object.values(RESOURCES).map((r) => `<li><span>${r.icon}</span>${r.name}</li>`).join('')}</ul>
       <ul class="res ind">${B.INDUSTRIES.map((i) => `<li><span class="industry-label good">${i.icon}</span>${i.name}</li>`).join('')}
         <li class="rings"><b class="good"></b>thriving <b class="ok"></b>steady <b class="warn"></b>short <b class="bad"></b>struggling</li></ul>`;
     keyBtn.onclick = () => { keyBody.hidden = !keyBody.hidden; keyBtn.setAttribute('aria-expanded', String(!keyBody.hidden)); };
