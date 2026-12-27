@@ -65,6 +65,7 @@ const CHAPTERS: Chapter[] = [
         ['trains', '🚃', 'Trains', 'Engines, cars, routes, fares and keeping traffic moving.'],
         ['freight', '🌾', 'Freight & industry', 'Farms, mines and the plants that turn their goods into food and power.'],
         ['towns', '🏘️', 'Towns', 'What makes towns grow, crime and police, theatres and arenas.'],
+        ['rivals', '⚑', 'Rival railroads', 'Competitors you bring in: shares, fare wars, crossings and buyouts.'],
         ['finance', '💰', 'Money', 'The finance report, the bank and what everything costs.'],
         ['tips', '💡', 'Tips & strategy', 'Advice for a strong start and a growing company.'],
       ])}
@@ -83,7 +84,7 @@ const CHAPTERS: Chapter[] = [
       </dl>
       <p>Each region has many <b>variations</b>. Type a number or press <b>New</b> to get a different layout of the same kind of country; the small map shows what you'll get.</p>
       ${h2('starts', 'Difficulty')}
-      <p>Every company starts with <b>${money(B.START_CASH)}</b>. The difficulty sets how dear it is to <b>run</b> a railroad: every running cost (engines, cars, track, bridges, stations, farms and plants) is multiplied, and the bank adds or takes off points of interest. Building costs are the same on every level.</p>
+      <p>Every company starts with <b>${money(B.START_CASH)}</b>. The difficulty sets how dear it is to <b>run</b> a railroad: every running cost (engines, cars, track, bridges, stations, farms and plants) is multiplied, and the bank adds or takes off points of interest. Building costs are the same on every level. It also sets how pushy ${go('rivals', 'rival railroads', 'temper')} are, if you bring any in.</p>
       ${table(['Level', '', 'Running costs', 'Interest', 'What it means'], B.STARTS.map((s) => [`<b>${s.name}</b>`, s.tag, pct(s.costs), s.rate ? `${s.rate > 0 ? '+' : '−'}${Math.abs(s.rate * 100)} point${Math.abs(s.rate) > 0.01 ? 's' : ''}` : `${pct(B.RATE_MIN)}–${pct(B.RATE_MAX)}`, s.blurb]))}
       ${tip(`On <b>Hard</b> and <b>Tycoon</b> a half-empty train loses money. Build where the traffic is, keep trains full, and use ${go('finance', 'the bank', 'bank')} to build the busy line now instead of a cheap one.`)}
       ${h2('saving', 'Saving and loading')}
@@ -94,9 +95,9 @@ const CHAPTERS: Chapter[] = [
       <div class="m-annot">
         <img src="${IMG('overview')}" alt="The game screen">
         <span class="pin" style="left:3%;top:3%">1</span>
-        <span class="pin" style="left:44%;top:3%">2</span>
-        <span class="pin" style="left:60%;top:3%">3</span>
-        <span class="pin" style="left:72%;top:3%">4</span>
+        <span class="pin" style="left:29.5%;top:3%">2</span>
+        <span class="pin" style="left:42%;top:3%">3</span>
+        <span class="pin" style="left:53%;top:3%">4</span>
         <span class="pin" style="left:4%;top:22%">5</span>
         <span class="pin" style="left:43%;top:36%">6</span>
         <span class="pin" style="left:45%;top:93%">7</span>
@@ -105,7 +106,7 @@ const CHAPTERS: Chapter[] = [
         <li><b>Company and region.</b></li>
         <li><b>Population</b> of the towns: click it (or ${kbd('P')}) for the ${go('finance', 'population report', 'population')}.</li>
         <li><b>Cash</b>: click it (or ${kbd('F')}) for the ${go('finance', 'finance report')}.</li>
-        <li><b>Date</b> with a bar for the month, then <b>speed</b> (pause, 1×, 2×, 4×), the ${go('finance', 'newspaper and notices', 'news')}, <b>Save</b> and <b>Menu</b>.</li>
+        <li><b>Date</b> with a bar for the month, then <b>speed</b> (pause, 1×, 2×, 4×), the ${go('finance', 'newspaper and notices', 'news')}, <b>⚑ Rivals</b> for ${go('rivals', 'rival railroads')}, <b>Guide</b>, <b>Save</b> and <b>Menu</b>.</li>
         <li><b>Tools</b>: Inspect, Tracks, Station, Trains, Commodities and Industry. The letter in the corner is its key.</li>
         <li><b>Towns</b> show their name and population. Click one for its panel.</li>
         <li><b>Hint bar</b>: what the current tool does and how to use it.</li>
@@ -232,7 +233,8 @@ const CHAPTERS: Chapter[] = [
       ${h2('crossovers', 'Crossovers')}
       <p>Pick <b>Crossover</b> and click double track to add one, with a signal each way, for <b>${money(B.CROSSOVER_COST)}</b>. It splits a long stretch into shorter sections, so trains following each other can run closer together.</p>
       ${h2('platforms', 'More platforms')}
-      <p>A busy station on double track can take extra <b>platform tracks</b> (${money(B.PLATFORM_TRACK_COST)} each, up to ${B.MAX_PLATFORM_TRACKS} in all) from its panel, so more trains can stand there at once.</p>
+      <p>A busy station or freight stop on double track can take extra <b>platform tracks</b> (${money(B.PLATFORM_TRACK_COST)} each, up to ${B.MAX_PLATFORM_TRACKS} in all) from its panel, so more trains can stand there at once. The new tracks are laid on the far side from the depot or dock. A single-track station or stop has just its loop: double the track through it first, which gives it two platforms, then add more.</p>
+      ${tip(`A freight stop where trains wait for full loads holds a platform for a long time. If trains queue outside it or jam, double the track through it and add a platform track.`)}
       ${see(go('traffic', 'Signals and jams'), go('stations', 'Stations'))}
     ` },
     { id: 'land', title: 'Buying land', icon: '🧭', body: () => `
@@ -294,8 +296,11 @@ const CHAPTERS: Chapter[] = [
       <p>A train costs money standing still and more for every mile it runs: coal, water, crews and wear. Each car also costs ${money(B.CAR_PER_MILE)} a mile on top of its monthly upkeep. A train that runs full earns its miles back; one that runs empty only spends. The train's panel shows last month's running costs and the miles behind them. Prices here are for Normal; ${go('new-game', 'the difficulty', 'starts')} raises or lowers them.</p>
       ${h2('wear', 'Engine age, breakdowns and overhauls')}
       <p>Engines wear out. After <b>${B.ENGINE_WEAR_FROM} years</b> an engine's running costs rise by ${pct(B.ENGINE_WEAR)} a year, up to double. From <b>${B.BREAKDOWN_FROM} years</b> it may <b>break down</b> as it leaves a station: it spends ${B.BREAKDOWN_DAYS} days in the shops and the repairs cost ${pct(B.BREAKDOWN_COST)} of a new engine. The older it gets, the more often it happens.</p>
+      ${fig('trains-list', 'The Trains list: a light for each engine, its breakdowns and repair bills, and a count of engines overdue.', 'side')}
+      <p>The <b>Trains</b> list (${kbd('T')}) gives every engine a light: <span class="m-cond good"></span> green while it's in good order, <span class="m-cond due"></span> yellow from ${B.ENGINE_WEAR_FROM} years as it starts to wear, and <span class="m-cond overdue"></span> red from ${B.BREAKDOWN_FROM} years, when it may break down. Each row shows the engine's age and how many times it has broken down and what the repairs have cost; the top of the list counts the engines overdue and totals the repairs across your fleet.</p>
       <p>The train's panel shows the engine's age and condition. <b>Overhaul engine</b> costs ${pct(B.OVERHAUL_COST)} of the engine's price and makes it as good as new. A train at a station goes into the shops straight away; one on the road goes in at its next stop. The overhaul takes ${B.OVERHAUL_DAYS} days. Changing a train to a different engine type in <b>Engine &amp; cars</b> also gives it a new engine.</p>
-      ${tip(`Overhaul an engine around ${B.BREAKDOWN_FROM} years, before breakdowns start. It costs about a third of a new engine and pays for itself in lower running costs.`)}
+      <div class="m-clear"></div>
+      ${tip(`Overhaul an engine while its light is yellow, before it turns red at ${B.BREAKDOWN_FROM} years and breakdowns start. It costs about a third of a new engine and pays for itself in lower running costs.`)}
       ${h2('cars', 'Cars')}
       ${table(['Car', 'Price', 'Carries', ''], B.CAR_TYPES.map((c) => [
         `${c.icon ? `<span class="m-ico">${c.icon.startsWith('<') ? '' : c.icon}</span>` : ''}<b>${c.name}</b>`, money(c.cost),
@@ -501,6 +506,42 @@ const CHAPTERS: Chapter[] = [
     ` },
   ] },
 
+  { title: 'Competition', pages: [
+    { id: 'rivals', title: 'Rival railroads', icon: '⚑', body: () => `
+      <p class="m-lead">You don't have the country to yourself for long, if you choose. Rival railroads build their own lines between the towns, fight you for travellers, haul goods from farms and plants (yours included), and can be bought out when you're big enough, or when they go bust.</p>
+      ${fig('rivals', 'The Rivals report: found a rival, see how each company is doing and which of your towns it is contesting, and buy one out.')}
+      ${h2('found', 'Founding a rival')}
+      <p>Rivals never turn up on their own. Press <b>⚑ Rivals</b> at the top of the screen and <b>Found a rival railroad</b> whenever you want more competition, from the first day or years in. Up to <b>${B.MAX_RIVALS}</b> can run at once, each in its own colour: its stations wear it on the roof and flag, its track has ballast tinted to match, and its trains carry its livery. Its station names end with its initials, such as <i>Wexley (B&amp;W)</i>.</p>
+      <p>A new rival starts at once: it picks two towns, surveys a line between them and opens it with a train. Every so often its board meets and decides what to do next: more trains on a busy line, a new line from one of its towns, a farm by one of its stations, or a fare cut.</p>
+      ${h2('temper', 'How pushy they are')}
+      <p>${go('new-game', 'The difficulty', 'starts')} you chose sets how hard rivals push. On Easy they mostly keep to towns you don't serve; on Tycoon they go straight for your best towns and start fare wars at once.</p>
+      ${table(['Level', 'Starts with', 'Meets every', 'Interest in your towns', 'Fare-war chance', 'Grows to'], B.STARTS.map((st) => { const r = B.rivalStyle(st.id); return [`<b>${st.name}</b>`, money(r.cash), `~${r.think} days`, r.target < 1 ? 'avoids them' : r.target === 1 ? 'like any town' : `${r.target}× keener`, pct(r.war), `${r.stations} stations`]; }))}
+      ${h2('compete', 'Winning travellers')}
+      <p>Where you and a rival both serve a town, its travellers are split between you. Each railroad's share goes by its <b>service</b>: how many trains call, how fast and how punctual they are, and how cheap the fare is. A rival's trains keep time a little less well than a well-run line, so frequent, fast, punctual trains are the way to win.</p>
+      ${fig('competition', 'A station in a town a rival also serves shows the split, and a fare cut to fight back.', 'side')}
+      <p>The station's panel shows the split under <b>Competition</b>, and the town's panel lists the rival stations there. As a last resort you can <b>cut the fare</b> at that station by ${pct(1 - B.FARE_LEVELS[1])} or ${pct(1 - B.FARE_LEVELS[2])}: it wins a good part of the town's travellers, but everyone boarding there pays that much less. Rivals do the same: a rival losing a town to you may cut its fares there, and put them back once it's winning. The notices tell you when.</p>
+      <p>Passengers a rival brings into town still visit its theatres and arenas, whoever owns them.</p>
+      <div class="m-clear"></div>
+      ${h2('goods', 'Goods and who owns them')}
+      <p>Goods belong to whoever owns the farm, mine, well or plant. Anyone's trains may load there, but the loader <b>buys</b> the goods from the owner:</p>
+      <ul class="m-ticks">
+        <li>A rival hauling grain from <b>your</b> farm pays you the price of the grain, then earns the freight for carrying it.</li>
+        <li>Your trains loading at a <b>rival's</b> farm pay the rival for the goods. You keep the freight and what the goods sell for.</li>
+        <li>A plant that takes goods in pays whoever brought them, as it always does.</li>
+      </ul>
+      <p>So a rival line through your farms isn't all bad: it buys what they make. Rivals build farms and fisheries of their own beside their stations; their panels say who owns them, and you can't move, upgrade or demolish them.</p>
+      ${h2('crossing', 'Crossing their lines')}
+      ${fig('rival-line', 'Where your new track crosses a rival line, the rival carries its line over yours: iron truss over the crossing, stone arches on the ramps.')}
+      <p>Your track may <b>cross</b> a rival line anywhere its line can climb over yours: the rival builds the bridge and pays for it, and its trains run over the top. You can't run track <b>alongside</b> a rival line or through its stations, and you can't cross so close to a rival station that the ramp would reach it: the track preview turns red and says to cross further out. Rivals bridge over your lines and each other's in the same way when they build.</p>
+      ${h2('bust', 'Going bust')}
+      <p>A rival that stays more than ${money(-B.BUST_CASH)} in debt for ${B.BUST_MONTHS} months in a row goes <b>bust</b>. Its trains run only now and then, and its lines go up for sale in the Rivals report for ${B.SALE_MONTHS} months at a bargain price. If nobody buys them by then, they're torn up: track, stations, trains and its farms all go.</p>
+      ${h2('buyout', 'Buying a rival out')}
+      <p>Any rival can be bought from the Rivals report. The price is what its track, stations, trains and industries cost to build, plus ${pct(B.BUYOUT_PREMIUM - 1)}, plus its cash (or less its debts). A bust rival goes for ${pct(B.BUYOUT_BUST)} of what it owns. Everything becomes yours at once: its track joins your network, its stations are renamed as yours, its trains run its old routes under your name, and its farms and plants pay you.</p>
+      ${tip(`A rival that has built a good line into your territory can be cheaper to buy than to beat, especially once a fare war has drained its cash. Watch its <b>Status</b> in the report.`)}
+      ${see(go('fares', 'Fares & earnings'), go('freight', 'How freight works'), go('finance', 'How rivals are doing', 'rival-books'))}
+    ` },
+  ] },
+
   { title: 'Money', pages: [
     { id: 'finance', title: 'Finance & the bank', icon: '💰', body: () => `
       <p class="m-lead">Click your cash at the top of the screen (or press ${kbd('F')}) for the finance report.</p>
@@ -522,6 +563,10 @@ const CHAPTERS: Chapter[] = [
         ['Cars', `${money(Math.min(...B.CAR_TYPES.map((c) => c.upkeep)))}–${money(Math.max(...B.CAR_TYPES.map((c) => c.upkeep)))} each + ${money(B.CAR_PER_MILE)} a mile`],
         ['Farms, mines & plants', 'Shown in their panels'],
       ])}
+      ${h2('rival-books', 'Rival railroads')}
+      ${fig('finance-rivals', 'The bottom of the finance report: your company beside each rival, with a profit bar for each.')}
+      <p>Once you have ${go('rivals', 'rivals')}, the bottom of the finance report sets your company beside theirs for the chosen period: <b>takings</b>, <b>running costs</b>, <b>profit</b> with a bar, what each <b>spent building</b>, then <b>cash less debt</b>, <b>net worth</b>, miles of <b>track</b>, <b>stations</b> and <b>trains</b> as they stand now. A ★ marks whoever is worth most, and a railroad that has gone bust is tagged.</p>
+      <p>Profit there is takings less running costs, before building and interest, so you can compare like with like. Your takings include fares, freight and what your farms, plants and venues sold.</p>
       ${h2('population', 'The population report')}
       ${fig('population', 'The population report: how the towns are growing, what\'s driving it, and a table of every town on your lines.')}
       <p>Click the population at the top (or press ${kbd('P')}). It charts growth across all towns and those on your lines, breaks down <b>why it changed</b> (food, energy, jobs, steel, venues, newcomers), and lists every town you serve with its main causes. Click a town's name to fly to it.</p>
@@ -550,7 +595,8 @@ const CHAPTERS: Chapter[] = [
         <li><b>Feed your towns.</b> A fed town grows, and grows its traffic. A grain farm, a freight stop and a mill is the classic first freight line.</li>
         <li><b>Cluster farms</b> around one ${go('freight-stops', 'freight stop', 'next-door')}: grain beside a hog farm adds 25% to the hogs.</li>
         <li><b>Wait for full loads</b> at farms, not at plants.</li>
-        <li><b>Carry goods both ways.</b> Bring coal to town, take furniture back out.</li>
+        <li><b>Carry goods both ways.</b> Between two towns, take food from one town's mill one way and furniture from the other town's factory back. Food and furniture sell in any town but the one that made them.</li>
+        <li><b>Use dual-purpose cars on two-way runs.</b> A <b>boxcar</b> carries furniture, grain or food, and a <b>gondola</b> carries coal, timber, ore or steel, so one car can be full in both directions. They hold a little less than a car built for one load: a boxcar takes ${B.carById('boxcar').carries!.food} loads of food to a food car's ${B.carById('food').carries!.food}, and a gondola ${B.carById('gondola').carries!.coal} tons of coal to a hopper's ${B.carById('coal').carries!.coal}. On a one-way run, the dedicated car wins.</li>
         <li><b>Send surplus food on.</b> A town with spare food can feed its neighbours by food car, and a town with no food plant pays a premium.</li>
       </ul>
       ${h2('busy', 'Busy networks')}
@@ -560,6 +606,13 @@ const CHAPTERS: Chapter[] = [
         <li><b>Use faster engines</b> on long passenger runs: speed raises every fare.</li>
         <li><b>Add a dining car</b> to long-distance trains with four or more full coaches.</li>
         <li>If trains do jam, <b>${go('traffic', 'Back up', 'backup')}</b> one to untangle them, then fix the bottleneck.</li>
+      </ul>
+      ${h2('rivals', 'Against rivals')}
+      <ul class="m-ticks">
+        <li><b>Get there first.</b> A town you serve well is hard for a newcomer to win: rivals go where the service is thin.</li>
+        <li><b>Run more trains, not cheaper ones.</b> Frequency, speed and punctuality win travellers without costing you fares. Cut fares only to save a town you're losing.</li>
+        <li><b>Let them haul your goods.</b> A rival loading at your farm pays you for every load.</li>
+        <li><b>Buy the good ones.</b> A rival with a busy line into your country, short of cash, is worth buying out. A bust one is a bargain.</li>
       </ul>
       ${h2('later', 'Later years')}
       <ul class="m-ticks">
@@ -596,13 +649,16 @@ const CHAPTERS: Chapter[] = [
         <dt>Deposit</dt><dd>A known coal seam, ore lode or oil field, marked on the map. Mines and wells there produce more.</dd>
         <dt>Freight stop</dt><dd>A cheap loading dock for farms and mines. ${go('freight-stops', 'More')}</dd>
         <dt>Difficulty</dt><dd>Sets how much running costs and interest are, not your starting cash. ${go('new-game', 'More', 'starts')}</dd>
+        <dt>Fare cut</dt><dd>A lower fare at one station, to win travellers from a rival. ${go('rivals', 'More', 'compete')}</dd>
         <dt>Grade</dt><dd>How steep the track is, as a percentage: 3% rises 3 feet in every 100.</dd>
         <dt>Next-door rule</dt><dd>A producer right beside one a stop serves loads there too. ${go('freight-stops', 'More', 'next-door')}</dd>
         <dt>Overhaul</dt><dd>A few days in the shops that make an old engine as good as new. ${go('trains', 'More', 'wear')}</dd>
         <dt>Open cut</dt><dd>A trench dug through a low hill for a level line. ${go('tunnels', 'More', 'opencut')}</dd>
+        <dt>Overpass</dt><dd>A bridge carrying a rival's line over yours where they cross. ${go('rivals', 'More', 'crossing')}</dd>
         <dt>Plant</dt><dd>A mill, factory or works in a town that turns raw goods into products. ${go('plants', 'More')}</dd>
         <dt>Platform track</dt><dd>An extra track at a station, so more trains can stand there. ${go('double', 'More', 'platforms')}</dd>
         <dt>Producer</dt><dd>A farm, mine, well, fishery or logging camp. ${go('freight-sources', 'More')}</dd>
+        <dt>Rival</dt><dd>Another railroad company, which you found from the Rivals report. ${go('rivals', 'More')}</dd>
         <dt>Reach</dt><dd>How far from a station its trains can load freight. ${go('freight-stops', 'More', 'reach')}</dd>
         <dt>Relay</dt><dd>Lay new rails and ties on old track, so its upkeep drops back to that of new track. ${go('laying-track', 'More', 'wear')}</dd>
         <dt>Running costs</dt><dd>What the railroad pays every month: a standing charge, plus engines and cars by the mile. ${go('finance', 'More', 'upkeep')}</dd>

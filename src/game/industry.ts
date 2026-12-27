@@ -67,6 +67,8 @@ export interface Industry {
   lastCosts?: number;
   /** The day it opened (judged on its first month only for the part it was open). */
   opened?: number;
+  /** A rival railroad that owns it (its id); unset: the player's. */
+  owner?: number;
 }
 
 export const typeOf = (ind: Industry) => B.industryById(ind.kind);

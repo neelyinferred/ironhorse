@@ -28,6 +28,7 @@ export const BUILD = {
   trains: 'Trains and refits',
   land: 'Land',
   industries: 'Farms and plants',
+  rivals: 'Buying out rivals',
 } as const;
 export type UpkeepKey = keyof typeof UPKEEP;
 export type BuildKey = keyof typeof BUILD;

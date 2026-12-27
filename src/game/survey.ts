@@ -121,6 +121,8 @@ interface Aim {
   favour?: { x: number; z: number; r: number }[];
   /** Lines already found: what a unit near one adds, to find a different way. */
   shun?: { x: number; z: number }[][];
+  /** Someone else's track (a rival's line, or the player's): crossed on an overpass, so dear per unit near it. */
+  cross?: { x: number; z: number }[];
 }
 
 /** The search: a line from A to B within the grade limit, cheapest by this route's measure. */
@@ -157,7 +159,7 @@ function search(net: TrackNet, start: Endpoint, end: Endpoint, aim: Aim, obstacl
   const landMul = (x: number, z: number) => (net.land ? landInfo(landAt(net.land, x, z)).trackCost : 1);
 
   // Towns on the way, and lines already found: marked on the grid.
-  const FAVOUR = 0.35, SHUN = 2_500;
+  const FAVOUR = 0.35, SHUN = 2_500, CROSS = 15_000;
   const near = (list: { x: number; z: number }[], r: number, into: Uint8Array) => {
     for (const p of list) {
       for (let zz = Math.floor((p.z - r - z0) / CELL); zz <= Math.ceil((p.z + r - z0) / CELL); zz++) {
@@ -171,6 +173,8 @@ function search(net: TrackNet, start: Endpoint, end: Endpoint, aim: Aim, obstacl
   const drawn = new Uint8Array(W * D), shunned = new Uint8Array(W * D);
   for (const t of aim.favour ?? []) near([t], t.r, drawn);
   for (const line of aim.shun ?? []) near(line, 3.5, shunned);
+  const foreign = new Uint8Array(W * D);
+  if (aim.cross?.length) near(aim.cross.filter((p) => p.x > x0 - 2 && p.x < x1 + 2 && p.z > z0 - 2 && p.z < z1 + 2), 1.3, foreign);
   const onCell = (grid: Uint8Array, x: number, z: number) => x >= x0 && z >= z0 && x < x1 && z < z1 && grid[cellOf(x, z)] === 1;
   const shore = (x: number, z: number) => wet(x + 2.5, z) || wet(x - 2.5, z) || wet(x, z + 2.5) || wet(x, z - 2.5);
   // The least a unit of line can cost: the heuristic.
@@ -228,6 +232,7 @@ function search(net: TrackNet, start: Endpoint, end: Endpoint, aim: Aim, obstacl
         if (aim.shore && shore(qx, qz)) cost += STEP * aim.shore;
       }
       if (aim.shun && onCell(shunned, qx, qz)) cost += STEP * SHUN;
+      if (aim.cross && onCell(foreign, qx, qz)) cost += STEP * CROSS;
       if (onCell(drawn, qx, qz)) cost *= FAVOUR;
       if (turn) cost += 150; // straighter is better, all else equal
       push(qx, qz, nh, g[s] + cost, s, false);
@@ -403,7 +408,7 @@ export const MAX_ROUTES = 5;
  * Routes that follow much the same line as a cheaper one are left out, and so are those far
  * dearer and no quicker. Each is named for what it turned out best at, or what it went looking for.
  */
-export function surveyRoutes(net: TrackNet, start: Endpoint, end: Endpoint, obstacles: Obstacle[], towns: SurveyTown[] = []): SurveyRoute[] {
+export function surveyRoutes(net: TrackNet, start: Endpoint, end: Endpoint, obstacles: Obstacle[], towns: SurveyTown[] = [], foreign: { x: number; z: number }[] = []): SurveyRoute[] {
   const A = net.endpointXZ(start), Bp = net.endpointXZ(end);
   // Towns between (not the ones at either end), within reach of the way across.
   const ends = (t: SurveyTown) => Math.hypot(t.x - A.x, t.z - A.y) < t.r + B.CATCHMENT || Math.hypot(t.x - Bp.x, t.z - Bp.y) < t.r + B.CATCHMENT;
@@ -422,6 +427,7 @@ export function surveyRoutes(net: TrackNet, start: Endpoint, end: Endpoint, obst
   if (between.length) aims.push({ kind: 'towns', time: half, len: 0, shore: 0, dig: false, favour: between.map((t) => ({ x: t.x, z: t.z, r: t.r + 2 })) });
   const found: SurveyRoute[] = [];
   const run = (aim: Aim) => {
+    if (foreign.length) aim.cross = foreign; // rivals' lines: cross them, don't run along them
     const P = search(net, start, end, aim, obstacles);
     const cut = P && toSteps(net, start, end, P, aim.kind);
     if (!cut) return;
@@ -474,6 +480,19 @@ export function surveyRoutes(net: TrackNet, start: Endpoint, end: Endpoint, obst
     r.name = n > 1 ? `${name} (${n})` : name;
   }
   return keep;
+}
+
+/**
+ * A rival railroad's line from `start` to `end`: the cheapest way, crossing `foreign` track (other
+ * companies' lines) as directly as it can. The pieces as planned, or null if there is no way.
+ */
+export function rivalRoute(net: TrackNet, start: Endpoint, end: Endpoint, obstacles: Obstacle[], foreign: { x: number; z: number }[]): { steps: SurveyStep[]; plans: Plan[] } | null {
+  for (const aim of [{ kind: 'cheap', time: 1_000, len: 0, shore: 0, dig: false, cross: foreign }, { kind: 'tunnel', time: 1_000, len: 0, shore: 0, dig: true, cross: foreign }] as Aim[]) {
+    const P = search(net, start, end, aim, obstacles);
+    const cut = P && toSteps(net, start, end, P, aim.kind);
+    if (cut) return cut;
+  }
+  return null;
 }
 
 /** Replay a route's pieces against the network as it stands: the plans Lay Track would make, or why not. */

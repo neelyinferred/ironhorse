@@ -3,9 +3,11 @@ import { CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
 import type { Station, StopKind } from '../game/game';
 import { hipRoof, yawForX } from './geom';
 import { figureGeometry, PEOPLE_COLORS } from './fx';
-import { RAIL_SCALE as RS } from '../game/balance';
+import { RAIL_SCALE as RS, STATION_SCALE as DS } from '../game/balance';
 
 const CROWD_MAX = 16;
+/** The point the depot building grows from: platform level, at the platform's rear edge (local units). */
+export const DEPOT_BASE = { y: 0.1, z: 0.78 };
 export const PAX_PER_FIGURE = 6;
 const crowdMats = new Map<number, THREE.MeshStandardMaterial>();
 const crowdMat = (c: number) => { let m = crowdMats.get(c); if (!m) crowdMats.set(c, (m = new THREE.MeshStandardMaterial({ color: c, roughness: 0.8 }))); return m; };
@@ -93,8 +95,9 @@ export class StationView {
     div.className = s.freight ? 'station-label freight' : 'station-label';
     div.textContent = s.name;
     this.label = new CSS2DObject(div);
-    const up = s.freight ? (this.kind === 'grain' || this.kind === 'both' ? 2.5 : this.kind === 'coal' || this.kind === 'timber' ? 1.9 : 1.3) : 2.5;
-    this.label.position.set(-s.dir.y * 1.15 * RS, up * RS, s.dir.x * 1.15 * RS); // above the tallest part
+    const up = s.freight ? (this.kind === 'grain' || this.kind === 'both' ? 2.5 : this.kind === 'coal' || this.kind === 'timber' ? 1.9 : 1.3) : DEPOT_BASE.y + (2.5 - DEPOT_BASE.y) * DS;
+    const back = s.freight ? 1.15 : DEPOT_BASE.z + (1.15 - DEPOT_BASE.z) * DS;
+    this.label.position.set(-s.dir.y * back * RS, up * RS, s.dir.x * back * RS); // above the tallest part
     this.group.add(this.label);
 
     if (animate) {
@@ -110,6 +113,14 @@ export class StationView {
     // Ground: platform with yellow edge line, gravel forecourt.
     box(2.4, 0.6, 0.5, M.stone, 0, -0.2, 0.52);
     box(2.4, 0.012, 0.05, M.stripe, 0, 0.106, 0.3);
+
+    // The building, tower and forecourt are drawn larger than the railway (STATION_SCALE),
+    // growing back from the platform's rear edge and up from platform level.
+    const depot = new THREE.Group();
+    depot.scale.setScalar(DS);
+    depot.position.set(0, DEPOT_BASE.y * (1 - DS), DEPOT_BASE.z * (1 - DS));
+    this.inner.add(depot);
+    this.into = depot;
     box(2.8, 0.6, 1.2, M.gravel, 0, -0.22, 1.35);
 
     // Depot building.
@@ -135,6 +146,7 @@ export class StationView {
     const flagGeo = new THREE.PlaneGeometry(0.3, 0.17, 8, 1).translate(0.15, 0, 0);
     this.flagBase = (flagGeo.attributes.position.array as Float32Array).slice();
     this.flag = this.add(flagGeo, M.flag, 0.012, 2.14, 1.15);
+    this.into = undefined;
 
     // Platform canopy on iron posts.
     for (const x of [-0.9, -0.3, 0.3, 0.9]) this.add(new THREE.CylinderGeometry(0.018, 0.018, 0.44, 6), M.iron, x, 0.32, 0.66);
@@ -332,11 +344,14 @@ export class StationView {
     this.add(new THREE.SphereGeometry(0.04, 10, 8), M.lamp, -1.08, 0.54, 0.36).castShadow = false;
   }
 
+  /** Where add() puts meshes: the depot building has its own, larger scale. */
+  private into?: THREE.Object3D;
+
   private add(geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number) {
     const m = new THREE.Mesh(geo, mat);
     m.position.set(x, y, z);
     m.castShadow = true; m.receiveShadow = true;
-    this.inner.add(m);
+    (this.into ?? this.inner).add(m);
     return m;
   }
 
@@ -344,6 +359,22 @@ export class StationView {
   center(): THREE.Vector3 {
     const side = new THREE.Vector3(-this.station.dir.y, 0, this.station.dir.x);
     return this.group.position.clone().addScaledVector(side, 0.9 + this.shift);
+  }
+
+  /** A rival's station: its colour on the roofs and flag, and on the name board. */
+  setOwner(color: number, short: string) {
+    const c = new THREE.Color(color);
+    const roof = new THREE.MeshStandardMaterial({ color: c.clone().multiplyScalar(0.8), roughness: 0.6, flatShading: true });
+    const flag = new THREE.MeshStandardMaterial({ color: c, roughness: 0.8, side: THREE.DoubleSide });
+    this.inner.traverse((o) => {
+      if (!(o instanceof THREE.Mesh)) return;
+      if (o.material === M.roof) o.material = roof;
+      else if (o.material === M.flag) o.material = flag;
+    });
+    const el = this.label.element;
+    el.classList.add('rival');
+    el.style.setProperty('--owner', '#' + c.getHexString());
+    el.dataset.owner = short;
   }
 
   demolish() {

@@ -201,6 +201,11 @@ export const carById = (id: string) => CAR_TYPES.find((c) => c.id === id) ?? CAR
  * station layouts, signals, bridges) against the map. Trains and track were first drawn at 1.
  */
 export const RAIL_SCALE = 0.5;
+/**
+ * The passenger depot (building, clock tower, forecourt) drawn this much larger than the
+ * railway, so a station holds its own among a town's houses. The platform stays at RAIL_SCALE.
+ */
+export const STATION_SCALE = 1;
 export const LOCO_LEN = 1.0 * RAIL_SCALE;
 export const TENDER_LEN = 0.6 * RAIL_SCALE;
 export const CAR_LEN = 0.9 * RAIL_SCALE;
@@ -650,3 +655,69 @@ export const STOP_NEIGHBOR = 2;
 export const FREIGHT_STOP_GAP = 4;
 /** A freight stop can be moved this far along its track (miles), to line it up with its farms. */
 export const STOP_MOVE_MAX = 3;
+
+// ---------------------------------------------------------------- rival railroads
+
+/** How a rival railroad plays, set by the difficulty the game was started at. */
+export interface RivalStyle {
+  /** Most stations it will grow to. */
+  stations: number;
+  /** What it starts with. */
+  cash: number;
+  /** Days between its board meetings, where it decides what to build next. */
+  think: number;
+  /** How much it wants towns the player already serves (1: no more than any other town). */
+  target: number;
+  /** The chance it cuts fares in a town it is losing to the player, at each meeting. */
+  war: number;
+  /** The chance it builds a farm, mine or plant for its line, at each meeting. */
+  industry: number;
+  /** Trains it keeps on a line, at most. */
+  trains: number;
+}
+export const RIVAL_STYLE: Record<string, RivalStyle> = {
+  easy: { cash: 300_000, think: 120, target: 0.25, war: 0.1, industry: 0.15, trains: 2, stations: 6 },
+  normal: { cash: 400_000, think: 75, target: 1, war: 0.3, industry: 0.25, trains: 2, stations: 10 },
+  hard: { cash: 550_000, think: 55, target: 1.8, war: 0.5, industry: 0.3, trains: 3, stations: 14 },
+  tycoon: { cash: 700_000, think: 40, target: 3, war: 0.8, industry: 0.35, trains: 3, stations: 18 },
+};
+export const rivalStyle = (start?: string) => RIVAL_STYLE[start ?? 'normal'] ?? RIVAL_STYLE.normal;
+export const MAX_RIVALS = 4;
+/** Months of each rival's accounts kept (for the finance report's all-time view). */
+export const RIVAL_HISTORY = 600;
+/** Names and colours for rival railroads, in the order they are taken. */
+export const RIVALS: { name: string; short: string; color: number }[] = [
+  { name: 'Bluewater & Western', short: 'B&W', color: 0x2f6db5 },
+  { name: 'Copperhill Railway', short: 'CHR', color: 0xc0641e },
+  { name: 'Lantern Valley Line', short: 'LVL', color: 0x7b3fa6 },
+  { name: 'Northstar Rail Co.', short: 'NRC', color: 0x23857f },
+  { name: 'Kestrel & Ashby', short: 'K&A', color: 0xa8323e },
+  { name: 'Prairie Express', short: 'PXL', color: 0x8a7a22 },
+];
+/** Town pairs a rival will join: this far apart at least, and at most. */
+export const RIVAL_MIN_LEN = 14;
+export const RIVAL_MAX_LEN = 42;
+/** A rival keeps this much cash back after building. */
+export const RIVAL_RESERVE = 40_000;
+/** A rival station stands at least this far from any other station. */
+export const RIVAL_STATION_GAP = 3;
+/** Days a rival train stands at each station. */
+export const RIVAL_DWELL = 0.8;
+/** Fare levels: standard, cut, deep cut. A cheaper fare wins riders: appeal goes as fare^-FARE_APPEAL. */
+export const FARE_LEVELS = [1, 0.85, 0.7];
+export const FARE_APPEAL = 2.2;
+/** Clearance an overpass leaves above the track it crosses, and how steep its ramps may be. */
+export const OVERPASS_CLEAR = 0.75;
+export const OVERPASS_SLOPE = 0.14;
+/** Steeper ramps where a rival lifts a line it already has over new player track (there's less room). */
+export const OVERPASS_RETRO_SLOPE = 0.2;
+/** How far either side of a station its loops run: no ramp may reach into them. */
+export const RIVAL_LOOP_SPAN = 3.4;
+/** A rival this deep in the red for BUST_MONTHS months in a row goes bust. */
+export const BUST_CASH = -100_000;
+export const BUST_MONTHS = 6;
+/** A bust rival's lines stay for sale this long (months), then are torn up. */
+export const SALE_MONTHS = 6;
+/** What buying out a rival costs, against what it owns: a going concern, and a bust one. */
+export const BUYOUT_PREMIUM = 1.3;
+export const BUYOUT_BUST = 0.5;

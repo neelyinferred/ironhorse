@@ -179,6 +179,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #1d1a16; fon
   font: 600 10.5px var(--sans); color: #f3e7c6; background: rgba(47, 74, 53, 0.9); padding: 1px 6px; border-radius: 3px; white-space: nowrap;
 }
 .station-label.freight { background: rgba(110, 72, 44, 0.92); font-size: 10px; }
+.station-label.rival { background: color-mix(in srgb, var(--owner) 78%, #111 22%); opacity: 0.92; }
 .float-money { font: 700 15px var(--serif); color: #ffe27a; text-shadow: 0 1px 3px #000, 0 0 2px #000; white-space: nowrap; }
 
 .route-badge {
@@ -798,3 +799,45 @@ h4 .help-link { width: 14px; height: 14px; font-size: 9.5px; vertical-align: 1px
 .help-text:hover { text-decoration: underline; }
 .hint .help-text { pointer-events: auto; color: #f0d891; }
 .guide .help-text { margin-left: 2px; font-size: 12.5px; }
+
+/* Rival railroads */
+.rivals-card { width: min(980px, 94vw); }
+.rv-found { display: flex; align-items: center; gap: 16px; justify-content: space-between; background: #fffaf0; border: 1px solid #ddd0b0; border-radius: 6px; padding: 8px 12px; margin: 6px 0 10px; }
+.rv-found p { margin: 0; font-size: 13px; }
+.rv-found .btn { white-space: nowrap; }
+.rv-table td { vertical-align: middle; }
+.rv-table td small { display: block; color: #7a6a50; font-size: 11px; }
+.rv-table th small { font-weight: 400; color: #7a6a50; }
+.rv-name, .rv-town { all: unset; cursor: pointer; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; }
+.rv-name:hover, .rv-town:hover { text-decoration: underline; }
+.rv-name i, .rv-chip i { width: 11px; height: 11px; border-radius: 2px; display: inline-block; flex: none; }
+.rv-chip { display: inline-flex; align-items: center; gap: 4px; margin-right: 8px; white-space: nowrap; }
+.rv-chip small { display: inline; }
+.rv-bust { color: var(--red); font-weight: 700; }
+.rv-bar { display: flex; gap: 2px; width: 100%; min-width: 120px; height: 9px; border-radius: 3px; overflow: hidden; background: #ece2c8; margin: 3px 0 2px; }
+.rv-bar i { display: block; height: 100%; }
+.rv-bar i:first-child { border-radius: 3px 0 0 3px; }
+.rv-bar i:last-child { border-radius: 0 3px 3px 0; }
+.rv-how ul { margin: 4px 0 0; padding-left: 18px; font-size: 12.5px; line-height: 1.45; }
+.rv-how li { margin-bottom: 3px; }
+.rv-owned { background: #f3ecdc; border-left: 3px solid #b8a27a; padding: 4px 8px; border-radius: 3px; }
+.rv-fares { margin: 4px 0; }
+.rivals-card .pop-wide { margin-top: 14px; }
+.rivals-card .pop-wide h4 { margin: 0 0 6px; font: 700 15px var(--serif); }
+.rivals-card .pop-wide h4 small { font: 400 11.5px var(--sans); color: #7a6a50; margin-left: 4px; }
+
+/* Engine condition: a traffic light */
+.cond { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; vertical-align: 0; box-shadow: 0 0 0 1px rgba(0,0,0,0.25); flex: none; }
+.cond.good { background: #3e9a4f; }
+.cond.due { background: #e0b12e; }
+.cond.overdue { background: #c8402f; }
+.panel .list li small.engine-line { font-size: 11px; }
+.train-health { margin: 2px 0 6px; }
+.cond-key span { white-space: nowrap; margin-right: 8px; }
+.m-cond { display: inline-block; width: 10px; height: 10px; border-radius: 50%; vertical-align: 0; box-shadow: 0 0 0 1px rgba(0,0,0,0.25); }
+.m-cond.good { background: #3e9a4f; } .m-cond.due { background: #e0b12e; } .m-cond.overdue { background: #c8402f; }
+.fin-rivals { margin-top: 16px; }
+.fin-rivals h4 { margin: 0 0 6px; font: 700 15px var(--serif); }
+.fin-rivals h4 small { font: 400 11.5px var(--sans); color: #7a6a50; margin-left: 4px; }
+.fin-rivals .rv-dot { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+.fin-rivals tr.rv-you td { font-weight: 600; background: #fbf3df; }

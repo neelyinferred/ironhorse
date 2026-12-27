@@ -8,6 +8,7 @@ import type { TileKind } from '../world/expand';
 import { sumMonths, type Industry } from './industry';
 import { LIVERIES, type Game, type Station, type Train } from './game';
 import type { Leg, TEdge, TNode } from './track';
+import type { SavedRival } from './rivals';
 
 /**
  * Saved games. The map itself is not stored: it is regenerated from its config (seed and
@@ -45,6 +46,8 @@ export interface SaveData {
   net: { nextId: number; nodes: TNode[]; edges: SavedEdge[]; splitFrom: [number, [number, number]][] };
   stations: (Omit<Station, 'dir'> & { dir: [number, number] })[];
   trains: (Omit<Train, 'leg' | 'runs' | 'held' | 'gates'> & { leg: SavedLeg | null })[];
+  /** Rival railroads. */
+  rivals?: SavedRival[];
 }
 
 type SavedEdge = Omit<TEdge, 'pts' | 'len' | 'maxSlope' | 'tunnels'> & { pts: number[]; tunnels?: TEdge['tunnels'] };
@@ -90,6 +93,7 @@ export function serialize(game: Game, slot: Slot): SaveData {
       const reach = _held.length ? Math.max(..._held.map((h) => h.sEnd)) : undefined;
       return { ...structuredClone(rest), reach, leg: leg ? packLeg(leg) : null };
     }),
+    rivals: game.rivals.serialize(),
   };
 }
 
@@ -178,6 +182,7 @@ export function restore(game: Game, d: SaveData) {
     for (const t of game.trains.values()) game.books.trains[t.id] = { name: t.name };
     for (const st of game.stations.values()) game.books.stations[st.id] = { name: st.name };
   }
+  game.rivals.restore(d.rivals);
   if ((d.units ?? 1) !== B.RAW_SCALE) bigLots(game, B.RAW_SCALE / (d.units ?? 1));
   // The caller runs game.restored() once the view is listening, to rebuild signals and draw it all.
 }

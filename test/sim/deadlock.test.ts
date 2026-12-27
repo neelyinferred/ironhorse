@@ -39,4 +39,20 @@ describe('deadlocks', () => {
       expect(at600 - at400, `seed ${seed} jammed`).toBeGreaterThan(1000);
     }
   });
+  it('a double-track freight stop takes extra platform tracks, and trains use them', () => {
+    seedRandom(2);
+    const g = newGame(undefined, 1e8);
+    const st = longLine(g, 35, false);
+    doubleAll(g);
+    const stop = g.stations.get(st[0])!;
+    stop.freight = true; // a freight stop at one end
+    expect(g.addPlatformTrack(stop.id)).toBe(true);
+    expect(g.stationTracks(stop)).toBe(3);
+    g.addPlatformTrack(st[1]);
+    for (let i = 0; i < 6; i++) g.buyTrain(i % 2 ? [st[0], st[1]] : [st[1], st[0]], 'light', ['grain']);
+    let third = false;
+    while (g.day < 300) { g.tick(0.25); if ([...g.trains.values()].some((t) => t.state !== 'running' && t.at.station === stop.id && t.slotAt === 2)) third = true; }
+    expect(third).toBe(true);
+    expect([...g.trains.values()].filter((t) => t.deadlock)).toHaveLength(0);
+  });
 });

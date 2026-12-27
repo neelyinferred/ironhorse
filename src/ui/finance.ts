@@ -67,7 +67,8 @@ export function showFinance(root: HTMLElement, game: Game, onClose: () => void, 
         <section><h4>Farms, plants and venues <small>${plabel}: what each sold, and its running costs and supplies</small></h4>${industryTable(tot)}</section>
         <section><h4>Stations <small>fares, half to where riders boarded and half to where they got off</small></h4>${stationTable(tot)}</section>
         <section><h4>Routes <small>fares between stations, either way</small></h4>${routeTable(tot)}</section>
-      </div>`;
+      </div>
+      ${rivalsSection(tot, plabel)}`;
   };
 
   // ---------------------------------------------------------------- headline tiles
@@ -331,6 +332,49 @@ export function showFinance(root: HTMLElement, game: Game, onClose: () => void, 
     return `<div class="fin-scroll"><table class="fin-table">${head('routes', [{ key: 'name', label: 'Route' }, { key: 'fares', label: 'Fares', num: true }])}
       ${rows.map((r) => `<tr class="${r.gone ? 'gone' : ''}"><td>${escapeHtml(r.name)}</td><td class="num">${money(r.fares)}</td><td class="barcell">${bar(r.fares, max)}</td></tr>`).join('')}
     </table></div>`;
+  };
+
+  // ---------------------------------------------------------------- rivals
+  /** You against each rival railroad over the period: takings, running costs, profit, and what each owns. */
+  const rivalsSection = (tot: Totals, plabel: string) => {
+    const R = game.rivals;
+    if (!R.list.length) return '';
+    const hex = (c: number) => '#' + c.toString(16).padStart(6, '0');
+    const sum = (o: Record<string, number>) => Object.values(o).reduce((a, b) => a + b, 0);
+    type Row = { name: string; color: string; you?: boolean; bust?: boolean; takings: number; running: number; built: number; cash: number; worth: number; miles: number; stations: number; trains: number };
+    const rows: Row[] = [{
+      name: game.company, color: 'var(--green)', you: true,
+      takings: tot.income - tot.sales, running: sum(tot.upkeep), built: tot.construction,
+      cash: game.money - game.debt, worth: game.netWorth(),
+      miles: [...game.net.edges.values()].reduce((a, e) => a + e.len, 0), stations: game.stations.size, trains: game.trains.size,
+    }];
+    for (const r of R.list) {
+      const ms = R.monthsIn(r, period);
+      rows.push({
+        name: r.name, color: hex(r.color), bust: r.bust !== undefined,
+        takings: ms.reduce((a, m) => a + m.fares + m.freight + m.goods, 0), running: ms.reduce((a, m) => a + m.upkeep, 0), built: ms.reduce((a, m) => a + m.build, 0),
+        cash: r.cash, worth: R.netWorth(r), miles: R.miles(r), stations: r.stations.size, trains: r.trains.size,
+      });
+    }
+    const max = Math.max(1, ...rows.map((r) => Math.abs(r.takings - r.running)));
+    const best = rows.reduce((a, b) => (b.worth > a.worth ? b : a));
+    const body = rows.map((r) => {
+      const profit = r.takings - r.running;
+      return `<tr class="${r.you ? 'rv-you' : ''}">
+        <td><span class="rv-dot" style="background:${r.color}"></span>${escapeHtml(r.name)}${r.you ? ' <small>(you)</small>' : ''}${r.bust ? ' <small class="neg">bust</small>' : ''}${r === best && rows.length > 1 ? ' <small title="Worth the most">&#9733;</small>' : ''}</td>
+        <td class="num">${money(r.takings)}</td><td class="num">${money(r.running)}</td>
+        <td class="num ${profit < 0 ? 'neg' : ''}">${money(profit)}</td><td class="barcell">${bar(profit, max, profit < 0 ? "exp" : "inc")}</td>
+        <td class="num">${money(r.built)}</td>
+        <td class="num ${r.cash < 0 ? 'neg' : ''}">${money(r.cash)}</td><td class="num ${r.worth < 0 ? 'neg' : ''}">${money(r.worth)}</td>
+        <td class="num">${Math.round(r.miles)} mi</td><td class="num">${r.stations}</td><td class="num">${r.trains}</td></tr>`;
+    }).join('');
+    return `<section class="fin-rivals"><h4>Rival railroads <small>${plabel}: takings and running costs; cash and worth now</small> ${help('rivals')}</h4>
+      <div class="fin-scroll"><table class="fin-table">
+        <tr><th>Company</th><th class="num">Takings</th><th class="num">Running costs</th><th class="num">Profit</th><th></th><th class="num">Spent building</th><th class="num">Cash, less debt</th><th class="num">Net worth</th><th class="num">Track</th><th class="num">Stations</th><th class="num">Trains</th></tr>
+        ${body}
+      </table></div>
+      <p class="muted small">Profit here is takings less running costs, before building and interest. Your takings include fares, freight, goods your farms and plants sold and show tickets.</p>
+    </section>`;
   };
 
   // ---------------------------------------------------------------- interaction

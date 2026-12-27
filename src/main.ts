@@ -4,6 +4,7 @@ import { towardWater } from './game/industry';
 import * as B from './game/balance';
 import { showFinance } from './ui/finance';
 import { showPopulation } from './ui/population';
+import { showRivals } from './ui/rivals';
 import './style.css';
 import { showMenu } from './ui/menu';
 import type { MapConfig } from './world/regions';
@@ -85,6 +86,19 @@ function start(cfg: MapConfig, company: string, save?: SaveData | string) {
     showPopulation(app, game, () => { dialogOpen = false; hud.setSpeed(resume); }, { ...start, onTown: (id) => ctrl.focusTown(id) });
   };
   hud.onPopulation = () => openPopulation();
+  // The Rivals report: the Rivals button.
+  const openRivals = () => {
+    if (dialogOpen) return;
+    dialogOpen = true;
+    const resume = game.paused ? 0 : game.speed;
+    hud.setSpeed(0);
+    showRivals(app, game, () => { dialogOpen = false; hud.setSpeed(resume); }, {
+      onTown: (id) => ctrl.focusTown(id),
+      onRival: (id) => ctrl.focusRival(id),
+    });
+  };
+  hud.onRivals = openRivals;
+  ctrl.onRivals = openRivals;
   // The Player's Guide: the Guide button, or press H. The clock holds while it is open.
   const openGuide = (to?: string) => {
     // Over another window (the finance report, say), whose clock is already held: just open it.
@@ -216,6 +230,8 @@ function start(cfg: MapConfig, company: string, save?: SaveData | string) {
   const days = Number(new URLSearchParams(location.search).get('days')) || 0;
   // &borrow=N takes N loans halfway through those days.
   const loans = Number(new URLSearchParams(location.search).get('borrow')) || 0;
+  // &rivals=N founds N rival railroads first.
+  for (let k = Number(new URLSearchParams(location.search).get('rivals')) || 0; k > 0; k--) game.rivals.add();
   for (let d = 0; d < days; d++) { if (d === Math.floor(days / 2)) for (let k = 0; k < loans; k++) game.borrow(); game.tick(1); }
   const slotParam = new URLSearchParams(location.search).get('saveslot') as Slot | null;
   if (slotParam) void writeSlot(game, slotParam);

@@ -60,6 +60,7 @@ export class Hud {
   onPopulation: () => void = () => {};
   onPaper: () => void = () => {};
   onGuide: () => void = () => {};
+  onRivals: () => void = () => {};
   /** The deadlock alert was clicked: show this stuck train. */
   onDeadlock: (trainId: number) => void = () => {};
   /** A notice about a town was clicked: open the town. */
@@ -89,6 +90,9 @@ export class Hud {
     const guideBtn = el('button', 'btn small', '📖 Guide');
     guideBtn.title = "The Player's Guide (H)";
     guideBtn.onclick = () => this.onGuide();
+    const rivalsBtn = el('button', 'btn small', '⚑ Rivals');
+    rivalsBtn.title = 'Rival railroads: found one, see how they fare, buy one out';
+    rivalsBtn.onclick = () => this.onRivals();
     const menuBtn = el('button', 'btn small', 'Menu');
     menuBtn.onclick = () => { if (confirm('Leave this game and return to the main menu? Anything since your last save is lost.')) location.reload(); };
     this.money.setAttribute('role', 'button');
@@ -124,7 +128,7 @@ export class Hud {
       const g = groups[this.jamNext++ % groups.length];
       this.onDeadlock(g[0]);
     };
-    bar.append(title, this.pop, moneyBox, this.date, this.jamBtn, speed, news, guideBtn, saveBtn, menuBtn);
+    bar.append(title, this.pop, moneyBox, this.date, this.jamBtn, speed, news, rivalsBtn, guideBtn, saveBtn, menuBtn);
 
     const toolbar = el('div', 'toolbar');
     const button = (t: (typeof TOOLS)[number], key = true) => {

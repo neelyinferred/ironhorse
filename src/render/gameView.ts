@@ -16,8 +16,9 @@ import type { Deposit } from '../world/land';
 import { buildForest, Scatter } from './scatter';
 import { TownHouses } from './townHouses';
 import { TrackView } from './trackView';
-import { StationView } from './stationView';
+import { DEPOT_BASE, StationView } from './stationView';
 import { TrainView } from './trainView';
+import { RivalView } from './rivalView';
 import { Effects, Floaters, Walkers } from './fx';
 import { RouteView } from './routeView';
 import { SurveyView } from './surveyView';
@@ -82,6 +83,7 @@ export class GameView {
   private raycaster = new THREE.Raycaster();
   private smokeAcc = new Map<number, number>();
   private walkers = new Walkers();
+  rivals: RivalView;
   private paxSeen = new Map<number, { pax: number; acc: number }>();
 
   constructor(container: HTMLElement, private game: Game) {
@@ -103,6 +105,11 @@ export class GameView {
     scene.add(this.route.group);
     this.survey = new SurveyView(game);
     scene.add(this.survey.group);
+    this.rivals = new RivalView(game, this.fx, (pts, loop) => {
+      this.forest.clearNear(pts, loop ? TRACK_CLEAR.sidingTrees : TRACK_CLEAR.trees);
+      this.houses.clearNear(pts, loop ? TRACK_CLEAR.sidingHouses : TRACK_CLEAR.houses);
+    }, (x, z) => landInfo(landAt(world.land, x, z)).color);
+    scene.add(this.rivals.group);
 
     // Construction crew: dust at the head of new track, clearing trees as it goes.
     let kick = 0;
@@ -189,7 +196,9 @@ export class GameView {
           const s = e.station;
           const side = new THREE.Vector3(-s.dir.y, 0, s.dir.x), along = new THREE.Vector3(s.dir.x, 0, s.dir.y);
           const pts: THREE.Vector3[] = [];
-          for (let a = -1.3; a <= 1.3; a += 0.4) for (let b = 0.3; b <= 1.9; b += 0.4) {
+          // The depot is drawn STATION_SCALE larger, back from the platform's rear edge.
+          const k = e.station.freight ? 1 : B.STATION_SCALE, wide = 1.3 * Math.max(1, k), deep = DEPOT_BASE.z + (1.9 - DEPOT_BASE.z) * k;
+          for (let a = -wide; a <= wide + 1e-6; a += 0.4) for (let b = 0.3; b <= deep + 1e-6; b += 0.4) {
             pts.push(new THREE.Vector3(s.x, s.y, s.z).addScaledVector(along, a * B.RAIL_SCALE).addScaledVector(side, b * B.RAIL_SCALE));
           }
           this.forest.clearNear(pts, 0.5); this.houses.clearNear(pts, 0.5);
@@ -548,6 +557,9 @@ export class GameView {
     return hits.length ? (hits[0].object.userData.trainId as number) : null;
   }
 
+  pickRivalTrain(cx: number, cy: number) { this.ray(cx, cy); return this.rivals.pickTrain(this.raycaster); }
+  pickRivalStation(cx: number, cy: number) { this.ray(cx, cy); return this.rivals.pickStation(this.raycaster); }
+
   pickStation(cx: number, cy: number): number | null {
     this.ray(cx, cy);
     const hits = this.raycaster.intersectObjects([...this.stations.values()].map((s) => s.group), true);
@@ -837,6 +849,7 @@ export class GameView {
       }
     }
     for (const sv of this.stations.values()) sv.setCrowd(g.stations.get(sv.station.id)?.waiting ?? 0);
+    this.rivals.frame(dt);
     this.fx.update(dt);
     this.townHouses.frame(dt);
     if (!this.game.paused) for (const iv of this.industries.values()) iv.update(dt);

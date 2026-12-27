@@ -13,6 +13,7 @@ const r2 = (v: number) => Math.round(v * 100) / 100;
 import { carLoads } from './cars';
 import { carveEdge } from './grading';
 import { surveyRoutes, replay, sturdier, tripDays, type SurveyRoute, type SurveyStep, type Obstacle } from './survey';
+import { Rivals, type Rival, type RivalStation, type RivalTrain } from './rivals';
 import { site, depositStrength, typeOf, type Tram, isFarm, cargoOf, handles, inputPer, towardWater, emptyMonth, addMonth, roadShare, baseRate, upkeepOf, scaleOf, isVenue, isCivic, noCargo, builtCost, venueOf, type Industry, type Site } from './industry';
 import { yearPaper, type Paper } from './news';
 
@@ -32,6 +33,8 @@ export interface Station {
   freight?: boolean;
   /** Travellers waiting for a train to a theatre or arena, by the station they are bound for. */
   bound?: Record<number, number>;
+  /** Fare level where a rival competes: an index into B.FARE_LEVELS (unset: the standard fare). */
+  fare?: number;
 }
 
 /** What a freight stop is built to load, from the farms it serves. */
@@ -187,6 +190,9 @@ export interface Train {
   pushing?: boolean;
   /** The day its engine was built or last overhauled: older engines cost more to run and break down. */
   serviced?: number;
+  /** What its breakdowns have cost in repairs, and how many there have been, over its life. */
+  repairs?: number;
+  breakdowns?: number;
   /** Miles run so far this month (charged at the month's end), and last month's miles and running costs. */
   runMi?: number;
   lastRun?: { miles: number; cost: number };
@@ -251,7 +257,14 @@ export type GameEvent =
   | { type: 'bridgeChanged'; edge: TEdge; index: number }
   | { type: 'blocks' } // block layout / signals changed
   | { type: 'message'; text: string; kind?: 'good' | 'bad' | 'info'; town?: number }
-  | { type: 'newspaper'; paper: Paper };
+  | { type: 'newspaper'; paper: Paper }
+  | { type: 'rivalAdded'; rival: Rival }
+  | { type: 'rivalRemoved'; id: number; demolished: boolean } // demolished: torn up (else bought by the player)
+  | { type: 'rivalEdge'; rival: Rival; edge: TEdge; built?: boolean }
+  | { type: 'rivalEdgeChanged'; rival: Rival; edge: TEdge }
+  | { type: 'rivalStation'; rival: Rival; station: RivalStation }
+  | { type: 'rivalTrain'; rival: Rival; train: RivalTrain }
+  | { type: 'rivalTrainChanged'; rival: Rival; train: RivalTrain };
 
 export const LIVERIES = [0x2f5d3a, 0x7a2626, 0x24476b, 0x8a6a1f, 0x4b3a6b, 0x2d5f63];
 /** A notice as it was given: when, what, how it read (good news, bad, or just so), and the town it's about. */
@@ -306,6 +319,10 @@ export class Game {
 
   /** How the company was founded (a STARTS id); undefined for dev and test games. */
   start?: string;
+  /** Rival railroads the player has brought in. */
+  rivals = new Rivals(this);
+  /** Whose train is being served (a rival's id) while one loads or unloads: goods money goes to it. Unset: the player's. */
+  private acct: number | undefined;
 
   constructor(public world: World, public company: string, start?: string) {
     const kind = B.startById(start);
@@ -342,6 +359,12 @@ export class Game {
     for (const s of this.stations.values()) this.emit({ type: 'stationAdded', station: s, instant: true });
     for (const t of this.trains.values()) this.emit({ type: 'trainAdded', train: t, instant: true });
     for (const i of this.industries.values()) this.emit({ type: 'industryAdded', industry: i, instant: true });
+    for (const r of this.rivals.list) {
+      this.emit({ type: 'rivalAdded', rival: r });
+      for (const e of r.net.edges.values()) this.emit({ type: 'rivalEdge', rival: r, edge: e });
+      for (const s of r.stations.values()) this.emit({ type: 'rivalStation', rival: r, station: s });
+      for (const t of r.trains.values()) this.emit({ type: 'rivalTrain', rival: r, train: t });
+    }
     this.emit({ type: 'blocks' });
     this.emit({ type: 'towns' });
   }
@@ -465,7 +488,7 @@ export class Game {
   }
 
   on(fn: (e: GameEvent) => void) { this.listeners.push(fn); }
-  private emit(e: GameEvent) { for (const fn of this.listeners) fn(e); }
+  emit(e: GameEvent) { for (const fn of this.listeners) fn(e); }
   message(text: string, kind: 'good' | 'bad' | 'info' = 'info', at?: { town?: number }) {
     const town = at?.town ?? this.townNamed(text);
     this.notices.unshift({ day: this.day, text, kind, town });
@@ -537,6 +560,7 @@ export class Game {
   moveIndustry(id: number, x: number, z: number, rot: number, upgrade = false): boolean {
     const ind = this.industries.get(id);
     if (!ind) return false;
+    if (ind.owner !== undefined) { this.message(`That belongs to ${this.rivals.ownerName(ind)}`, 'bad'); return false; }
     const where = this.moveSite(ind, x, z, rot, upgrade);
     if (!where.ok) { this.message(where.why ?? 'Cannot move it here', 'bad'); return false; }
     if (where.cost! > this.money) { this.message(`Not enough money (${fmtMoney(where.cost!)} needed)`, 'bad'); return false; }
@@ -575,7 +599,7 @@ export class Game {
   }
 
   /** Build an industry, its footprint turned by `rot` (left out: whichever way suits the spot). */
-  buildIndustry(kind: B.IndustryKind, x: number, z: number, rot?: number): Industry | null {
+  buildIndustry(kind: B.IndustryKind, x: number, z: number, rot?: number, owner?: number): Industry | null {
     const ty = B.industryById(kind);
     // A fishery left unturned faces the water: its wharf (local +X) runs out over it.
     if (kind === 'fishery' && rot === undefined) { const w = towardWater(this.world, x, z); rot = Math.atan2(-w.z, w.x); }
@@ -583,14 +607,18 @@ export class Game {
     const where = this.industrySite(kind, x, z, rot);
     if (!where.ok) { this.message(where.why ?? 'Cannot build here', 'bad'); return null; }
     const cost = ty.cost + (where.lift?.cost ?? 0);
-    if (cost > this.money) { this.message(`Not enough money (${fmtMoney(cost)} needed)`, 'bad'); return null; }
+    const rival = owner !== undefined ? this.rivals.get(owner) : undefined;
+    if (owner !== undefined && (!rival || rival.cash < cost)) return null;
+    if (owner === undefined && cost > this.money) { this.message(`Not enough money (${fmtMoney(cost)} needed)`, 'bad'); return null; }
     const ind: Industry = {
       id: this.nextId++, kind, x, z, rot, town: ty.makes ? undefined : where.town?.id, rate: where.rate!, stock: 0,
       month: emptyMonth(), history: [], use: 0, income: 0, costs: 0, opened: this.day,
       ...(ty.makes ? { stock: where.rate! * B.FARM_STORE_MONTHS } : {}),
       ...(where.lift ? { lift: where.lift } : {}),
+      ...(owner !== undefined ? { owner } : {}),
     };
     this.industries.set(ind.id, ind);
+    if (rival) { rival.cash -= cost; rival.month.build += cost; this.emit({ type: 'industryAdded', industry: ind }); return ind; }
     this.spend(cost, 'industries');
     this.emit({ type: 'industryAdded', industry: ind });
     const out = isCivic(ind) ? 'crime there will fall by half' : isVenue(ind) ? `${Math.round(ind.rate).toLocaleString('en-US')} seats a month` : isFarm(ind) ? `${Math.round(ind.rate)} ${B.CARGO[ty.makes!].units} a month` : `up to ${Math.round(ind.rate)} ${B.CARGO[ty.takes!].units} a month`;
@@ -637,6 +665,7 @@ export class Game {
   upgradeIndustry(id: number): boolean {
     const ind = this.industries.get(id);
     if (!ind) return false;
+    if (ind.owner !== undefined) { this.message(`That belongs to ${this.rivals.ownerName(ind)}`, 'bad'); return false; }
     const why = this.upgradeBlocked(ind);
     if (why) { this.message(why, 'bad'); return false; }
     const ty = typeOf(ind), lvl = ind.level ?? 1;
@@ -658,6 +687,7 @@ export class Game {
   removeIndustry(id: number) {
     const ind = this.industries.get(id);
     if (!ind) return;
+    if (ind.owner !== undefined) { this.message(`That belongs to ${this.rivals.ownerName(ind)}`, 'bad'); return; }
     this.industries.delete(id);
     const named = this.books.industries?.[id];
     if (named) named.gone = true;
@@ -835,8 +865,10 @@ export class Game {
     return v;
   }
   /** A delivery into a plant, by rail or by road (n in the cargo's own units). */
-  private receive(p: Industry, cargo: B.Cargo, n: number, via: 'rail' | 'road') {
+  private receive(p: Industry, cargo: B.Cargo, n: number, via: 'rail' | 'road', seller: number | undefined = this.acct) {
     p.costs += n * B.CARGO[cargo].price;
+    // Delivered by another company (or sent by road from another's farm): the plant's owner buys it.
+    if (seller !== p.owner) this.payBetween(p.owner, seller, n * B.CARGO[cargo].price);
     if (cargo === typeOf(p).takes) { p.stock += n; p.month[via] += n; return; }
     (p.extra ??= {})[cargo] = (p.extra[cargo] ?? 0) + n;
     const side = ((p.month.side ??= {})[cargo] ??= { rail: 0, road: 0, used: 0 });
@@ -847,6 +879,9 @@ export class Game {
   /** Money from goods sold: by one of your own farms, plants or mines (`ind`), or freight sold off in town. */
   private earnGoods(amount: number, ind?: Industry) {
     if (!amount) return;
+    // A rival's farm or plant, or a rival's train selling its freight: the money is the rival's.
+    const owner = ind ? ind.owner : this.acct;
+    if (owner !== undefined) { this.rivals.credit(owner, amount); return; }
     this.money += amount; this.month.income += amount; this.unposted += amount;
     this.books.open.goods = (this.books.open.goods ?? 0) + amount;
     if (ind) { this.books.open.own = (this.books.open.own ?? 0) + amount; this.bookIndustry(ind, amount, 0); }
@@ -858,7 +893,7 @@ export class Game {
    * only shows what each earns of the whole.
    */
   private bookTrade(farm: Industry, plant: Industry, value: number) {
-    if (value <= 0) return;
+    if (value <= 0 || farm.owner !== undefined || plant.owner !== undefined) return;
     const b = this.books, rows = (b.open.industries ??= {});
     const f = (rows[farm.id] ??= { income: 0, costs: 0 }), p = (rows[plant.id] ??= { income: 0, costs: 0 });
     f.sold = (f.sold ?? 0) + value; p.bought = (p.bought ?? 0) + value;
@@ -867,6 +902,7 @@ export class Game {
   }
   /** A delivery by rail into a plant, from the farms where it was loaded (shared by what each sent lately). */
   private tradeFrom(from: number | undefined, cargo: B.Cargo, plant: Industry, n: number) {
+    if (this.acct !== undefined) return; // a rival's delivery
     const st = from === undefined ? undefined : this.stations.get(from);
     if (!st) return;
     const farms = this.freightSources(st, cargo).filter((f) => isFarm(f));
@@ -879,6 +915,7 @@ export class Game {
 
   /** A farm, plant or venue's money in and out, in the books under its name. */
   private bookIndustry(ind: Industry, income: number, costs: number) {
+    if (ind.owner !== undefined) return; // a rival's: not in the player's books
     const b = this.books, row = ((b.open.industries ??= {})[ind.id] ??= { income: 0, costs: 0 });
     row.income += income; row.costs += costs;
     (b.industries ??= {})[ind.id] ??= { name: this.industryName(ind) };
@@ -908,7 +945,7 @@ export class Game {
           const per = inputPer(buyer.plant, cargoOf(ind));
           const took = Math.min(made * roadShare(buyer.dist), this.plantRoom(buyer.plant) / per);
           if (took > 0) {
-            this.receive(buyer.plant, cargoOf(ind), took, 'road');
+            this.receive(buyer.plant, cargoOf(ind), took, 'road', ind.owner);
             ind.month.road += took; ind.income += took * price;
             this.bookTrade(ind, buyer.plant, took * price);
             made -= took;
@@ -942,8 +979,12 @@ export class Game {
         if (local > 0) {
           ind.stock += local; ind.month.local += local;
           const cost = local * price;
-          ind.costs += cost; this.money -= cost; this.month.upkeep += cost; this.unposted -= cost; this.bookIndustry(ind, 0, cost);
-          page.upkeep.supplies = (page.upkeep.supplies ?? 0) + cost;
+          ind.costs += cost;
+          if (ind.owner !== undefined) this.rivals.debit(ind.owner, cost);
+          else {
+            this.money -= cost; this.month.upkeep += cost; this.unposted -= cost; this.bookIndustry(ind, 0, cost);
+            page.upkeep.supplies = (page.upkeep.supplies ?? 0) + cost;
+          }
         }
         const store = this.plantStore(ind);
         const prod = ty.product ?? 'food', per = ty.yield ?? 1;
@@ -1256,7 +1297,7 @@ export class Game {
    * Whether a station takes this cargo: a plant for it, or (fish, timber, coal) the stores of a
    * town; food and furniture sell in any town but the ones they were made in.
    */
-  private takesAt(st: Station, cargo: B.Cargo, madeIn: Set<number> = new Set()): boolean {
+  takesAt(st: Station, cargo: B.Cargo, madeIn: Set<number> = new Set()): boolean {
     if (madeInTown(cargo)) return st.towns.some((id) => !madeIn.has(id));
     return this.industriesAt(st, cargo, false).length > 0 || (forStores(cargo) && st.towns.length > 0);
   }
@@ -1379,6 +1420,7 @@ export class Game {
           const take = stored > 0 ? (fromStore * this.sourceStock(f, cargo)) / stored : 0;
           if (madeInTown(cargo)) { f.out = (f.out ?? 0) - take; f.month.shipped = (f.month.shipped ?? 0) + take; continue; }
           f.stock -= take; f.month.rail += take; f.income += take * price;
+          if (f.owner !== undefined) this.payBetween(undefined, f.owner, take * price); // the player buys a rival's goods
         }
         let rest = n - fromStore;
         for (const town of towns) {
@@ -1468,7 +1510,7 @@ export class Game {
     for (const st of this.stations.values()) v += this.stationCost(st) + Math.max(0, (st.tracks ?? 2) - 2) * B.PLATFORM_TRACK_COST;
     for (const t of this.trains.values()) v += this.consistCost(t.engine, t.consist);
     v += this.landValue();
-    for (const i of this.industries.values()) v += builtCost(i);
+    for (const i of this.industries.values()) if (i.owner === undefined) v += builtCost(i);
     return v;
   }
 
@@ -1555,6 +1597,7 @@ export class Game {
   // ---------------------------------------------------------------- track
 
   buildTrack(start: Endpoint, end: Endpoint, plan: Plan): number | null {
+    plan = this.rivals.checkPlayerPlan(plan);
     if (!plan.valid) { this.message(plan.reason ?? 'Cannot build here', 'bad'); return null; }
     if (plan.cost > this.money) { this.message(`Not enough money (${fmtMoney(plan.cost)} needed)`, 'bad'); return null; }
     const resolve = (ep: Endpoint, p: THREE.Vector3): number => {
@@ -1593,6 +1636,7 @@ export class Game {
     }
     this.emit({ type: 'edgeAdded', edge, built: true });
     this.netChanged();
+    this.rivals.playerBuilt(edge); // rivals' lines it crosses go over it
     return b;
   }
 
@@ -1612,6 +1656,7 @@ export class Game {
   private surveyObstacles(): Obstacle[] {
     const out: Obstacle[] = [...this.industries.values()].map((i) => ({ x: i.x, z: i.z, r: B.sizeOf(i.kind) * scaleOf(i) + 0.6 }));
     for (const k of this.stationKeepOut()) if (k.what.endsWith('end of the line')) out.push({ x: k.x, z: k.z, r: k.r, stub: true });
+    for (const r of this.rivals.list) for (const s of r.stations.values()) out.push({ x: s.x, z: s.z, r: 2.4 });
     return out;
   }
 
@@ -1621,7 +1666,9 @@ export class Game {
     if (dist < B.SURVEY_MIN_DIST) { this.message('Too close to need a survey: just lay the track', 'bad'); return false; }
     if (fee > this.money) { this.message(`Not enough money (${fmtMoney(fee)} needed)`, 'bad'); return false; }
     const towns = this.world.towns.map((t) => ({ x: t.x, z: t.z, r: t.radius, name: t.name }));
-    const routes = surveyRoutes(this.net, start, end, this.surveyObstacles(), towns);
+    // Rivals' lines: the survey crosses them (on their overpasses) rather than running along them.
+    const rivalTrack = this.rivals.list.flatMap((r) => [...r.net.edges.values()].flatMap((e) => e.pts.filter((_, i) => i % 2 === 0).map((p) => ({ x: p.x, z: p.z }))));
+    const routes = surveyRoutes(this.net, start, end, this.surveyObstacles(), towns, rivalTrack);
     if (!routes.length) { this.message('The surveyors can find no way to build between those points within the grade limit', 'bad'); return false; }
     this.spend(fee, 'surveys');
     const A = this.net.endpointXZ(start), Bp = this.net.endpointXZ(end);
@@ -1798,6 +1845,15 @@ export class Game {
 
   platformTrackCost(st: Station) { return B.PLATFORM_TRACK_COST; }
 
+  /** Cut (or restore) the fare at a passenger station: an index into FARE_LEVELS. */
+  setFare(id: number, level: number) {
+    const st = this.stations.get(id);
+    if (!st || st.freight) return;
+    const k = Math.max(0, Math.min(B.FARE_LEVELS.length - 1, Math.round(level)));
+    if (k) st.fare = k; else delete st.fare;
+    this.rivals.recomputeShares();
+  }
+
   /** Lay another platform track beside a double-track station, so more trains can stand there. */
   addPlatformTrack(id: number): boolean {
     const st = this.stations.get(id);
@@ -1866,6 +1922,8 @@ export class Game {
 
   /** Why a station (or freight stop) can't go here, if it can't: the nearest one in the way. */
   stationTooClose(x: number, z: number, freight: boolean): { st: Station; gap: number } | null {
+    // Rivals' stations: room for both, nothing more (they compete for the same towns).
+    for (const r of this.rivals.list) for (const s of r.stations.values()) if (Math.hypot(s.x - x, s.z - z) < B.RIVAL_STATION_GAP) return { st: s as unknown as Station, gap: B.RIVAL_STATION_GAP };
     for (const s of this.stations.values()) {
       // Stations keep their catchments apart; a freight stop takes no passengers, so it needs only room.
       const gap = freight || s.freight ? B.FREIGHT_STOP_GAP : B.MIN_STATION_GAP;
@@ -1894,24 +1952,31 @@ export class Game {
       this.emit({ type: 'edgeAdded', edge: e2 });
       nodeId = node.id;
     }
+    const st = this.placeStation(nodeId, freight);
+    this.spend(cost, 'stations');
+    const towns = st.towns;
+    if (freight) {
+      if (!this.industriesAt(st).length) this.message(`${st.name} has no farm or plant beside it yet: build one within ${B.STOP_REACH} mi`, 'info');
+    } else if (!towns.length) this.message(`${st.name} has no town nearby, so no passengers will use it`, 'info');
+    this.netChanged();
+    return st;
+  }
+
+  /** Put a station at a node (no checks, no charge). */
+  private placeStation(nodeId: number, freight: boolean, name?: string): Station {
     const node = this.net.nodes.get(nodeId)!;
     const dir = this.faceStation(node, freight);
     const towns = freight ? [] : this.servedTowns(node.x, node.z);
     const st: Station = {
-      id: this.nextId++, nodeId, name: this.stationName(node.x, node.z, freight),
+      id: this.nextId++, nodeId, name: name ?? this.stationName(node.x, node.z, freight),
       x: node.x, y: node.y, z: node.z, dir, towns: towns.map((t) => t.id), waiting: 0,
     };
     if (freight) st.freight = true;
     node.stationId = st.id;
     this.stations.set(st.id, st);
     this.updateLoops(); // face it so its loop lines up with any close neighbour
-    this.spend(cost, 'stations');
     this.books.stations[st.id] = { name: st.name };
     this.emit({ type: 'stationAdded', station: st });
-    if (freight) {
-      if (!this.industriesAt(st).length) this.message(`${st.name} has no farm or plant beside it yet: build one within ${B.STOP_REACH} mi`, 'info');
-    } else if (!towns.length) this.message(`${st.name} has no town nearby, so no passengers will use it`, 'info');
-    this.netChanged();
     return st;
   }
 
@@ -2197,13 +2262,13 @@ export class Game {
     return true;
   }
 
-  buyTrain(stops: number[], engineId = 'light', consist: string[] = ['pax', 'pax', 'pax'], waitFull: boolean[] = [], name = ''): Train | null {
+  buyTrain(stops: number[], engineId = 'light', consist: string[] = ['pax', 'pax', 'pax'], waitFull: boolean[] = [], name = '', free = false): Train | null {
     ({ stops, full: waitFull } = Game.cleanRoute(stops, waitFull));
     const err = this.checkRoute(stops);
     if (err) { this.message(err, 'bad'); return null; }
     const eng = B.engineById(engineId);
     if (consist.length < 1 || consist.length > eng.maxCars) { this.message(`The ${eng.name} can pull 1 to ${eng.maxCars} cars`, 'bad'); return null; }
-    const price = this.consistCost(engineId, consist);
+    const price = free ? 0 : this.consistCost(engineId, consist);
     if (this.money < price) { this.message(`Not enough money (${fmtMoney(price)} needed)`, 'bad'); return null; }
     // A double-track station has two platforms: start at the first stop with one free.
     const first = stops.findIndex((id) => {
@@ -2225,7 +2290,7 @@ export class Game {
     t.startOff = this.slotOffset(stops[first], t.slotAt);
     this.planLeg(t);
     this.trains.set(t.id, t);
-    this.spend(price, 'trains');
+    if (price) this.spend(price, 'trains');
     this.books.trains[t.id] = { name: t.name };
     this.emit({ type: 'trainAdded', train: t });
     this.checkPlatforms();
@@ -2886,7 +2951,8 @@ export class Game {
     t.riders = (t.riders ?? []).filter((r) => {
       r.ride += hop;
       if (at && r.to !== at.id && ahead.has(r.to)) { r.stops = (r.stops ?? 0) + 1; return true; }
-      const fare = at ? this.crimeTake(at, r.n * r.ride * rate * Game.stopFare(r.stops ?? 0)) : r.n * r.ride * rate * Game.stopFare(r.stops ?? 0);
+      const cut = r.from !== undefined ? B.FARE_LEVELS[this.stations.get(r.from)?.fare ?? 0] ?? 1 : 1; // a fare cut where they boarded
+      const fare = at ? this.crimeTake(at, r.n * r.ride * rate * Game.stopFare(r.stops ?? 0) * cut) : r.n * r.ride * rate * Game.stopFare(r.stops ?? 0) * cut;
       revenue += fare;
       paid.push({ from: r.from, fare });
       off += r.n;
@@ -3076,6 +3142,7 @@ export class Game {
         const page = this.books.open;
         page.upkeep.engines += bill;
         (page.trains[t.id] ??= { fares: 0, upkeep: 0 }).upkeep += bill;
+        t.repairs = (t.repairs ?? 0) + bill; t.breakdowns = (t.breakdowns ?? 0) + 1;
         this.intoShops(t, 'breakdown');
         this.message(`${t.name} broke down at ${name}: ${B.BREAKDOWN_DAYS} days in the shops and ${fmtMoney(bill)} for repairs. Its engine is ${Math.floor(this.engineAge(t))} years old: an overhaul would make it as good as new.`, 'bad');
         return;
@@ -3263,9 +3330,10 @@ export class Game {
       this.day += dt;
       for (const s of this.stations.values()) {
         const pop = s.towns.reduce((a, id) => a + (this.world.towns[id - 1]?.pop ?? 0), 0);
-        // New travellers trickle in, more slowly as the platform fills up.
+        // New travellers trickle in, more slowly as the platform fills up: where a rival runs, only the player's share of them.
+        const ours = this.rivals.list.length ? s.towns.reduce((a, id) => a + (this.world.towns[id - 1]?.pop ?? 0) * this.rivals.share(id), 0) : pop;
         const cap = pop * B.MAX_WAITING_SHARE;
-        if (cap > 0) s.waiting = Math.min(cap, s.waiting + pop * B.PAX_PER_POP_PER_DAY * dt * (1 - 0.6 * s.waiting / cap));
+        if (cap > 0) s.waiting = Math.min(cap, s.waiting + ours * B.PAX_PER_POP_PER_DAY * dt * (1 - 0.6 * s.waiting / cap));
         // And those bound for a show, at each venue a train runs to from here.
         const to = trips.get(s.id);
         if (to || s.bound) {
@@ -3279,6 +3347,7 @@ export class Game {
         }
       }
       this.runIndustries(dt);
+      this.rivals.tick(dt);
       // The train that has waited longest gets first claim on track that frees up.
       const order = [...this.trains.values()].sort((a, b) => (a.waitSince ?? 1e12) - (b.waitSince ?? 1e12));
       for (const t of order) this.updateTrain(t, dt);
@@ -3337,7 +3406,8 @@ export class Game {
   /** New travellers per day at the current crowd level. */
   stationRate(s: Station) {
     const cap = this.stationCap(s);
-    return cap > 0 && s.waiting < cap ? this.stationPop(s) * B.PAX_PER_POP_PER_DAY * (1 - 0.6 * s.waiting / cap) : 0;
+    const ours = s.towns.reduce((a, id) => a + (this.world.towns[id - 1]?.pop ?? 0) * this.rivals.share(id), 0); // rivals take their share
+    return cap > 0 && s.waiting < cap ? ours * B.PAX_PER_POP_PER_DAY * (1 - 0.6 * s.waiting / cap) : 0;
   }
 
   /** A train's fares into the books: by train, by station (half each end) and by route. */
@@ -3701,6 +3771,96 @@ export class Game {
     return out.length ? `To bring it down: ${out.join('; ')}` : 'It will ease as the town settles';
   }
 
+  // ----------------------------------------------------------- rivals
+
+  /**
+   * Money between companies for goods: the player (undefined) or a rival (its id) pays the other.
+   * Goods the player buys go down as supplies; goods it sells, as goods sold.
+   */
+  private payBetween(payer: number | undefined, payee: number | undefined, amount: number) {
+    if (payer === payee || amount <= 0) return;
+    if (payer === undefined) {
+      this.money -= amount; this.month.upkeep += amount; this.unposted -= amount;
+      const u = this.books.open.upkeep; u.supplies = (u.supplies ?? 0) + amount;
+    } else this.rivals.debit(payer, amount);
+    if (payee === undefined) {
+      this.money += amount; this.month.income += amount; this.unposted += amount;
+      this.books.open.goods = (this.books.open.goods ?? 0) + amount;
+    } else this.rivals.credit(payee, amount);
+  }
+
+  /**
+   * A rival's train loads freight at one of its stations, from the farms, mines and plants there
+   * (whoever owns them): it buys the goods from their owner. Returns how much it got.
+   */
+  takeFreight(st: Station, cargo: B.Cargo, room: number, buyer: number): number {
+    const farms = this.freightSources(st, cargo);
+    const stored = farms.reduce((a, f) => a + this.sourceStock(f, cargo), 0);
+    const n = Math.min(room, stored);
+    if (n <= 0) return 0;
+    const price = B.CARGO[cargo].price;
+    for (const f of farms) {
+      const take = (n * this.sourceStock(f, cargo)) / stored;
+      if (take <= 0) continue;
+      if (madeInTown(cargo)) { f.out = (f.out ?? 0) - take; f.month.shipped = (f.month.shipped ?? 0) + take; }
+      else { f.stock -= take; f.month.rail += take; }
+      if (f.owner !== buyer) { f.income += take * price; this.payBetween(buyer, f.owner, take * price); this.bookIndustry(f, take * price, 0); }
+    }
+    return n;
+  }
+
+  /** A rival's train unloads freight: into the plants (their owners pay for it) and stores here, the rest sold off. */
+  deliverFor(rival: number, st: Station, cargo: B.Cargo, n: number, from: number): number {
+    this.acct = rival;
+    try {
+      const left = this.deliver(st, cargo, n, from);
+      if (left > 1e-6) this.sellSurplus(st, cargo, left);
+    } finally { this.acct = undefined; }
+    return 0;
+  }
+
+  /** A rival's passengers off at its station: some of them for the theatres and arenas in town (whoever owns them). */
+  admitRivalPassengers(st: Station, n: number) { this.admitVisitors(st, n, 0); }
+
+  /** What a rival's farm or plant costs it to run a month. */
+  industryUpkeep(ind: Industry): number { return Math.round(upkeepOf(ind)); }
+  industryValue(ind: Industry): number { return builtCost(ind); }
+
+  /** A rival's farm or plant closes (it went bust, and nobody bought it). */
+  removeIndustryQuietly(id: number) {
+    if (!this.industries.delete(id)) return;
+    this.emit({ type: 'industryRemoved', id });
+  }
+
+  /** The player buys a rival out: its track, stations, trains and industries become the company's. */
+  absorbRival(r: Rival, price: number) {
+    this.spend(price, 'rivals');
+    const nodes = new Map<number, number>();
+    for (const n of r.net.nodes.values()) nodes.set(n.id, this.net.addNode(n.x, n.y, n.z).id);
+    for (const e of r.net.edges.values()) {
+      const made = this.net.addEdge(nodes.get(e.a)!, nodes.get(e.b)!, e.pts.map((p) => p.clone()), e.cost, e.bridges.map((b) => ({ ...b })), (e.tunnels ?? []).map((t) => ({ ...t })));
+      made.built = made.id; made.laid = e.laid ?? this.day;
+      this.emit({ type: 'edgeAdded', edge: made });
+    }
+    const stations = new Map<number, number>();
+    for (const s of r.stations.values()) {
+      const st = this.placeStation(nodes.get(s.nodeId)!, false, this.stationName(s.x, s.z, false));
+      stations.set(s.id, st.id);
+    }
+    this.netChanged();
+    let trains = 0;
+    for (const t of r.trains.values()) {
+      const line = r.lines.find((l) => l.id === t.line);
+      const stops = (line?.stops ?? []).map((id) => stations.get(id)).filter((id): id is number => id !== undefined);
+      if (stops.length < 2) continue;
+      if (this.buyTrain(stops, t.engine, t.consist, [], '', true)) trains++;
+    }
+    let inds = 0;
+    for (const ind of this.industries.values()) if (ind.owner === r.id) { delete ind.owner; inds++; this.books.industries ??= {}; this.books.industries[ind.id] = { name: this.industryName(ind) }; }
+    const miles = [...r.net.edges.values()].reduce((a, e) => a + e.len, 0);
+    this.message(`You have bought out ${r.name} for ${fmtMoney(price)}: ${Math.round(miles)} mi of track, ${r.stations.size} station${r.stations.size === 1 ? '' : 's'}, ${trains} train${trains === 1 ? '' : 's'}${inds ? ` and ${inds} farm${inds === 1 ? '' : 's'} and plant${inds === 1 ? '' : 's'}` : ''} are now yours`, 'good');
+  }
+
   /** The nearest town to a spot. */
   nearestTown(x: number, z: number): Town | undefined {
     return [...this.world.towns].sort((a, b) => Math.hypot(a.x - x, a.z - z) - Math.hypot(b.x - x, b.z - z))[0];
@@ -3747,6 +3907,17 @@ export class Game {
 
   /** Years since a train's engine was built or overhauled. */
   engineAge(t: Train): number { return Math.max(0, this.day - (t.serviced ?? 0)) / B.DAYS_PER_YEAR; }
+  /**
+   * How an engine is doing, as a traffic light: good until it starts to wear, then due an
+   * overhaul, then overdue once it can break down.
+   */
+  engineCondition(t: Train): { level: 'good' | 'due' | 'overdue'; label: string } {
+    const age = this.engineAge(t);
+    if (age >= B.BREAKDOWN_FROM) return { level: 'overdue', label: 'Overhaul now: it may break down' };
+    if (age >= B.ENGINE_WEAR_FROM) return { level: 'due', label: `Wearing: overhaul before ${B.BREAKDOWN_FROM} years` };
+    return { level: 'good', label: 'In good order' };
+  }
+
   /** Years since a stretch of track was laid or relaid. */
   trackAge(e: TEdge): number { return Math.max(0, this.day - (e.laid ?? this.day)) / B.DAYS_PER_YEAR; }
 
@@ -3848,9 +4019,10 @@ export class Game {
     // Farms and plants: running costs, the month's record, and plants that are busy expand.
     for (const ind of this.industries.values()) {
       const ty = typeOf(ind);
-      const up = Math.round(upkeepOf(ind) * k);
+      // (A rival's: it pays its own, at the month's end of its books.)
+      const up = ind.owner !== undefined ? 0 : Math.round(upkeepOf(ind) * k);
       u.industries = (u.industries ?? 0) + up; upkeep += up;
-      ind.costs += up; this.bookIndustry(ind, 0, up);
+      ind.costs += ind.owner !== undefined ? this.industryUpkeep(ind) : up; this.bookIndustry(ind, 0, up);
       if (isCivic(ind)) {
         ind.use = 1;
       } else if (isVenue(ind)) {
@@ -3890,6 +4062,7 @@ export class Game {
     let paperYear: number | null = null;
     this.books.months.push(page);
     this.books.open = newMonth(page.i + 1, this.money);
+    this.rivals.monthEnd();
     if (this.books.open.i % 12 === 0) {
       this.yearEnd(Math.floor(page.i / 12));
       paperYear = B.START_YEAR + Math.floor(page.i / 12);

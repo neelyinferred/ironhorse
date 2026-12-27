@@ -36,7 +36,7 @@ export class TrackView {
   group = new THREE.Group();
   private edges = new Map<number, THREE.Group>();
   private sidings = new THREE.Group();
-  private ballastMat = new THREE.MeshStandardMaterial({ color: 0x8b8072, roughness: 1 });
+  ballastMat = new THREE.MeshStandardMaterial({ color: 0x8b8072, roughness: 1 });
   private railMat = new THREE.MeshStandardMaterial({ color: 0x77716b, roughness: 0.45, metalness: 0.6 });
   private tieMat = new THREE.MeshStandardMaterial({ color: 0x5a4030, roughness: 0.9 });
   private tieGeo = new THREE.BoxGeometry(0.46 * RS, 0.03 * RS, 0.08 * RS);
